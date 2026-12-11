@@ -89,6 +89,29 @@ async function loadAccounts(mine){
   s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts : [];
   if(answer.error)s.notice=answer.error;
 }
+// After an answer that did not arrive (the request broke off), a refusal or a wait that ran out, K9's own list says
+// what the account is. A list that does not arrive either changes no row: the row stays verifying, so no key goes out
+// in a rotate the broker would refuse, says that its state is not known and offers "Zistiť stav" to ask K9 again.
+// Only an answer of K9 that the account no longer verifies unlocks the row (R7 R6c1 round 2, finding 1).
+async function settle(id,host,mine,why){
+  const answer=await k9({action:'list'});
+  if(!live(mine))return;
+  const read=Array.isArray(answer.body?.accounts);
+  if(read){s.k9=true;s.accountsRead=true;s.accounts=answer.body.accounts;}
+  const row=(s.accounts || []).find(item=>item.account_id===id);
+  const open=!read || row?.state==='verifying';
+  if(open)update(id,{state:'verifying',unsure:true});
+  keyFormRedraw(host);
+  if(!open && row?.state==='ready' && !why){
+    s.connected=true;
+    document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
+    status(host,'Účet je pripojený.',false);return;
+  }
+  const words=!read ? 'Stav overenia sa nepodarilo zistiť. Kým ho K9 nepotvrdí, kľúč sa nedá zadať znova. Skús „Zistiť stav“.' :
+    open ? 'K9 ešte overuje spojenie. Skús „Zistiť stav“ o chvíľu.' : null;
+  const text=[why,words].filter(Boolean).join(' ');
+  status(host,text || (k9States[row?.state] || 'Stav neznámy')+'.',Boolean(why) || !read);
+}
 // The consent has one source: the K9 catalogue (action consent_text). Store and rotate send its version, language and
 // the SHA-256 of the text on the screen; K9 compares them with its current entry. An empty text is a valid version
 // (k9-pripojit-3): nothing stands above "Pripojiť" and the click itself is the consent. Only spaces are not a text.
@@ -404,13 +427,9 @@ async function verify(id,generation,host,mine,model){
   if(model)data.model=model;
   const start=await k9(data);
   if(!live(mine))return;
-  if(start.error!=null || start.status){
-    // The row was shown as verifying from the click; K9's own list says what it is now.
-    await loadAccounts(mine);
-    if(!live(mine))return;
-    keyFormRedraw(host);
-    status(host,start.error || 'Overenie sa nepodarilo spustiť.',true);return;
-  }
+  // The row was shown as verifying from the click; K9's own list says what it is now.
+  if(start.uncertain){await settle(id,host,mine,'Odpoveď K9 na overenie neprišla.');return;}
+  if(start.error!=null || start.status){await settle(id,host,mine,start.error || 'Overenie sa nepodarilo spustiť.');return;}
   let answer=start.body,wait=2000;
   for(let round=0;answer?.state==='verifying' && round<30;round++){
     await new Promise(r=>setTimeout(r,wait));
@@ -418,17 +437,13 @@ async function verify(id,generation,host,mine,model){
     const next=await k9({action:'status',account_id:id});
     if(!live(mine))return;
     // A sealed or unreachable vault (423, 424) or any other refusal ends the wait with words, not a silent loop.
-    if(next.status || next.error!=null){
-      await loadAccounts(mine);
-      if(!live(mine))return;
-      keyFormRedraw(host);
-      status(host,next.error || 'Stav overenia sa nepodarilo zistiť. Skús to o chvíľu.',true);
-      return;
-    }
+    if(next.status || next.error!=null){await settle(id,host,mine,next.error || 'Stav overenia sa nepodarilo zistiť. Skús to o chvíľu.');return;}
     if(next.body)answer=next.body;
     wait=Math.min(wait*1.5,8000);
   }
-  update(id,answer || {});
+  // An answer without a state, or a wait that ran out (also on status answers that did not arrive), is not K9's word.
+  if(typeof answer?.state!=='string' || answer.state==='verifying'){await settle(id,host,mine,null);return;}
+  update(id,answer);
   keyFormRedraw(host);
   const state=answer?.state;
   if(state==='ready'){
@@ -454,6 +469,14 @@ function accountRow(list,item){
   if(item.reason && k9Reasons[item.reason])add(line,'span',k9Reasons[item.reason]).className='nx-wizard-reason';
   const vaultDown=item.state==='vault_locked' || item.state==='vault_unavailable';
   if(vaultDown)add(line,'span','Keď bude trezor znova dostupný, over spojenie. Ak overenie zlyhá, zadaj kľúč znova.').className='nx-wizard-reason';
+  if(item.state==='verifying' && item.unsure){
+    add(line,'span','Stav overenia nie je istý, K9 zatiaľ neodpovedal.').className='nx-wizard-reason';
+    btn(line,'Zistiť stav',()=>{
+      const host=line.closest('.nx-wizard-way'),mine=run;
+      status(host,'Zisťujem stav…',false);
+      void settle(item.account_id,host,mine,null);
+    },'verify-settle');
+  }
   if(item.state!=='verifying'){
     // A method with a list of models verifies the model the owner chooses here; the provider may bill the call.
     const rule=modelRules[item.access_method];

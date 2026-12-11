@@ -413,7 +413,7 @@ async function runLinks(browser,width,failures,collide=false){
     const text=(await locator.textContent()).trim();
     check(text==='Claude',`${what}: control text "${text}"`);
     await locator.click();await ready(page);
-    let s=await cardState(page);check(s.open && s.name==='Claude' && s.label==='Claude',`${what} click: ${JSON.stringify([s.open,s.name])}`);
+    let s=await cardState(page);check(s.open && s.name==='Claude' && s.label==='Claude' && s.role==='Manažér L0+',`${what} click: ${JSON.stringify([s.open,s.name,s.role])}`);
     await page.getByRole('button',{name:'Zavrieť',exact:true}).click();
     await page.mouse.move(2,height-2); // off the header: its theme list opens on hover
     let back=await locator.evaluate(n=>!document.querySelector('.nx-agent-card') && document.activeElement===n);
@@ -433,6 +433,8 @@ async function runLinks(browser,width,failures,collide=false){
     const rest=await page.locator('.first-conversation .first-entry-meta strong:has(> button.nx-agent-card-open)').first().textContent();
     check(/^Claude · /.test(rest.trim()),`first chat: the rest of the author line "${rest}"`);
     await shot(page,`b2-preklik-chat-${width}.png`);
+    // 1b. The manager's name among the recipients of the composer (R7 R6c1 round 2, finding 2).
+    await through('composer recipient',page.locator('form.nx-composer .nx-manager-chip[data-provider="claude"] .nx-manager-name'));
     // 2. "Karty manažérov" in Správa manažérov L0+.
     await box('context');
     const settings=page.locator('details.manager-settings');

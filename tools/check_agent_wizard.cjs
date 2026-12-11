@@ -542,7 +542,7 @@ function rotatingK9(start){
   return (body,st)=>{
     if(!st.init){st.init=true;st.accounts.push({...start});st.recorded={};st.verifyGen=[];}
     const a=st.accounts[0];
-    if(body.action==='list')return {json:{accounts:st.accounts}};
+    if(body.action==='list'){if(st.listAbort){st.listAbort--;return 'abort';}return {json:{accounts:st.accounts}};}
     if(body.action==='rotate'){
       if(st.recorded[body.request_id])return {json:st.recorded[body.request_id]};
       if(st.failNext){const c=st.failNext;st.failNext=null;return c;}
@@ -556,11 +556,13 @@ function rotatingK9(start){
     }
     if(body.action==='result')return {json:st.recorded[body.request_id] || {state:'unknown'}};
     if(body.action==='verify'){st.verifyGen.push(body.expected_generation);
+      if(st.verifyAbort){st.verifyAbort=false;return 'abort';}
       if(body.expected_generation!==a.generation)return {status:409,json:{error:'conflict'}};
       a.state='verifying';const started={json:{account_id:a.account_id,state:'verifying'}};
       return st.holdVerify ? st.holdVerify.then(()=>started) : started;}
     // lean: like the broker, rotate and status answers name only the account, its state and generation.
     if(body.action==='status'){
+      if(st.statusAbort)return 'abort';
       if(st.lean){a.state='failed';a.reason='provider_rejected_key';return {json:{account_id:a.account_id,state:a.state,reason:a.reason,generation:a.generation}};}
       a.state='ready';return {json:{...a,verified_at:'2026-12-08T06:00:05Z'}};}
     return {status:400,json:{error:'invalid_request'}};
@@ -683,6 +685,59 @@ async function runRotate(browser,failures,mutate=null){
       check(!errors.length,'lean rotate: page errors: '+errors.join(' | '));
     }finally{await ctx.close();}
   }
+  {
+    // R7 R6c1 round 2, finding 1a: the verify request breaks off and so does the next list. The row keeps its label,
+    // stays locked with words and "Zistiť stav"; only K9's list (failed) unlocks it. No rotate goes out.
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      await enterRow(page);
+      k9state.verifyAbort=true;k9state.listAbort=1;
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
+      await page.waitForSelector('.nx-wizard-accounts li button[data-act=verify-settle]',{timeout:8000}).catch(()=>{});
+      const v=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {label:li?.querySelector('bdi')?.textContent,state:li?.querySelector('.nx-wizard-state')?.textContent,text:li?.textContent || '',
+          rotateOff:!!li?.querySelector('button[data-act=rotate-open]')?.disabled,settle:!!li?.querySelector('button[data-act=verify-settle]')};});
+      check(v.label===ACC.label && v.state==='Overuje sa spojenie' && v.rotateOff && v.settle && /nie je istý/.test(v.text),
+        'broken verify and list: the row is not locked with words '+JSON.stringify(v));
+      await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').click({timeout:500}).catch(()=>{});
+      await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').click();
+      await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overenie zlyhalo',null,{timeout:8000}).catch(()=>{});
+      const w=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {state:li?.querySelector('.nx-wizard-state')?.textContent,rotateOn:li?.querySelector('button[data-act=rotate-open]')?.disabled===false,
+          again:[...(li?.querySelectorAll('button') || [])].some(b=>b.textContent==='Overiť znova'),settle:!!li?.querySelector('button[data-act=verify-settle]')};});
+      check(w.state==='Overenie zlyhalo' && w.rotateOn && w.again && !w.settle,'Zistiť stav: K9 list did not unlock the row '+JSON.stringify(w));
+      check(rot(posts).length===0,'broken verify: rotates '+rot(posts).length);
+      check(!errors.length,'broken verify: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // R7 R6c1 round 2, finding 1b: every status answer breaks off until the wait runs out; K9's list says it still
+    // verifies, so the row stays locked with "Zistiť stav"; once K9 lists it as failed the row unlocks.
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      await enterRow(page);
+      await page.clock.install();
+      k9state.statusAbort=true;
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
+      for(let i=0;i<45;i++){
+        if(await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').count())break;
+        await page.clock.runFor(9000);await page.waitForTimeout(40);
+      }
+      const v=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {state:li?.querySelector('.nx-wizard-state')?.textContent,rotateOff:!!li?.querySelector('button[data-act=rotate-open]')?.disabled,
+          settle:!!li?.querySelector('button[data-act=verify-settle]'),status:[...document.querySelectorAll('.nx-wizard-status')].map(n=>n.textContent).join(' | ')};});
+      check(v.state==='Overuje sa spojenie' && v.rotateOff && v.settle && /ešte overuje/.test(v.status),
+        'status answers broke off: the row is not locked with "Zistiť stav" '+JSON.stringify(v));
+      k9state.statusAbort=false;k9state.accounts[0].state='failed';k9state.accounts[0].reason='provider_rejected_key';
+      await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').click();
+      await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overenie zlyhalo',null,{timeout:8000}).catch(()=>{});
+      const w=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {state:li?.querySelector('.nx-wizard-state')?.textContent,rotateOn:li?.querySelector('button[data-act=rotate-open]')?.disabled===false};});
+      check(w.state==='Overenie zlyhalo' && w.rotateOn,'Zistiť stav after the wait: '+JSON.stringify(w));
+      check(rot(posts).length===0,'status broke off: rotates '+rot(posts).length);
+      check(!errors.length,'status broke off: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
   for(const [state,words] of [['verifying',null],['vault_unavailable',/Keď bude trezor znova dostupný/],['vault_locked',/Keď bude trezor znova dostupný/]]){
     const {ctx,page,errors}=await open(browser,1440,{k9:rotatingK9({...ACC,state,reason:undefined}),mutate});
     try{
@@ -701,6 +756,9 @@ const rotateMutants=[
   ['rotate open while verifying or with the vault down',"if(item.state==='verifying' || vaultDown)again.disabled=true;",""],
   ['uncertain rotate not resolved by result',"if(unsure){","if(false){"],
   ['verify click leaves the row as it was',"update(item.account_id,{state:'verifying',reason:null});",""],
+  ['an unsure row is unlocked without K9',"if(open)update(id,{state:'verifying',unsure:true});",""],
+  ['a list that did not arrive empties the rows',"if(read){s.k9=true;s.accountsRead=true;s.accounts=answer.body.accounts;}","s.accounts=read ? answer.body.accounts : [];"],
+  ['a wait that ran out is taken as the state',"if(typeof answer?.state!=='string' || answer.state==='verifying'){await settle(id,host,mine,null);return;}",""],
   ['rotate answer replaces the row',"{...old,...item,provider:item.provider || old.provider || s.provider,state:'verifying'}","{...item,provider:item.provider || s.provider,state:'verifying'}"],
 ];
 async function runRotateMutants(browser,failures){

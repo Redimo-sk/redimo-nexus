@@ -2,7 +2,7 @@
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 // Agent card: one card for every agent, opened over the current content of the window by the
 // document event "nexus-agent-card-open" with detail {agent_id, provider?, thread?, name?}.
-// For L0+ managers agent_id is the provider key. The card reads the loaded state and the existing GET
+// An L0+ manager is named by agent_id "manager-slot:<provider key>"; a bare key names only the agent with that exact id. The card reads the loaded state and the existing GET
 // endpoints /setup, /agent-readiness and /subscription-calendar. Its one write is a change the setup
 // flow already makes (the roster of L0+ managers, POST /setup through setupAttempt), only after
 // "Uložiť zmeny". It never changes the route or the address and never redraws the content under it.
