@@ -833,6 +833,7 @@ class HolderLogin:
         stop(previous)  # a new attempt first ends the previous helper, which ends its CLI and lock
         child = self.start(name, 'login', cid)
         stop(self.replace(name, child))  # a concurrent request may have started one meanwhile
+        reply = None
         try:
             event = helper_line(child, self.CHALLENGE_SECONDS, conn)
             if set(event) == {'error'}:
@@ -853,15 +854,15 @@ class HolderLogin:
             reply = self.verdict(helper_line(child, seconds + 45, conn))
         finally:
             self.release(name, child)
-        with self.lock:
-            self.generation[name] = self.generation.get(name, 0) + 1  # checks begun during the sign-in are older
-            current = self.attempt.get(name) == mine
-            if current:
-                self.states[(name, cid)] = (time.monotonic(), reply)
-                if reply['stav'] == 'OVERENE':
-                    self.verified[(name, cid)] = time.monotonic()  # a completed sign-in is a verification
-        if current and reply['stav'] == 'OVERENE':
-            self.wake[name].set()
+            # R7 N1 (R6c, round 1): also when the sign-in fails, checks begun during it are older; only the newest
+            # attempt records its verdict and wakes the registered cycle, both under the lock that starts a newer one.
+            with self.lock:
+                self.generation[name] = self.generation.get(name, 0) + 1
+                if reply is not None and self.attempt.get(name) == mine:
+                    self.states[(name, cid)] = (time.monotonic(), reply)
+                    if reply['stav'] == 'OVERENE':
+                        self.verified[(name, cid)] = time.monotonic()  # a completed sign-in is a verification
+                        self.wake[name].set()
         return reply
 
     def serve(self, conn):

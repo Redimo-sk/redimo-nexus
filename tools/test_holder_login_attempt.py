@@ -26,6 +26,18 @@ class Attempt:
         self.verdict, self.release, self.waiting, self.calls = verdict, threading.Event(), threading.Event(), 0
 
 
+class LockedWake:
+    """Records whether the registered cycle is woken under the lock that starts a newer sign-in."""
+    def __init__(self, lock):
+        self.lock, self.calls = lock, []
+
+    def set(self):
+        self.calls.append(self.lock.locked())
+
+    def is_set(self):
+        return bool(self.calls)
+
+
 class TwoSignIns(unittest.TestCase):
     def setUp(self):
         cfg = SimpleNamespace(provider="grok", grok={NAME: {"connection": CID, "provider": "codex"}}, holders={})
@@ -46,11 +58,16 @@ class TwoSignIns(unittest.TestCase):
             return dict(CHALLENGE)
         child.waiting.set()
         assert child.release.wait(10), "verdict never released"
+        if isinstance(child.verdict, Exception):
+            raise child.verdict
         return dict(child.verdict)
 
     def run_login(self, attempt, out):
         self.queue.append(attempt)
-        out.append(self.login.login(NAME, CID, mock.MagicMock()))
+        try:
+            out.append(self.login.login(NAME, CID, mock.MagicMock()))
+        except nbl.LoginRefused as refused:
+            out.append(refused)
 
     def begin(self, attempt):
         out = []
@@ -98,6 +115,28 @@ class TwoSignIns(unittest.TestCase):
         thread.join(10)
         self.assertEqual(self.login.states[(NAME, CID)][1], {"stav": "OVERENE", "dovod": "ok"})
         self.assertIn((NAME, CID), self.login.verified)
+
+    def test_failed_sign_in_still_makes_checks_begun_during_it_older(self):
+        # R7 N1 round 1: a check that began during a sign-in that then fails must not record its result.
+        only = Attempt(nbl.LoginRefused("vyprsalo"))
+        thread, out = self.begin(only)
+        with self.login.lock:
+            check = self.login.generation[NAME] = self.login.generation[NAME] + 1  # what state() takes
+        only.release.set()
+        thread.join(10)
+        self.assertIsInstance(out[0], nbl.LoginRefused)
+        self.assertGreater(self.login.generation[NAME], check)
+        self.assertNotIn((NAME, CID), self.login.states)
+        self.assertNotIn((NAME, CID), self.login.verified)
+
+    def test_wake_happens_under_the_lock(self):
+        # R7 N1 round 1: no window between the newest-attempt check and the wake for a newer sign-in to start.
+        self.login.wake[NAME] = wake = LockedWake(self.login.lock)
+        only = Attempt({"stav": "OVERENE", "dovod": "ok"})
+        thread, _ = self.begin(only)
+        only.release.set()
+        thread.join(10)
+        self.assertEqual(wake.calls, [True])
 
 
 if __name__ == "__main__":
