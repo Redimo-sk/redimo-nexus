@@ -178,12 +178,12 @@ class Install(unittest.TestCase):
         with self.assertRaises(g.InstallError): g.configuration(g.CONFIG+b"NEXUS_BRANA_MOST=https://other.example.test\n")
         self.assertEqual(g.origin("https://QA.example.test:443/"),"https://qa.example.test")
     def test_payload_and_prepare_entry(self):
-        # B1 (kolo 2): the gateway files of this release, installed into bundle 9952ac35 (not R5's f46f452c)
+        # B1 (kolo 2): the gateway files of this release, installed into bundle 6723a7d6 (not R5's f46f452c)
         pins={"brana_boti.py":"48c66a5895432e156c95f3269fd2b985f196ec1b7604d858ac60aea6a394f5f0",
               "most.py":"c48d3f42f4614df597e89f0d0677df80a67fc1b3f586e11dfe1443dd4350c196",
               "texty.py":"86a5228920fb952e7ab02d16114249556ef939fcdbe18d36909bb7954cece239",
               "ulozisko_brany.py":"80cfded43a37bb1835c03913a6a2ca280f46bdbe1f3127401515aa833ab5ee9e",
-              "console-socket.py":"75d07dda8049a14f49cd7e5c5ac4ecf0e40f36d9d1b342a3526be9d0855bf3ba"}
+              "console-socket.py":"c90d7cf9f82c695488f2671f916810693d10c0420f1ee8b9016fc2bf17c1510c"}
         for k,v in pins.items(): self.assertEqual(g.digest((g.SOURCE/g.FILES[k]).read_bytes()),v)
         lines="".join("%s %s\n"%(k,pins[k]) for k in sorted(g.FILES))
         self.assertEqual(g.BUNDLE,g.digest(lines.encode())[:8])

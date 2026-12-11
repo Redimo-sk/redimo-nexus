@@ -5,7 +5,7 @@
 # only loopback, no private Redimo network, no Redimo system). Run from the repository root as root, only in the disposable QA
 # workshop (skusky-01). Never on a customer machine.
 #
-# Real product: the whole schema manifest (0083 included), the console (nexus.py), the bridge (most.py, nexus mode),
+# Real product: the whole schema manifest (0089 included), the console (nexus.py), the bridge (most.py, nexus mode),
 # the gateway (brana_boti.py without a public address, B1 socket), the B1 launcher under its own account with
 # CAP_SETUID/SETGID/SETPCAP and seccomp, the bot process under the Grok holder's uid (setpriv, bridge_child_guard).
 # Replaced only at the model boundary: grok_nexus_model.odpovedz answers "Odpoveď <bot>" (no Grok CLI, no account).
@@ -60,7 +60,7 @@ db -N -e 'SELECT 1' >/dev/null
 mkdir -m 755 "$D/pkg"
 cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
-# The whole manifest (0076 K7 scope, 0082 console bots, 0083 B1), the console owner nobody (UID 65534).
+# The whole manifest (0076 K7 scope, 0082 console bots, 0089 B1), the console owner nobody (UID 65534).
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
 ip link set lo up

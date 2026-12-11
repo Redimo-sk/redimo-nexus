@@ -89,11 +89,11 @@ INSERT INTO b1_limit_setting(share_pct,split_mode)
 SELECT 40,'equal' FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM b1_limit_setting);
 
 INSERT IGNORE INTO data_class(table_name,column_name,class,retention_profile,purpose,unit_id) VALUES
- ('b1_bot_profile','','T3','while_active','grok-nexus bot role and instructions, versions','0083'),
- ('b1_bot_profile_loaded','','T1','while_active','profile version and hash the bot loaded last','0083'),
- ('b1_limit_setting','','T1','while_active','bots share of the Grok subscription, versions','0083'),
- ('b1_bot_weight','','T1','while_active','weight of a bot in the bots share, versions','0083'),
- ('b1_bot_usage','','T1','while_active','measured Grok usage around bot runs','0083');
+ ('b1_bot_profile','','T3','while_active','grok-nexus bot role and instructions, versions','0089'),
+ ('b1_bot_profile_loaded','','T1','while_active','profile version and hash the bot loaded last','0089'),
+ ('b1_limit_setting','','T1','while_active','bots share of the Grok subscription, versions','0089'),
+ ('b1_bot_weight','','T1','while_active','weight of a bot in the bots share, versions','0089'),
+ ('b1_bot_usage','','T1','while_active','measured Grok usage around bot runs','0089');
 
 -- Active grok-nexus bots (console bots of this type, active bot row).
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW b1_active_bots AS

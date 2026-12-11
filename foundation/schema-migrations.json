@@ -720,6 +720,20 @@
    "sha256": "4a11e75d0909b4876b6b09f75aa94dbb4653c434765397bad6dbc8ff1f448e75",
    "rerunnable": true,
    "rollback": "Restore the previous application; the console then calls readiness_personal_transition without the expected original connection again. The procedure readiness_selection_change stays (No-Delete); no table, row or existing grant changes."
+  },
+  {
+   "id": "0089",
+   "file": "b1-grok-nexus.sql",
+   "kind": "expand",
+   "sha256": "0c238890160f0ed14e4978158a5a5e3a5171a9b178023e2e05cea91fe9df1d64",
+   "rerunnable": true,
+   "rollback": "Stop redimo-nexus-grok-nexus.service and restore the previous application. The bot type grok-nexus, bots created with it, their identities, connections, revocations, profiles with all versions, limit settings, weights and usage rows stay (No-Delete). A profile or setting returns by a new version (valid_to on the previous one). Revoke a grok-nexus bot through the console if it must stop.",
+   "allow": [
+    {
+     "rule": "change of an existing column",
+     "reason": "The enum k7_bot_console_identity.bot_type only grows at its end by grok-nexus, in place without a lock (ALGORITHM=INPLACE, LOCK=NONE). Every value of the previous release stays valid, so its writers and readers keep working; the change runs only when the column has exactly the 0082 type, otherwise the unit stops."
+    }
+   ]
   }
  ]
 }

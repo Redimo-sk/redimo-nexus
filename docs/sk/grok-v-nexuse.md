@@ -8,7 +8,7 @@ kopírovanie textov. Vlastník ho založí v karte botov: otvorí kartu, vyberie
 
 | Časť | Súbor | Úloha |
 |---|---|---|
-| Migrácia 0083 | `foundation/b1-grok-nexus.sql` | typ `grok-nexus`, profil bota s verziami, limity, fronta, účet `nexus-grok-nexus` |
+| Migrácia 0089 | `foundation/b1-grok-nexus.sql` | typ `grok-nexus`, profil bota s verziami, limity, fronta, účet `nexus-grok-nexus` |
 | Karta botov | `foundation/bot_connect.py`, `foundation/bot-connect.js` | založenie, odvolanie, obnova, podiel botov, pokyny, veta o limite |
 | Brána | `brana-botov/brana_boti.py` (+ kópia `foundation/grokbot-k7-brana_boti.py`) | vnútorné pripojenie s generáciou, socket `b1.sock`, granty |
 | Spúšťač | `foundation/grok_nexus_spustac.py`, `foundation/redimo-nexus-grok-nexus.service` | budenie z DB fronty, prijatie limitu, beh bota pod UID držiteľa |

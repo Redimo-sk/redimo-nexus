@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import subprocess
 
-APP=Path("/opt/nexus-grokbot/9952ac35")
+APP=Path("/opt/nexus-grokbot/6723a7d6")
 SOURCE=Path(__file__).resolve().parent
 BRIDGE="grokbot-local-bridge"
 GATEWAY="grokbot-local-gateway"

@@ -12,7 +12,7 @@ active=$(readlink -e /opt/redimo-nexus/current)
 cmp "$active/SHA256SUMS" "$root/foundation/SHA256SUMS"
 (cd "$active" && sha256sum --strict --check --quiet SHA256SUMS)
 conf=/etc/redimo-nexus-brana-boti/brana.env
-app=/opt/nexus-grokbot/9952ac35
+app=/opt/nexus-grokbot/6723a7d6
 # This isolation check also prevents replacing an existing operator origin, connection or test state.
 [[ ! -e $app && ! -e $conf && ! -e /var/lib/redimo-nexus-brana-boti/brana.sqlite ]]
 python3 -B tools/test_grokbot_install.py

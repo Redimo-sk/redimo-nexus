@@ -18,7 +18,7 @@ SOURCE = Path(__file__).resolve().parent
 USER = "redimo-nexus-brana"
 # Bundle id = first 8 hex of sha256 over the sorted lines "<file> <sha256>" of FILES (test_grokbot_install checks it).
 # B1 changed the gateway files, so this release installs them into a new directory; R5's f46f452c stays untouched.
-BUNDLE = "9952ac35"
+BUNDLE = "6723a7d6"
 APP = Path("/opt/nexus-grokbot") / BUNDLE
 CONF = Path("/etc/redimo-nexus-brana-boti/brana.env")
 WHEELS = "94c0de56f01c8cf0372452ce979f94b59910fb45f134c007f62b89b7abbfa5e6"

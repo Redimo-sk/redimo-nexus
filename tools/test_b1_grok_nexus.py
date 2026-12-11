@@ -848,7 +848,7 @@ class Static(unittest.TestCase):
     def test_migration_appended_and_existing_units_unchanged(self):
         manifest = json.loads((ROOT / "foundation/schema-migrations.json").read_text())
         units = manifest["units"]
-        self.assertEqual(units[-1]["id"], "0083")
+        self.assertEqual(units[-1]["id"], "0089")
         self.assertEqual(units[-1]["file"], "b1-grok-nexus.sql")
         for unit in units:
             data = (ROOT / "foundation" / unit["file"]).read_bytes()
