@@ -67,7 +67,7 @@ for option in "$@"; do
         --with-groq-chat|--with-mistral-chat)
             chat=${option#--with-}
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --without-dictation, --with-terminal, --with-owner-access, --providers-check-only."
+        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --without-dictation, --with-terminal, --with-owner-access, --providers-check-only."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done

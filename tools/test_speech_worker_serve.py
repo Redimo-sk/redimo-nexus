@@ -157,4 +157,27 @@ with tempfile.TemporaryDirectory() as work:
     with garbled.busy:
         refused(lambda: garbled.worker("decode", wav()), ValueError)
         assert garbled.process is None
+    # R7 R6c: it reads the whole recording and never answers; the wait ends within the limit.
+    silent = broken("silent", ready + "n=int.from_bytes(sys.stdin.buffer.read(4),'big');sys.stdin.buffer.read(n);time.sleep(60)")
+    with silent.busy:
+        began = time.monotonic()
+        refused(lambda: silent.worker("decode", wav()), subprocess.TimeoutExpired)
+        assert time.monotonic() - began < 10 and silent.process is None
+    # R7 R6c: a missing or incomplete model is reported at once, without starting a worker, so the service start
+    # is not held up.
+    empty, partial = work / "empty", work / "partial"
+    empty.mkdir(); partial.mkdir()
+    for name in FILES[1:]:
+        (partial / name).write_text("")
+    for folder in (work / "missing", empty, partial):
+        began = time.monotonic()
+        lacking = Dictation(runtime, folder)
+        assert lacking.status()["state"] == "absent" and lacking.process is None
+        assert time.monotonic() - began < 1
+    # R7 R6c: the direct trial run also runs the voice filter before it says ready.
+    calls = count(model, "calls")
+    trial = subprocess.run([str(runtime), "-I", str(Path(__file__).resolve().parents[1] / "foundation" / "speech_worker.py"),
+                            "probe", str(model)], capture_output=True, text=True, timeout=30)
+    assert trial.stdout.strip() and json.loads(trial.stdout) == {"ready": True}, (trial.returncode, trial.stdout, trial.stderr[-600:])
+    assert count(model, "calls") == calls + 1, "the direct trial runs the voice filter"
 print(json.dumps({"PASS": "dictation worker: model and voice filter loaded once at start, reused, misbehaving workers ended"}, ensure_ascii=False))

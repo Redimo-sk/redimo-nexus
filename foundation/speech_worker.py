@@ -105,6 +105,8 @@ def run():
     model = WhisperModel(str(Path(directory)), device="cpu", compute_type="int8",
                          cpu_threads=4, local_files_only=True, num_workers=1)
     if mode == "probe":
+        # R7 R6c: a direct trial says ready only after the voice filter ran, as the serving worker does.
+        warm(model)
         return {"ready": True}
     if mode == "serve":
         warm(model)
