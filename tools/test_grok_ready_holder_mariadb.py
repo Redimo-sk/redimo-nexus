@@ -296,34 +296,15 @@ def run(prefix):
                           % (error, calls, selected(), effects(cid)), flush=True)
                     check(error is None, "restart() raises nothing", repr(error))
                     changed = calls[0][1].get("changed") if calls and isinstance(calls[0][1], dict) else None
-                    if changed != 1 or selected() != sel0:
-                        print("RESULT-RESTART owner_grok_bridge_readiness(cid) changed=%r, bridge_grok_launch rows=%s; "
-                              "selection after restart=%s -> the selection was revoked by "
-                              "agent_readiness.transition(...,None); nothing to take over after restart. "
-                              "A launch row needs the manager bridge (task_agent_binding, project_member "
-                              "owner-manager-assignment, task_agent_scope, accepted risk terms), outside this unit."
-                              % (changed, launch, selected()), flush=True)
-                        check(selected() == "-" and changed == 0,
-                              "restart without a bridge launch row: changed=0 and the selection is revoked (as before)",
-                              (changed, selected()))
-                        # SIMULATION (marked): the state owner_grok_bridge_readiness leaves with changed=1, made by
-                        # the administrator with exactly the procedure's two UPDATEs on a new card selection.
-                        ob1 = console_onboarding(OwnerStore(str(sock)))
-                        cid = ob1.invoke(dict(CARD), owner_session="owner-a")["connection_id"]
-                        ob1.dispatch.sessions.clear()
-                        ob1.roster()
-                        check(effects(cid) == "1:ready|signed_in|1", "simulation: new card selection taken over",
-                              effects(cid))
-                        sql(f"""USE nexus; UPDATE readiness_report SET authenticated=0,availability='offline'
-                                WHERE connection_id='{cid}';
-                                UPDATE app_client app JOIN readiness_connection c ON c.app_id=app.id
-                                SET app.signed_in_seat_id=NULL,app.auth_state='unknown' WHERE c.connection_id='{cid}'""")
-                        sel0, conns0 = selected(), connections()
-                        print("EVIDENCE simulated suspend: selected=%s effects=%s" % (sel0, effects(cid)), flush=True)
-                        onboarding.Onboarding._live = None
-                    else:
-                        check(effects(cid).startswith("0:offline|unknown|"), "restart suspended report and app sign-in",
-                              effects(cid))
+                    # R7 F3 (clean installation, rule 132): before the first bridge launch there is no launch row,
+                    # and the restart still keeps the card's selection with the same CID; no simulation.
+                    check(launch == "0", "before the first bridge launch: no bridge_grok_launch row for the CID", launch)
+                    check(changed == 1 and selected() == sel0 and connections() == conns0,
+                          "restart before the first bridge launch keeps the selection and the same CID (changed=1)",
+                          (changed, selected(), connections()))
+                    check(effects(cid).startswith("0:offline|unknown|"), "restart suspended report and app sign-in",
+                          effects(cid))
+                    onboarding.Onboarding._live = None
                     ob2 = console_onboarding(OwnerStore(str(sock)))
                     roster2 = ob2.roster()
                     after2 = effects(cid)

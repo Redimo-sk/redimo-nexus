@@ -720,6 +720,14 @@
    "sha256": "4a11e75d0909b4876b6b09f75aa94dbb4653c434765397bad6dbc8ff1f448e75",
    "rerunnable": true,
    "rollback": "Restore the previous application; the console then calls readiness_personal_transition without the expected original connection again. The procedure readiness_selection_change stays (No-Delete); no table, row or existing grant changes."
+  },
+  {
+   "id": "0088",
+   "file": "grok-device-restart-suspend.sql",
+   "kind": "expand",
+   "sha256": "857383f30d6fab37994318ccc12db02dd5d5f14f5726d150a113ba6c3a7a37c5",
+   "rerunnable": true,
+   "rollback": "Re-run 0083 grok-bridge-readiness.sql: a console restart then revokes a Grok device selection without a bridge launch row again. The procedure owner_grok_bridge_readiness stays (No-Delete); no table, row or existing grant changes."
   }
  ]
 }
