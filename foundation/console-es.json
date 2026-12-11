@@ -810,5 +810,6 @@
   "Nexus prijal priveľa požiadaviek. Skús to o chvíľu.": "Nexus received too many requests. Try again shortly.",
   "Brána botov je dočasne nedostupná.": "The bot gateway is temporarily unavailable.",
   "Pripojenia botov sa nepodarilo spracovať.": "The bot connections could not be processed.",
-  "Pracuje sa…": "Working…"
+  "Pracuje sa…": "Working…",
+  "Grok práve pracuje alebo meria limit. Skús sa prihlásiť o minútu.": "Grok está trabajando o midiendo el límite. Intenta iniciar sesión en un minuto."
 }

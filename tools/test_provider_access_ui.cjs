@@ -462,6 +462,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         const methodId=route.id;
         const slot=slots.find(row=>row.provider_key===key);
         let prepared=false,deviceState='idle',logins=0,installs=0;
+        // R6b: the first Grok sign-in meets a busy profile (409 grok_profile_busy); the card says to try again shortly.
+        let busyOnce=key==='grok' && route.flow!=='api_key';
         const method=slot.access.methods.find(m=>m.id===methodId);
         const device=method.flow!=='api_key';
         const probe=async route=>{
@@ -469,7 +471,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           assert(!req.credential && !req.api_consent && !req.send_brief);
           if(req.action==='status')return route.fulfill({json:{ready:deviceState==='ready',login_state:deviceState}});
           if(req.action==='login'){
-            assert.equal(req.access_method,methodId);assert(prepared && device);logins++;deviceState='pending';
+            assert.equal(req.access_method,methodId);assert(prepared && device);logins++;
+            if(busyOnce){busyOnce=false;return route.fulfill({status:409,json:{error:'grok_profile_busy'}});}
+            deviceState='pending';
             return route.fulfill({json:{url:'https://example.invalid/fixture',code:'QA-TEST'}});
           }
           if(req.action==='prepare'){
@@ -486,6 +490,15 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         const prepare=account.getByRole('button',{name:/Nainštalovať/});
         if(device)assert.match(await prepare.innerText(),/Prihlásiť/);
         await prepare.click();
+        const busySk='Grok práve pracuje alebo meria limit. Skús sa prihlásiť o minútu.';
+        if(device && key==='grok'){
+          await page.getByText(busySk,{exact:true}).waitFor();
+          for(const lang of ['en','cs']){
+            const dict=JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'));
+            assert(typeof dict[busySk]==='string' && dict[busySk].trim() && dict[busySk]!==busySk,lang);
+          }
+          await account.getByRole('button',{name:/Prihlásiť/}).click();
+        }
         if(device){
           await account.getByRole('link',{name:'Otvoriť prihlásenie'}).waitFor();
           assert.equal(await account.getByRole('button',{name:/Prihlásiť/}).count(),0);
@@ -493,7 +506,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
           await account.getByText('Relácia je pripravená.',{exact:true}).waitFor();
         }else await account.locator('input[name=credential]').waitFor();
-        assert.equal(installs,1);assert.equal(logins,device?1:0);
+        assert.equal(installs,1);assert.equal(logins,device?(key==='grok'?2:1):0);
         await page.unroute('**/provider',probe);
         console.log('PASS',key,methodId,'prepare/login',installs,logins);
       }
