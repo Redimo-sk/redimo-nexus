@@ -169,7 +169,9 @@ class RegisteredGrokTest(unittest.TestCase):
               patch.object(bridge_link, "registered_stdio", registered),
               redirect_stdout(captured)):
             outcome = launcher.cycle(self.cfg, HOLDER.pw_name)
-        discover.assert_called_once_with(HOLDER.pw_name, CONNECTION, 4)
+        # The cycle pins this binding once; a later check after a refusal asks about the same binding only.
+        self.assertTrue(discover.call_args_list)
+        self.assertTrue(all(c == ((HOLDER.pw_name, CONNECTION, 4), {}) for c in discover.call_args_list))
         logs = captured.getvalue()
         self.assertNotIn(MESSAGE, logs)
         self.assertNotIn("Hello world", logs)

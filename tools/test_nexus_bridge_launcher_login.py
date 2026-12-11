@@ -686,6 +686,20 @@ class RevokeTest(unittest.TestCase):
             L.Provider(child, b"", grok=True).ask("text", seconds=30, alive=alive)
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_binding_ended_only_when_the_registrar_says_so(self):
+        ctx = dict(connection=CID, thread=3, generation=7, owner=1, project=1, agent="codex", mode="rw")
+        same = dict(ctx)
+        with mock.patch.object(L.reg, "grok_context", return_value=same):
+            self.assertFalse(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", return_value=dict(ctx, generation=8)):
+            self.assertTrue(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", side_effect=L.reg.BindingGone("bridge_unavailable")):
+            self.assertTrue(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", side_effect=L.reg.Unavailable("bridge_unavailable")):
+            self.assertFalse(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", side_effect=OSError("socket")):
+            self.assertFalse(L.binding_ended("majitel", ctx, ("codex",)))
+
     def test_ask_without_check_keeps_the_plain_timeout(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)

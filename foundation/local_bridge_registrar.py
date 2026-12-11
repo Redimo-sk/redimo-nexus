@@ -102,11 +102,17 @@ def grok_context(holder, connection, thread, provider="grok"):
         rows = cur.fetchmany(2)
         while cur.nextset():
             pass
+    if not rows:
+        raise BindingGone("bridge_unavailable")
     if len(rows) != 1:
         unavailable()
     generation, owner, project, agent, mode = rows[0]
     return dict(v=1, session=str(uuid.uuid4()), connection=connection, generation=generation,
                 owner=owner, project=project, thread=thread, agent=agent, mode=mode)
+
+
+class BindingGone(Unavailable):
+    """R6a-CX: the registrar answered and the pinned binding no longer exists (the owner ended it)."""
 
 
 class HolderMismatch(Unavailable):

@@ -379,6 +379,18 @@ def binding_alive(login, ctx, extra):
     return all(now.get(key) == ctx.get(key) for key in ('generation', 'owner', 'project', 'agent', 'mode'))
 
 
+def binding_ended(login, ctx, extra):
+    """True only when the registrar answers that the pinned binding is gone or changed; an unavailable registrar
+    is not an ended binding (the cycle then reports its own refusal)."""
+    try:
+        now = reg.grok_context(login, ctx['connection'], ctx['thread'], *extra)
+    except reg.BindingGone:
+        return True
+    except Exception:
+        return False
+    return not all(now.get(key) == ctx.get(key) for key in ('generation', 'owner', 'project', 'agent', 'mode'))
+
+
 def write_all(stream, payload, deadline):
     fd = stream.fileno()
     pending = memoryview(payload)
@@ -504,8 +516,10 @@ def cycle(cfg, holder):
                     log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
         except Revoked:
             raise
-        except BaseException:
-            if revoked.is_set():
+        except Exception:
+            # The registrar may end the registered session before the watch's next check: a refusal while the
+            # binding is gone is the revocation, not a bridge failure.
+            if revoked.is_set() or (grok and binding_ended(login, ctx, extra)):
                 raise Revoked() from None
             raise
         finally:
