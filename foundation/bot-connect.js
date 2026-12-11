@@ -530,6 +530,8 @@ export function openBotConnect({opener, request}) {
       denied = true;
       clearInterval(pollTimer);
       form.hidden = true;
+      // B1: the share form shows the holder's subscription setting; 403 hides it like the other data.
+      shareForm.hidden = true;
       hideBots();
       announce('Nexus neoveril prístup vlastníka.', source);
       if (!dialog.contains(document.activeElement)) status.focus();
