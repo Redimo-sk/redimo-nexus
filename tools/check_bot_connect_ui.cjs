@@ -297,18 +297,11 @@ async function runErrors(browser,width,failures){
     check(srv.posts.filter(b=>b.action==='refresh').length===1,'409 was repeated');
   }finally{await run.ctx.close();}
 }
-// A bot in Nexus (B1, grok-nexus) adds data.b1 and the share form; 403 must hide it like the other data.
-function getB1(){
-  const g=clone(F.get_200);
-  g.body.types.push({id:'grok-nexus',label:'Grok v Nexuse',needs_texts:false,needs_public_address:false});
-  g.body.bots.push({connection_id:'con_00000000000000b1',generation:1,name:'grok',type:'grok-nexus',level_id:g.body.bots[0].level_id,
-    state:'connected',expires_at:null});
-  g.body.b1={share_pct:37,split_mode:'equal',used_pct:12,bots_used_pct:4};
-  return g;
-}
+// A bot in Nexus (B1, grok-nexus) adds data.b1 and the share form (fixture get_200_b1_grok_v_nexuse); 403 must hide it
+// like the other data.
 async function runShare(browser,width,failures,mutate=null){
   const label='b1 share '+width;const check=(ok,msg)=>{if(!ok)failures.push(label+': '+msg);};
-  const run=await open(browser,width,{get:getB1(),mutate});const {page,srv}=run;
+  const run=await open(browser,width,{get:F.get_200_b1_grok_v_nexuse,mutate});const {page,srv}=run;
   try{
     await openPanel(run);const p=panel(page);
     const share=p.getByRole('spinbutton',{name:'Podiel botov na predplatnom Groka (%)'});
