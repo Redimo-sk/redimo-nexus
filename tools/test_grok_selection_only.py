@@ -284,10 +284,47 @@ class GrokDisconnectTest(Base):
         ob.holder_login.cancel = mock.Mock(wraps=ob.holder_login.cancel)
         result = ob.invoke(dict(GROK, action="disconnect", connection_id=CID), owner_session="owner-a")
         self.assertEqual(result, {"ready": False, "provider": "grok", "mode": "subscription"})
-        ob.holder_login.cancel.assert_called_once_with()
+        ob.holder_login.cancel.assert_called_once_with(CID)
         self.assertIsNone(self.db.selected)
         self.assertEqual(self.db.changes, [("grok", "subscription", "grok_device", CID, None)])
         self.native.disconnect.assert_not_called()
+
+    def test_attempt_ends_only_after_the_change_succeeded(self):
+        """R7 F2: the selection change runs first; when it fails, the running attempt stays."""
+        ob = card(self.db)
+        order = []
+        ob.holder_login.cancel = mock.Mock(side_effect=lambda cid=None: order.append(("cancel", cid)))
+        real = ob.dispatch.begin_action
+
+        def failing(*args, **kw):
+            order.append(("change", kw.get("expected")))
+            raise SetupConflict("agent_connection_changed")
+        with mock.patch.object(ob.dispatch, "begin_action", failing):
+            with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+                ob.invoke(dict(GROK, action="disconnect", connection_id=CID), owner_session="owner-a")
+        self.assertEqual(order, [("change", CID)])
+        ob.holder_login.cancel.assert_not_called()
+        order.clear()
+        with mock.patch.object(ob.dispatch, "begin_action",
+                               lambda *a, **kw: order.append(("change", kw.get("expected"))) or real(*a, **kw)):
+            ob.invoke(dict(GROK, action="disconnect", connection_id=CID), owner_session="owner-a")
+        self.assertEqual(order, [("change", CID), ("cancel", CID)])
+
+    def test_cancel_with_a_cid_ends_only_that_attempt(self):
+        login = console.HolderLogin("/nonexistent")
+        closed = []
+        attempt = mock.Mock(cid=OTHER)
+        attempt.close = lambda: closed.append(OTHER)
+        login.attempt = attempt
+        login.cancel(CID)
+        self.assertIs(login.attempt, attempt)
+        self.assertEqual(closed, [])
+        login.cancel(OTHER)
+        self.assertIsNone(login.attempt)
+        self.assertEqual(closed, [OTHER])
+        login.attempt = attempt
+        login.cancel()
+        self.assertIsNone(login.attempt)
 
     def test_foreign_selection_is_untouched(self):
         ob = card(self.db)
