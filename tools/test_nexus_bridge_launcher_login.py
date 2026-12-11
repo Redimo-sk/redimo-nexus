@@ -69,6 +69,20 @@ if sys.argv[1:] == ["login", "--device-auth"]:
             os.chmod(auth, 0o600)
         sys.exit(0)
     time.sleep(1000)
+if sys.argv[1:] == ["agent", "--no-leader", "stdio"]:
+    note("calls", "agent")
+    note("pids", os.getpid())
+    note("agent_home", os.environ.get("HOME"))
+    for line in sys.stdin:
+        req = json.loads(line)
+        if req["method"] == "initialize":
+            result = {"protocolVersion": 1}
+        else:
+            time.sleep(scen.get("billing_sleep", 0))
+            result = scen["billing"]
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
 sys.exit(2)
 '''
 
@@ -356,6 +370,119 @@ class LoginSocketTest(unittest.TestCase):
         self.assertEqual(self.fx.lines("calls"), [])
 
 
+def billing(used=12.3):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    return {"config": {"currentPeriod": {"start": (now - timedelta(days=3)).isoformat(),
+                                         "end": (now + timedelta(days=20)).isoformat(),
+                                         "type": "USAGE_PERIOD_TYPE_MONTHLY"},
+                       "creditUsagePercent": used, "monthlyLimit": {"val": 1000}, "used": {"val": 123},
+                       "userId": "ucet-7Q2Z-tajne"},
+            "subscription_tier": "SuperGrok", "on_demand_enabled": False}
+
+
+class QuotaTest(unittest.TestCase):
+    """R6a3c op "kvota": only the configured, signed-in holder; one measurement; allowlisted reply only."""
+
+    def setUp(self):
+        self.out = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.out)
+        self.redirect.__enter__()
+
+    def tearDown(self):
+        self.redirect.__exit__(None, None, None)
+        if getattr(self, "fx", None):
+            self.fx.close()
+
+    def signed_in(self, **scenario):
+        self.fx = Fixture()
+        self.fx.scenario(url=URL, billing=billing(), **scenario)
+        auth = self.fx.auth()
+        auth.parent.mkdir(parents=True, mode=0o700)
+        for part in auth.parents:
+            if part == self.fx.state:
+                break
+            part.chmod(0o700)  # private_directory() refuses group-writable profile directories
+        auth.write_text('{"token":"x"}')
+        auth.chmod(0o600)
+        return auth
+
+    def test_quota_reply_has_only_the_allowed_keys_and_keeps_the_login(self):
+        auth = self.signed_in()
+        before = auth.stat()
+        reply = read_json(ask(self.fx, "kvota"))
+        self.assertEqual(set(reply), {"window", "observed_at_ms", "end_ms"})
+        self.assertEqual(reply["window"]["used_pct"], 12.3)
+        self.assertEqual(set(reply["window"]), {"kind", "used_pct", "resets_at", "source"})
+        self.assertIsInstance(reply["end_ms"], int)
+        self.assertLess(abs(reply["observed_at_ms"] - time.time() * 1000), 60000)
+        self.assertEqual(self.fx.lines("calls"), ["models", "agent"])
+        profile = str(self.fx.auth().parent.parent)
+        self.assertEqual(self.fx.lines("agent_home"), [profile])  # the holder's own profile, not the console's
+        after = auth.stat()
+        self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns), (before.st_ino, before.st_size, before.st_mtime_ns))
+        log = self.out.getvalue()
+        self.assertIn('"op":"kvota"', log)
+        self.assertIn('"result":"ok"', log)
+        for secret in ("SuperGrok", "ucet-7Q2Z", "12.3", "1000"):
+            self.assertNotIn(secret, log)
+            self.assertNotIn(secret, json.dumps({k: v for k, v in reply.items() if k != "window"}))
+        self.assertNotIn(b"ucet-7Q2Z", self.fx.journal())
+        self.assertTrue(gone(self.fx.cli_pids()[0]))
+
+    def test_foreign_connection_is_refused_and_starts_nothing(self):
+        self.signed_in()
+        other = "aaaaaaaa-bbbb-4ccc-8ddd-000000000076"
+        self.assertEqual(read_json(ask(self.fx, "kvota", other)), {"error": "neplatne_spojenie"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_signed_out_holder_is_not_measured(self):
+        self.fx = Fixture()
+        self.fx.scenario(url=URL, billing=billing())
+        self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "nepripravene"})
+        self.assertEqual(self.fx.lines("calls"), ["models"])
+
+    def test_timeout_ends_the_measurement_and_the_cli(self):
+        self.signed_in(billing_sleep=60)
+        with mock.patch.object(L, "QUOTA_SECONDS", 2):
+            started = time.monotonic()
+            self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "vyprsalo"})
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertTrue(gone(self.fx.cli_pids()[0]))
+        self.assertEqual(self.fx.handler.measuring, set())
+
+    def test_concurrent_request_gets_prebieha(self):
+        self.signed_in(billing_sleep=3)
+        first = ask(self.fx, "kvota")
+        self.assertTrue(wait_for(lambda: "agent" in self.fx.lines("calls")))
+        self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "prebieha"})
+        self.assertEqual(set(read_json(first)), {"window", "observed_at_ms", "end_ms"})
+        self.assertEqual(self.fx.lines("calls").count("agent"), 1)
+
+    def test_busy_profile_is_an_error_not_a_window(self):
+        self.signed_in()
+        read_json(ask(self.fx, "stav"))  # cache the sign-in, then hold the profile like a running turn
+        with self.fx.application().locked_profile():
+            self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "zlyhanie"})
+        self.assertNotIn("agent", self.fx.lines("calls"))
+
+    def test_helper_values_outside_the_allowlist_are_refused(self):
+        bad = [{"window": None, "observed_at_ms": 1, "end_ms": None, "plan": "SuperGrok"},
+               {"window": {"kind": "credits", "used_pct": 1.0, "resets_at": 5, "source": "device_app", "x": 1},
+                "observed_at_ms": 1, "end_ms": None},
+               {"window": None, "observed_at_ms": "1", "end_ms": None}]
+        for event in bad:
+            with self.subTest(event=event), self.assertRaises(L.LoginRefused):
+                L.HolderLogin.quota_reply(event)
+        self.assertEqual(L.HolderLogin.quota_reply({"window": None, "observed_at_ms": 5, "end_ms": None}),
+                         {"window": None, "observed_at_ms": 5, "end_ms": None})
+
+    def test_claude_launcher_has_no_quota(self):
+        self.fx = Fixture(provider="claude")
+        self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "denied"})
+        self.assertEqual(self.fx.helpers, [])
+
+
 class WorkFlagTest(unittest.TestCase):
     def test_flag_parsing_keeps_existing_configurations(self):
         grok = pwd.struct_passwd(("grok-holder", "x", 4243, 4243, "", "/home/grok", "/usr/sbin/nologin"))
@@ -404,6 +531,213 @@ class WorkFlagTest(unittest.TestCase):
             self.assertNotIn(MARKER, out.getvalue())
         finally:
             fx.close()
+
+
+OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-000000000086"
+
+
+def assigned(cid):
+    return dict(v=1, session="s", connection=cid, generation=1, owner=1, project=1, thread=3, agent=7,
+                mode="subscription")
+
+
+class AssignedHolderTest(unittest.TestCase):
+    """R2-P132: a Grok holder without a pinned connection; the database names its one assignment."""
+
+    def setUp(self):
+        self.out = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.out)
+        self.redirect.__enter__()
+        self.fx = None
+
+    def tearDown(self):
+        self.redirect.__exit__(None, None, None)
+        if self.fx:
+            self.fx.close()
+
+    def dynamic(self, answer):
+        self.fx = Fixture()
+        self.fx.cfg.grok["holder"]["connection"] = None
+        patch = mock.patch.object(L.reg, "grok_assignment", side_effect=answer)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_login_only_for_the_assigned_connection(self):
+        self.dynamic(lambda holder: assigned(CID))
+        conn = ask(self.fx)
+        self.assertEqual(read_json(conn)["code"], MARKER)
+        self.assertEqual(read_json(conn)["stav"], "OVERENE")
+        self.assertTrue(self.fx.wake["holder"].is_set())
+
+    def test_other_connection_is_not_prepared(self):
+        self.dynamic(lambda holder: assigned(OTHER))
+        self.assertEqual(read_json(ask(self.fx)), {"error": "nepripravene"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_no_assignment_or_mismatch_is_not_prepared(self):
+        for answer in (lambda holder: None, L.reg.HolderMismatch(), RuntimeError("db")):
+            with self.subTest(answer=answer):
+                self.dynamic(answer if callable(answer) else mock.Mock(side_effect=answer))
+                self.assertEqual(read_json(ask(self.fx, op="stav")), {"error": "nepripravene"})
+                self.assertEqual(self.fx.helpers, [])
+                self.fx.close()
+                self.fx = None
+
+    def test_cycle_waits_without_assignment_and_stops_on_mismatch(self):
+        cfg = SimpleNamespace(holders={"h": SimpleNamespace(pw_uid=4000, pw_gid=4000, pw_dir="/nonexistent")},
+                              grok={"h": dict(connection=None, thread=None, account=1, owner_state="/x")},
+                              range=(61000, 61999))
+        with mock.patch.object(L, "spawn") as spawn:
+            with mock.patch.object(L.reg, "grok_assignment", return_value=None):
+                self.assertEqual(L.cycle(cfg, "h"), "no_assignment")
+            with mock.patch.object(L.reg, "grok_assignment", side_effect=L.reg.HolderMismatch()):
+                self.assertEqual(L.cycle(cfg, "h"), "holder_mismatch")
+            spawn.assert_not_called()
+        self.assertIn('"event":"holder_mismatch"', self.out.getvalue())
+        wake = threading.Event(); wake.set()
+        self.assertEqual(L.wait_cycle("no_assignment", 5, wake), L.AUTH_WAIT)
+        self.assertFalse(wake.is_set())
+
+    def test_config_shapes(self):
+        nobody = pwd.getpwnam("nobody")
+        base = dict(name="nobody", provider="grok", account=1, owner_state="/home/x/.local/state/redimo-nexus")
+        with mock.patch.object(L.pwd, "getpwnam", return_value=nobody):
+            cfg = L.Config({"holders": [base]}, "grok")
+            self.assertIsNone(cfg.grok["nobody"]["connection"])
+            self.assertTrue(cfg.work["nobody"])
+            pinned = L.Config({"holders": [dict(base, connection=CID, thread=3, work=False)]}, "grok")
+            self.assertEqual(pinned.grok["nobody"]["connection"], CID)
+            for bad in (dict(base, work=False), dict(base, connection=CID), dict(base, thread=3)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    L.Config({"holders": [bad]}, "grok")
+        # A Grok launcher with only the Claude holder string waits idle; the Claude launcher still refuses empty.
+        self.assertEqual(L.Config({"holders": ["root"]}, "grok").holders, {})
+        with self.assertRaisesRegex(ValueError, "config_empty"):
+            L.Config({"holders": []}, "claude")
+
+    def test_main_without_grok_holder_stays_idle(self):
+        class Done(Exception):
+            pass
+        registrar = SimpleNamespace(pw_name=L.reg.GROK_REGISTRAR)
+        cfg = SimpleNamespace(holders={}, grok={}, work={}, provider="grok", range=(61000, 61999))
+        with (mock.patch.object(L.os, "getuid", return_value=4000), mock.patch.object(L.os, "geteuid", return_value=4000),
+              mock.patch.object(L.pwd, "getpwuid", return_value=registrar),
+              mock.patch.object(L.Config, "load", return_value=cfg),
+              mock.patch.object(L.seccomp, "install") as install,
+              mock.patch.object(L, "serve_forever", side_effect=Done)):
+            with self.assertRaises(Done):
+                L.main()
+        install.assert_not_called()
+        self.assertIn('"event":"launcher_idle"', self.out.getvalue())
+
+
+class CodexSlotTest(unittest.TestCase):
+    """R6a-CX: the Codex profile of the same holder is the slot "<name>+codex"; Grok calls keep their arguments."""
+
+    def config(self, *items):
+        nobody = pwd.getpwnam("nobody")
+        with mock.patch.object(L.pwd, "getpwnam", return_value=nobody):
+            return L.Config({"holders": list(items)}, "grok")
+
+    def item(self, provider, **extra):
+        return dict(name="nobody", provider=provider, account=1, owner_state="/home/x/.local/state/redimo-nexus", **extra)
+
+    def test_one_grok_and_one_codex_slot_per_holder(self):
+        cfg = self.config(self.item("grok"), self.item("codex"))
+        self.assertEqual(sorted(cfg.holders), ["nobody", "nobody+codex"])
+        self.assertEqual(cfg.grok["nobody+codex"]["provider"], "codex")
+        self.assertEqual(L.unix_login("nobody+codex"), "nobody")
+        self.assertEqual(L.unix_login("nobody"), "nobody")
+        for bad in ((self.item("codex"), self.item("codex")), (self.item("grok"), self.item("grok")),
+                    (self.item("codex", connection=CID),)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.config(*bad)
+        # Another login with the same uid stays refused.
+        with self.assertRaises(ValueError):
+            self.config(self.item("grok"), dict(self.item("codex"), name="daemon"))
+
+    def test_login_socket_finds_the_codex_slot_and_grok_keeps_its_call(self):
+        cfg = self.config(self.item("grok"), self.item("codex"))
+        other = "aaaaaaaa-bbbb-4ccc-8ddd-000000000099"
+        answer = mock.Mock(side_effect=lambda login, *provider: assigned(CID if provider == ("codex",) else other))
+        with mock.patch.object(L.reg, "grok_assignment", answer):
+            login = L.HolderLogin(cfg, {}, console_uid=0)
+            self.assertEqual(login.holder(CID), "nobody+codex")
+            self.assertEqual(login.holder(other), "nobody")
+        self.assertIn(mock.call("nobody"), answer.call_args_list)
+        self.assertIn(mock.call("nobody", "codex"), answer.call_args_list)
+        self.assertTrue(all(c in (mock.call("nobody"), mock.call("nobody", "codex")) for c in answer.call_args_list))
+
+
+WRITER = 'import sys, time\nwhile True:\n    sys.stdout.write("progress\\n"); sys.stdout.flush(); time.sleep(0.05)\n'
+
+
+class RevokeTest(unittest.TestCase):
+    """R6a-CX: a registered bridge cycle ends when its binding ends, also while waiting for an answer."""
+
+    def test_ask_ends_when_the_binding_ends(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        calls = []
+        def alive():
+            calls.append(1)
+            return len(calls) < 2
+        app = L.Provider(child, b"", grok=True)
+        start = time.monotonic()
+        with mock.patch.object(L, "REVOKE_CHECK_SECONDS", 0.2), self.assertRaises(L.Revoked):
+            app.ask("text", seconds=30, alive=alive)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(len(calls), 2)
+
+    def test_ask_ends_when_the_binding_ends_while_the_client_keeps_writing(self):
+        child = subprocess.Popen([sys.executable, "-c", WRITER], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        calls = []
+        def alive():
+            calls.append(1)
+            return len(calls) < 2
+        start = time.monotonic()
+        with mock.patch.object(L, "REVOKE_CHECK_SECONDS", 0.3), self.assertRaises(L.Revoked):
+            L.Provider(child, b"", grok=True).ask("text", seconds=30, alive=alive)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_binding_ended_only_when_the_registrar_says_so(self):
+        ctx = dict(connection=CID, thread=3, generation=7, owner=1, project=1, agent="codex", mode="rw")
+        same = dict(ctx)
+        with mock.patch.object(L.reg, "grok_context", return_value=same):
+            self.assertFalse(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", return_value=dict(ctx, generation=8)):
+            self.assertTrue(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", side_effect=L.reg.BindingGone("bridge_unavailable")):
+            self.assertTrue(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", side_effect=L.reg.Unavailable("bridge_unavailable")):
+            self.assertFalse(L.binding_ended("majitel", ctx, ("codex",)))
+        with mock.patch.object(L.reg, "grok_context", side_effect=OSError("socket")):
+            self.assertFalse(L.binding_ended("majitel", ctx, ("codex",)))
+
+    def test_ask_without_check_keeps_the_plain_timeout(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        with self.assertRaises(TimeoutError):
+            L.Provider(child, b"", grok=True).ask("text", seconds=0.3)
+
+    def test_binding_alive_compares_the_pinned_context_and_fails_closed(self):
+        ctx = dict(v=1, session="s1", connection=CID, generation=CID, owner=1, project=1, thread=3, agent=2, mode="subscription")
+        same = dict(ctx, session="s2")
+        with mock.patch.object(L.reg, "grok_context", return_value=same) as call:
+            self.assertTrue(L.binding_alive("nobody", ctx, ("codex",)))
+        call.assert_called_once_with("nobody", CID, 3, "codex")
+        with mock.patch.object(L.reg, "grok_context", return_value=dict(same, agent=9)):
+            self.assertFalse(L.binding_alive("nobody", ctx, ()))
+        with mock.patch.object(L.reg, "grok_context", side_effect=RuntimeError("gone")):
+            self.assertFalse(L.binding_alive("nobody", ctx, ()))
+
+    def test_revoked_waits_like_no_assignment(self):
+        wake = threading.Event()
+        with mock.patch.object(L, "AUTH_WAIT", 0.01):
+            self.assertEqual(L.wait_cycle("revoked", 1, wake), 0.01)
 
 
 if __name__ == "__main__":

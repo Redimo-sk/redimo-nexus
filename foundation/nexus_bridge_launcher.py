@@ -24,11 +24,25 @@ Exception (R6a.2, Grok launcher only): a separate socket LOGIN_SOCKET (0660, gro
 service and this registrar) serves the console's Grok device login and sign-in state of the configured holder's
 persistent profile. Before anything is read, the peer must have exactly the uid of CONSOLE_ACCOUNT, resolved once
 at start. One request per connection: one JSON line of at most 512 B within about 2 s, exactly {"op", "connection"}
-with op "login" or "stav"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
+with op "login", "stav" or (R6a3c) "kvota"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
 only from this configuration; the request only has to name the configured connection exactly. The helper
-grok_profile_login.py runs under the holder through spawn(); only {url, code, seconds} or fixed codes reach this
+R6a-CX: a holder object with "provider": "codex" is the Codex profile of the same holder (slot "<name>+codex"); it uses
+the same registrar, starter (bridge_grok_start.py) and helper with the provider in their setup, and the database
+binding "<holder>-codex". grok_profile_login.py runs under the holder through spawn(); only {url, code, seconds} or fixed codes reach this
 process. This path uses no database, no transition and writes nothing. The wake socket above is unchanged.
 A Grok holder with "work": false serves only this login path: no bridge cycle starts and no message is taken.
+
+R2-P132: a Grok holder object may omit "connection" and "thread" (written so by the installation). The holder (its
+uid, and with it the seccomp filter) still comes only from this root-owned file; each cycle asks the database for
+the holder's one current assignment (bridge_grok_context with NULL connection and thread): the connection the owner
+selected and bound in the console card, on the system thread "REDIMO Nexus". Without one the holder waits quietly
+(no_assignment, holder_waiting is logged once); when bridge_grok_holder names another holder it takes no work and
+logs holder_mismatch. The login path accepts only the connection currently assigned to that holder. A Grok launcher
+with no Grok holder at all stays idle (launcher_idle) instead of exiting with config_empty.
+R6a3c "kvota": only for the configured connection and only while its holder is OVERENE; at most one measurement
+per holder (a concurrent request gets "prebieha"); the helper ends after QUOTA_SECONDS. The reply is exactly
+{"window", "observed_at_ms", "end_ms"} (Codex holder: {"windows", "observed_at"}) or {"error": "nepripravene"|
+"neplatne_spojenie"|"prebieha"|"vyprsalo"|"zlyhanie"}; the journal gets the code only, never a value.
 """
 import grp
 import json
@@ -66,6 +80,8 @@ BUSY_KEEPS_VERIFIED_SECONDS = 360
 # profile busy with that cycle's own turn is a signed-in profile (also right after a sign-in, before any "stav").
 REGISTERED = {}
 REGISTERED_LOCK = threading.Lock()
+QUOTA_SECONDS = 20
+QUOTA_ERRORS = ('nepripravene', 'neplatne_spojenie', 'prebieha', 'vyprsalo', 'zlyhanie')
 REGISTRAR = reg.REGISTRAR
 SETPRIV = '/usr/bin/setpriv'
 PYTHON = '/usr/bin/python3'
@@ -93,6 +109,8 @@ START_CODES = {
 }
 AUTH_BLOCKED = ('signed_out', 'no_scope')
 AUTH_WAIT = 20
+# R6a-CX: a registered Grok/Codex cycle checks its binding this often, also while waiting for an answer.
+REVOKE_CHECK_SECONDS = 5
 
 
 class ProviderStartError(Exception):
@@ -118,6 +136,11 @@ def startup_code(child):
     return None
 
 
+def unix_login(slot):
+    """The Unix login of a holder slot: the slot itself, or "<name>" of a Codex slot "<name>+codex" (R6a-CX)."""
+    return slot.split('+', 1)[0]
+
+
 class Config:
     def __init__(self, raw, provider='claude'):
         if not isinstance(raw, dict) or not isinstance(raw.get('holders'), list):
@@ -135,33 +158,41 @@ class Config:
             if isinstance(item, str):
                 if provider != 'claude':
                     continue
-                name = item
-            elif isinstance(item, dict) and item.get('provider') == 'grok':
+                name = slot = item
+            elif isinstance(item, dict) and item.get('provider') in ('grok', 'codex'):
                 if provider != 'grok':
                     continue
                 name = item.get('name')
-                if (set(item) - {'work'} != {'name', 'provider', 'connection', 'thread', 'account', 'owner_state'}
+                # R6a-CX: one Unix holder may hold one Grok and one Codex profile. The Grok entry keeps the bare
+                # name as its slot; the Codex entry is "<name>+codex" ('+' never occurs in a Unix login).
+                slot = name if item['provider'] == 'grok' or not isinstance(name, str) else f'{name}+codex'
+                # Pinned (connection and thread written here) or assigned by the database (R2-P132: neither).
+                pinned = 'connection' in item or 'thread' in item
+                keys = {'name', 'provider', 'account', 'owner_state'} | ({'connection', 'thread'} if pinned else set())
+                if (set(item) - {'work'} != keys or (not pinned and 'work' in item)
                         or type(item.get('work', True)) is not bool
                         or not isinstance(name, str) or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', name)
-                        or not reg.valid_uuid(item['connection'])
-                        or type(item['thread']) is not int or not 1 <= item['thread'] <= 2**32-1
-                        or type(item['account']) is not int or item['account'] < 1
+                        or (pinned and (not reg.valid_uuid(item['connection'])
+                                        or type(item['thread']) is not int or not 1 <= item['thread'] <= 2**32-1))
+                        or type(item.get('account')) is not int or item['account'] < 1
                         or not isinstance(item['owner_state'], str) or not Path(item['owner_state']).is_absolute()
-                        or name in self.grok):
+                        or slot in self.grok):
                     raise ValueError('config_grok_holder')
-                self.grok[name] = item
+                self.grok[slot] = dict(item, connection=item.get('connection'), thread=item.get('thread'))
             else:
                 raise ValueError('config_holder')
             entry = pwd.getpwnam(name)
             if entry.pw_uid in (0, os.getuid()) or lo <= entry.pw_uid <= hi:
                 raise ValueError('config_holder')
             if provider == 'grok' and (not entry.pw_gid or name in (reg.REGISTRAR, reg.GROK_REGISTRAR)
-                                       or any(e.pw_uid == entry.pw_uid for e in self.holders.values())):
+                                       or any(e.pw_uid == entry.pw_uid and unix_login(s) != name
+                                              for s, e in self.holders.items())):
                 raise ValueError('config_grok_holder')
-            self.holders[name] = entry
+            self.holders[slot] = entry
             # A missing flag keeps existing installations working (work = true).
-            self.work[name] = item.get('work', True) if isinstance(item, dict) else True
-        if not self.holders:
+            self.work[slot] = item.get('work', True) if isinstance(item, dict) else True
+        # A Grok launcher without a Grok holder waits idle (main); every other empty configuration is an error.
+        if not self.holders and provider != 'grok':
             raise ValueError('config_empty')
 
     @classmethod
@@ -288,7 +319,7 @@ class Provider:
         self.child, self.buf = child, rest
         self.grok = grok
 
-    def ask(self, text, seconds=ANSWER_SECONDS):
+    def ask(self, text, seconds=ANSWER_SECONDS, alive=None):
         msg = {'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
         payload = (json.dumps(msg, ensure_ascii=False) + '\n').encode()
         if self.grok:
@@ -297,11 +328,20 @@ class Provider:
         else:
             os.write(self.child.stdin.fileno(), payload)
             deadline = time.monotonic() + seconds
+        checked = time.monotonic()
         while True:
             while b'\n' not in self.buf:
                 left = deadline - time.monotonic()
-                if left <= 0 or not select.select([self.child.stdout.fileno()], [], [], left)[0]:
+                if left <= 0:
                     raise TimeoutError
+                # The binding is checked by time, also while the client keeps writing (R6a-CX, 10. 12.).
+                if alive and time.monotonic() - checked >= REVOKE_CHECK_SECONDS:
+                    if not alive():
+                        raise Revoked()
+                    checked = time.monotonic()
+                if not select.select([self.child.stdout.fileno()], [], [],
+                                     min(left, REVOKE_CHECK_SECONDS) if alive else left)[0]:
+                    continue
                 piece = os.read(self.child.stdout.fileno(), 65536)
                 if not piece:
                     raise EOFError
@@ -309,6 +349,10 @@ class Provider:
                 if self.grok and len(self.buf) > (1 << 20):
                     raise ValueError('provider_answer')
             line, self.buf = self.buf.split(b'\n', 1)
+            if alive and time.monotonic() - checked >= REVOKE_CHECK_SECONDS:
+                if not alive():
+                    raise Revoked()
+                checked = time.monotonic()
             try:
                 event = json.loads(line)
             except ValueError:
@@ -331,6 +375,31 @@ class GrokResultError(ValueError):
 
 ACP_DETAIL = re.compile(r'acp_(initialize|session_load|session_new|prompt):'
                         r'provider_(failed|invalid_output|timeout|output_too_large)')
+
+
+class Revoked(Exception):
+    """R6a-CX: the bridge binding of a registered cycle ended (selection, membership, binding or holder)."""
+
+
+def binding_alive(login, ctx, extra):
+    """The registered cycle's pinned context is still the database's one; any failure counts as ended."""
+    try:
+        now = reg.grok_context(login, ctx['connection'], ctx['thread'], *extra)
+    except Exception:  # registrar unavailable or the row is gone: fail closed
+        return False
+    return all(now.get(key) == ctx.get(key) for key in ('generation', 'owner', 'project', 'agent', 'mode'))
+
+
+def binding_ended(login, ctx, extra):
+    """True only when the registrar answers that the pinned binding is gone or changed; an unavailable registrar
+    is not an ended binding (the cycle then reports its own refusal)."""
+    try:
+        now = reg.grok_context(login, ctx['connection'], ctx['thread'], *extra)
+    except reg.BindingGone:
+        return True
+    except Exception:
+        return False
+    return not all(now.get(key) == ctx.get(key) for key in ('generation', 'owner', 'project', 'agent', 'mode'))
 
 
 def write_all(stream, payload, deadline):
@@ -370,13 +439,21 @@ def cycle(cfg, holder):
                     return 'personal_terminal_only'
             except (seats.Unavailable,OSError):
                 return 'unavailable'
-        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=holder, LOGNAME=holder)
+        login = unix_login(holder)
+        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=login, LOGNAME=login)
         program = 'bridge_grok_start.py' if grok else 'bridge_provider_start.py'
-        if grok:
-            expected = reg.grok_context(holder, grok['connection'], grok['thread'])
+        # Codex (R6a-CX) adds its provider to the registrar calls and the starter's setup; Grok calls stay as before.
+        extra = () if not grok or grok.get('provider', 'grok') == 'grok' else (grok.get('provider', 'grok'),)
+        if grok and grok['connection'] is None:
+            expected = reg.grok_assignment(login, *extra)
+            if expected is None:
+                return 'no_assignment'
+        elif grok:
+            expected = reg.grok_context(login, grok['connection'], grok['thread'], *extra)
         provider = spawn(entry, [PYTHON, '-I', '-B', str(HERE / program)], env)
         if grok:
-            setup = dict(context=expected, account=grok['account'], owner_state=grok['owner_state'])
+            setup = dict(context=expected, account=grok['account'], owner_state=grok['owner_state'],
+                         **({'provider': extra[0]} if extra else {}))
             write_all(provider.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + CONTEXT_SECONDS)
         try:
             line, rest = read_line(provider.stdout, CONTEXT_SECONDS)
@@ -397,38 +474,76 @@ def cycle(cfg, holder):
             raise ValueError('worker_range')
         wenv = dict(ENV_KEEP, HOME='/nonexistent', NEXUS_LEASE_SESSION=ctx['session'])
         worker = spawn(wentry, [*worker_command(grok), '--connection-id', ctx['connection']], wenv)
-        source = ('grok', reg.GROK_AUTHORITY) if grok else ('claude', 'confirmed-project-lease')
+        source = (grok.get('provider', 'grok'), reg.GROK_AUTHORITY) if grok else ('claude', 'confirmed-project-lease')
         start = reg.ApprovedStart(*source, ctx['owner'], ctx['connection'],
-                                  ctx['generation'], ctx['project'], ctx['thread'], holder, wentry.pw_name,
+                                  ctx['generation'], ctx['project'], ctx['thread'], login, wentry.pw_name,
                                   ctx['session'])
         app = Provider(provider, rest, grok=bool(grok))
         log('cycle_registering', holder=holder, connection=ctx['connection'], project=ctx['project'],
             thread=ctx['thread'])
-        with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
-            log('cycle_registered', connection=ctx['connection'])
-            with REGISTERED_LOCK:
-                REGISTERED[holder] = ctx['connection']
-            cursor, end = '0', time.monotonic() + GRANT_SECONDS
-            while time.monotonic() < end:
-                message, cursor = link.read(cursor)
-                if not message:
-                    time.sleep(POLL_SECONDS)
-                    continue
-                mid = str(message.get('message_id'))
-                receipt = link.ack(mid)
-                log('message_received', message_id=mid, state=receipt.get('state'),
-                    length=len(message.get('text') or ''))
-                if receipt.get('state') not in ('received',):
-                    continue  # already handled or not ours: never send the text a second time
-                try:
-                    answer = app.ask(message.get('text') or '')
-                except (TimeoutError, EOFError, ValueError) as problem:
-                    code = str(problem) if isinstance(problem, GrokResultError) else type(problem).__name__
-                    log('provider_no_answer', message_id=mid, code=code, **getattr(problem, 'fields', {}))
-                    return 'provider'
-                result = link.reply(mid, answer)
-                log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
+        # R6a-CX: a watch checks the binding every REVOKE_CHECK_SECONDS for the whole registered cycle, also while
+        # the worker waits for a message (its long poll lasts up to 30 s) or the client answers. When the binding
+        # ends it ends the worker and the client; the cycle then reports cycle_revoked.
+        revoked, done = threading.Event(), threading.Event()
+        if grok:
+            def watch():
+                while not done.wait(REVOKE_CHECK_SECONDS):
+                    if not binding_alive(login, ctx, extra):
+                        revoked.set()
+                        for child in (worker, provider):
+                            try:
+                                _signal(child, signal.SIGTERM)
+                            except OSError:
+                                pass
+                        return
+            threading.Thread(target=watch, daemon=True).start()
+        alive = (lambda: not revoked.is_set()) if grok else None
+        try:
+            with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
+                log('cycle_registered', connection=ctx['connection'])
+                with REGISTERED_LOCK:
+                    REGISTERED[holder] = ctx['connection']
+                cursor, end = '0', time.monotonic() + GRANT_SECONDS
+                while time.monotonic() < end:
+                    if revoked.is_set():
+                        raise Revoked()
+                    message, cursor = link.read(cursor)
+                    if not message:
+                        time.sleep(POLL_SECONDS)
+                        continue
+                    mid = str(message.get('message_id'))
+                    receipt = link.ack(mid)
+                    log('message_received', message_id=mid, state=receipt.get('state'),
+                        length=len(message.get('text') or ''))
+                    if receipt.get('state') not in ('received',):
+                        continue  # already handled or not ours: never send the text a second time
+                    try:
+                        answer = app.ask(message.get('text') or '', alive=alive)
+                    except (TimeoutError, EOFError, ValueError) as problem:
+                        if revoked.is_set():
+                            raise Revoked() from None
+                        code = str(problem) if isinstance(problem, GrokResultError) else type(problem).__name__
+                        log('provider_no_answer', message_id=mid, code=code, **getattr(problem, 'fields', {}))
+                        return 'provider'
+                    result = link.reply(mid, answer)
+                    log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
+        except Revoked:
+            raise
+        except Exception:
+            # The registrar may end the registered session before the watch's next check: a refusal while the
+            # binding is gone is the revocation, not a bridge failure.
+            if revoked.is_set() or (grok and binding_ended(login, ctx, extra)):
+                raise Revoked() from None
+            raise
+        finally:
+            done.set()
         return 'ok'
+    except reg.HolderMismatch:
+        log('holder_mismatch', holder=holder)
+        return 'holder_mismatch'
+    except Revoked:
+        log('cycle_revoked', holder=holder)
+        return 'revoked'
     except ProviderStartError as problem:
         log('cycle_unavailable', holder=holder, code=problem.code)
         return problem.code if problem.code in AUTH_BLOCKED else 'unavailable'
@@ -461,7 +576,9 @@ def listener(cfg, wake, path=None):
         pass
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(str(path)); os.chmod(path, 0o666); srv.listen(8)
-    by_uid = {e.pw_uid: name for name, e in cfg.holders.items()}
+    by_uid = {}
+    for slot, e in cfg.holders.items():
+        by_uid.setdefault(e.pw_uid, []).append(slot)  # Grok and Codex slots of one holder wake together
     while True:
         conn, _ = srv.accept()
         with conn:
@@ -470,8 +587,8 @@ def listener(cfg, wake, path=None):
                 conn.sendall(b'ok\n' if name else b'denied\n')
             except OSError:
                 pass
-            if name:
-                wake[name].set()
+            for slot in name or ():
+                wake[slot].set()
             log('wake' if name else 'wake_denied')
 
 
@@ -498,7 +615,7 @@ def read_request(conn, seconds=LOGIN_READ_SECONDS, limit=LOGIN_REQUEST):
     except (UnicodeError, ValueError):
         raise LoginRefused('denied') from None
     if (rest or not isinstance(request, dict) or set(request) != {'op', 'connection'}
-            or request['op'] not in ('login', 'stav') or not isinstance(request['connection'], str)
+            or request['op'] not in ('login', 'stav', 'kvota') or not isinstance(request['connection'], str)
             or not reg.valid_uuid(request['connection'])):
         raise LoginRefused('denied')
     return request['op'], request['connection']
@@ -544,11 +661,22 @@ class HolderLogin:
         self.helpers = {}   # holder -> running helper; at most one attempt per holder
         self.states = {}    # holder -> (monotonic time, reply)
         self.verified = {}  # holder -> monotonic time of the last real OVERENE from the helper
+        self.measuring = set()  # holders with a running quota measurement (R6a3c)
 
     def holder(self, cid):
         if self.cfg.provider != 'grok':
             raise LoginRefused('denied')  # the Claude launcher knows neither login nor state
         names = [name for name, item in self.cfg.grok.items() if item['connection'] == cid]
+        for name, item in self.cfg.grok.items():
+            if item['connection'] is None:
+                try:
+                    login = unix_login(name)
+                    assigned = (reg.grok_assignment(login) if item.get('provider', 'grok') == 'grok'
+                                else reg.grok_assignment(login, item.get('provider', 'grok')))
+                except Exception:  # no database, holder_mismatch: not prepared, never another connection
+                    assigned = None
+                if assigned is not None and assigned['connection'] == cid:
+                    names.append(name)
         if len(names) != 1:
             raise LoginRefused('nepripravene')
         name = names[0]
@@ -556,11 +684,13 @@ class HolderLogin:
             raise LoginRefused('nepripravene_spolocne_uid')
         return name
 
-    def start(self, name, op):
+    def start(self, name, op, cid):
         item, entry = self.cfg.grok[name], self.cfg.holders[name]
-        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=name, LOGNAME=name)
+        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=unix_login(name), LOGNAME=unix_login(name))
         child = spawn(entry, [PYTHON, '-I', '-B', str(HERE / self.HELPER)], env)
-        setup = dict(op=op, connection=item['connection'], account=item['account'], owner_state=item['owner_state'])
+        setup = dict(op=op, connection=cid, account=item['account'], owner_state=item['owner_state'])
+        if item.get('provider', 'grok') != 'grok':
+            setup['provider'] = item.get('provider', 'grok')
         write_all(child.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + 5)
         return child
 
@@ -582,12 +712,12 @@ class HolderLogin:
         with REGISTERED_LOCK:
             return name in REGISTERED and (cid is None or REGISTERED[name] == cid)
 
-    def state(self, name):
+    def state(self, name, cid):
         with self.lock:
-            cached = self.states.get(name)
+            cached = self.states.get((name, cid))
             if cached and time.monotonic() - cached[0] < STATE_CACHE_SECONDS:
                 return cached[1]
-        child = self.start(name, 'stav')
+        child = self.start(name, 'stav', cid)
         try:
             event = helper_line(child, self.STATE_SECONDS)
         finally:
@@ -596,17 +726,74 @@ class HolderLogin:
         now = time.monotonic()
         with self.lock:
             if reply['stav'] == 'OVERENE':
-                self.verified[name] = now
-            elif reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'} and self.registered(name, None):
-                self.verified[name] = now  # the own registered cycle runs only with a valid sign-in
+                self.verified[(name, cid)] = now
+            elif reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'} and self.registered(name, cid):
+                self.verified[(name, cid)] = now  # the own registered cycle runs only with a valid sign-in
                 reply = {'stav': 'OVERENE', 'dovod': 'ok'}
             elif (reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'}
-                  and now - self.verified.get(name, -BUSY_KEEPS_VERIFIED_SECONDS - 1) <= BUSY_KEEPS_VERIFIED_SECONDS):
+                  and now - self.verified.get((name, cid), -BUSY_KEEPS_VERIFIED_SECONDS - 1) <= BUSY_KEEPS_VERIFIED_SECONDS):
                 reply = {'stav': 'OVERENE', 'dovod': 'ok'}
             else:
-                self.verified.pop(name, None)
-            self.states[name] = (now, reply)
+                self.verified.pop((name, cid), None)
+            self.states[(name, cid)] = (now, reply)
         return reply
+
+    def quota(self, cid):
+        """R6a3c: one live measurement of the holder's included Grok window; only allowlisted values leave."""
+        try:
+            name = self.holder(cid)
+        except LoginRefused as refused:
+            raise LoginRefused('neplatne_spojenie' if str(refused) == 'nepripravene' else str(refused)) from None
+        try:
+            signed_in = self.state(name, cid)['stav'] == 'OVERENE'
+        except LoginRefused:
+            signed_in = False
+        if not signed_in:
+            raise LoginRefused('nepripravene')
+        with self.lock:
+            if name in self.measuring:
+                raise LoginRefused('prebieha')
+            self.measuring.add(name)
+        child = None
+        try:
+            child = self.start(name, 'kvota', cid)
+            try:
+                event = helper_line(child, QUOTA_SECONDS)
+            except LoginRefused as refused:
+                raise LoginRefused('vyprsalo' if str(refused) == 'vyprsalo' else 'zlyhanie') from None
+        finally:
+            stop(child)
+            with self.lock:
+                self.measuring.discard(name)
+        return self.quota_reply(event, self.cfg.grok[name].get('provider', 'grok'))
+
+    @staticmethod
+    def quota_reply(event, provider='grok'):
+        if set(event) == {'error'}:
+            raise LoginRefused('vyprsalo' if event['error'] == 'vyprsalo' else 'zlyhanie')
+        if provider == 'codex':
+            windows, at = event.get('windows'), event.get('observed_at')
+            fields = {'window_key', 'used_percent', 'window_minutes', 'resets_at'}
+            good = isinstance(windows, list) and len(windows) <= 2 and all(
+                isinstance(w, dict) and set(w) == fields and w['window_key'] in ('primary', 'secondary')
+                and type(w['used_percent']) is int and 0 <= w['used_percent'] <= 100
+                and (w['window_minutes'] is None or (type(w['window_minutes']) is int and 0 < w['window_minutes'] <= 2147483647))
+                and (w['resets_at'] is None or (type(w['resets_at']) is int and 0 < w['resets_at'] < 253402300800))
+                for w in windows) and len({w['window_key'] for w in windows}) == len(windows)
+            if set(event) != {'windows', 'observed_at'} or not good or type(at) is not int or not 0 < at < 253402300800:
+                raise LoginRefused('zlyhanie')
+            return {'windows': [dict(w) for w in windows], 'observed_at': at}
+        window, ms, end = event.get('window'), event.get('observed_at_ms'), event.get('end_ms')
+        good_window = window is None or (
+            isinstance(window, dict) and set(window) == {'kind', 'used_pct', 'resets_at', 'source'}
+            and window['kind'] == 'credits' and window['source'] == 'device_app'
+            and type(window['used_pct']) in (int, float) and 0 <= window['used_pct'] <= 100
+            and type(window['resets_at']) is int and 0 < window['resets_at'] < 253402300800)
+        if (set(event) != {'window', 'observed_at_ms', 'end_ms'} or not good_window
+                or type(ms) is not int or not 0 < ms < 253402300800000
+                or not (end is None or (type(end) is int and 0 < end < 253402300800000))):
+            raise LoginRefused('zlyhanie')
+        return {'window': window, 'observed_at_ms': ms, 'end_ms': end}
 
     @staticmethod
     def verdict(event):
@@ -617,33 +804,41 @@ class HolderLogin:
             raise LoginRefused(event['error'])
         raise LoginRefused('pomocnik_vystup')
 
-    def login(self, name, conn):
+    def login(self, name, cid, conn):
         import grok_device_challenge as gdc
         with self.lock:
             previous = self.helpers.pop(name, None)
-            self.states.pop(name, None)
-            self.verified.pop(name, None)
+            for key in [k for k in self.states if k[0] == name]:
+                self.states.pop(key, None)
+            for key in [k for k in self.verified if k[0] == name]:
+                self.verified.pop(key, None)
         stop(previous)  # a new attempt first ends the previous helper, which ends its CLI and lock
-        child = self.start(name, 'login')
+        child = self.start(name, 'login', cid)
         stop(self.replace(name, child))  # a concurrent request may have started one meanwhile
         try:
             event = helper_line(child, self.CHALLENGE_SECONDS, conn)
             if set(event) == {'error'}:
                 self.verdict(event)
-            found = gdc.challenge((event.get('url') or '').encode('ascii', 'replace'))
-            seconds = event.get('seconds')
-            if (set(event) != {'url', 'code', 'seconds'} or found != {'url': event['url'], 'code': event['code']}
-                    or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
-                raise LoginRefused('challenge_neplatny')
+            if self.cfg.grok[name].get('provider', 'grok') == 'codex':
+                import codex_device_challenge as cdc
+                if not cdc.valid(event):
+                    raise LoginRefused('challenge_neplatny')
+                found, seconds = {'url': event['url'], 'code': event['code']}, event['seconds']
+            else:
+                found = gdc.challenge((event.get('url') or '').encode('ascii', 'replace'))
+                seconds = event.get('seconds')
+                if (set(event) != {'url', 'code', 'seconds'} or found != {'url': event['url'], 'code': event['code']}
+                        or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
+                    raise LoginRefused('challenge_neplatny')
             conn.sendall((json.dumps(dict(found, seconds=seconds)) + '\n').encode('ascii'))
             log('holder_login_challenge', holder=name, seconds=seconds)
             reply = self.verdict(helper_line(child, seconds + 45, conn))
         finally:
             self.release(name, child)
         with self.lock:
-            self.states[name] = (time.monotonic(), reply)
+            self.states[(name, cid)] = (time.monotonic(), reply)
             if reply['stav'] == 'OVERENE':
-                self.verified[name] = time.monotonic()  # a completed sign-in is a verification
+                self.verified[(name, cid)] = time.monotonic()  # a completed sign-in is a verification
         if reply['stav'] == 'OVERENE':
             self.wake[name].set()
         return reply
@@ -655,15 +850,19 @@ class HolderLogin:
                 if peer_uid(conn) != self.console_uid:
                     raise LoginRefused('denied')
                 op, cid = read_request(conn)
-                name = self.holder(cid)
-                reply = self.login(name, conn) if op == 'login' else self.state(name)
+                if op == 'kvota':
+                    reply = self.quota(cid)
+                else:
+                    name = self.holder(cid)
+                    reply = self.login(name, cid, conn) if op == 'login' else self.state(name, cid)
             except LoginRefused as refused:
                 reply = {'error': str(refused)}
             except (ProviderStartError, RuntimeError, OSError, ValueError, KeyError) as problem:
-                reply = {'error': 'nedostupne'}
+                reply = {'error': 'zlyhanie' if op == 'kvota' else 'nedostupne'}
                 log('holder_login_unavailable', code=type(problem).__name__)
             # Codes and lengths only: never the link or the code.
-            log('holder_login', op=op, holder=name, result=reply.get('stav') or reply.get('error'))
+            log('holder_login', op=op, holder=name,
+                result=reply.get('stav') or reply.get('error') or ('ok' if op == 'kvota' else None))
             try:
                 conn.sendall((json.dumps(reply) + '\n').encode('ascii'))
             except OSError:
@@ -703,6 +902,13 @@ def wait_cycle(outcome, delay, wake):
         # the card; wakes still cannot shorten it (contract 1.1, 9. 12. 2026).
         delay = AUTH_WAIT
         time.sleep(delay)
+    elif outcome in ('no_assignment', 'revoked'):
+        # R2-P132: no bound connection yet; look again after the same short pause (a sign-in wake shortens it).
+        delay = AUTH_WAIT
+        wake.wait(delay)
+    elif outcome == 'holder_mismatch':
+        delay = 120
+        wake.wait(delay)
     else:
         delay = 1 if outcome == 'ok' else min(delay * 2, 120)
         wake.wait(delay)
@@ -717,8 +923,13 @@ def main():
     if login not in (REGISTRAR, reg.GROK_REGISTRAR):
         print('bridge_launcher_identity', file=sys.stderr); return 2
     cfg = Config.load(provider='grok' if login == reg.GROK_REGISTRAR else 'claude')
+    if not cfg.holders:
+        # R2-P132: Grok launcher installed before any Grok holder exists. It reads no input, binds no socket and
+        # starts no child, so it waits instead of exiting into a restart loop (Restart=on-failure).
+        log('launcher_idle', holders=0)
+        serve_forever()
     lo, hi = cfg.range
-    seccomp.install([e.pw_uid for e in cfg.holders.values()], sorted({e.pw_gid for e in cfg.holders.values()}),
+    seccomp.install(sorted({e.pw_uid for e in cfg.holders.values()}), sorted({e.pw_gid for e in cfg.holders.values()}),
                     [(lo, hi)], [(lo, hi)])
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     wake = {name: threading.Event() for name in cfg.holders}
@@ -736,9 +947,12 @@ def main():
     log('launcher_ready', holders=len(cfg.holders))
 
     def loop(name):
-        delay = 5
+        delay, last = 5, None
         while True:
             outcome = cycle(cfg, name)
+            if outcome == 'no_assignment' and last != outcome:
+                log('holder_waiting', holder=name)
+            last = outcome
             delay = wait_cycle(outcome, delay, wake[name])
     workers = [threading.Thread(target=loop, args=(n,), daemon=True) for n in cfg.holders if cfg.work[n]]
     for t in workers:

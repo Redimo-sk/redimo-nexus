@@ -696,7 +696,8 @@ def main():
                     if uid is not None:
                         principal = risk_consent.unix_actor(uid)
                         owner_input = (maria_owner.OwnerChatInput.from_request(principal, payload)
-                                       or maria_owner.OwnerChatInput.from_request(principal, payload, grok=True))
+                                       or maria_owner.OwnerChatInput.from_request(principal, payload, grok=True)
+                                       or maria_owner.OwnerChatInput.from_request(principal, payload, bridge="codex"))
                 if size>32000 and self.path!="/agent-draft" and (self.path!="/change" or payload.get("action")!="message"):
                     return self.respond(413,b"{}")
                 if self.path in ("/attachment/inspect","/attachment/decision"):

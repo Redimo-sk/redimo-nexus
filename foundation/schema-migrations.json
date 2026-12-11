@@ -720,6 +720,22 @@
    "sha256": "4a11e75d0909b4876b6b09f75aa94dbb4653c434765397bad6dbc8ff1f448e75",
    "rerunnable": true,
    "rollback": "Restore the previous application; the console then calls readiness_personal_transition without the expected original connection again. The procedure readiness_selection_change stays (No-Delete); no table, row or existing grant changes."
+  },
+  {
+   "id": "0086",
+   "file": "grok-bridge-assign.sql",
+   "kind": "expand",
+   "sha256": "290e0a11ef33d2a8b2734ad6450fecec6076febd8d90cc57b9fcd46f4e44389f",
+   "rerunnable": true,
+   "rollback": "Restore the previous application: the launcher then needs a pinned Grok holder in bridge-launcher.json again and the console no longer binds. bridge_grok_context keeps answering the pinned call with the same five columns. The table bridge_grok_holder and the procedure owner_grok_bridge_bind stay (No-Delete); no row, membership or grant is removed."
+  },
+  {
+   "id": "0087",
+   "file": "holder-bridge-codex.sql",
+   "kind": "expand",
+   "sha256": "5850bd3338f3af00232cb7cb893d738fe49b5a402432710290bf4ff060740cdb",
+   "rerunnable": true,
+   "rollback": "Restore the previous application and re-apply 0075 and 0086 (their CREATE OR REPLACE bodies): the bridge then serves Grok only. The procedure owner_codex_bridge_bind stays (No-Delete); no row, membership, binding or grant is removed, and Codex bindings simply stop matching the Grok-only view."
   }
  ]
 }

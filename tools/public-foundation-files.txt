@@ -97,6 +97,8 @@ browser_owner.py
 canonical-project-thread.sql
 canonical-single-codex.sql
 install-grok-login.sh
+install-grok-bridge.sh
+prechod-grok-dynamicky.sh
 k9-adapter-mistral_vault_api.py
 mistral_limits.py
 provider_application.py
@@ -176,6 +178,7 @@ grok-bridge-readiness.sql
 grok-k1-pilot.sql
 grok-readiness-window.sql
 grok_account.py
+codex_device_challenge.py
 grok_device_challenge.py
 grok_acp.py
 grok_billing.py
@@ -322,6 +325,8 @@ owner-checklists.sql
 owner-limits-scope.sql
 owner-overview.js
 owner-roster-personal.sql
+grok-bridge-assign.sql
+holder-bridge-codex.sql
 owner-setup.sql
 owner_access.py
 owner_checklists.py

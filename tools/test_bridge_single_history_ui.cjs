@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
-// R6a3c: a message to Grok alone over the holder bridge (Codex has no bridge in R6a3c; port of 118181ed) shows the bridge's real states and answer from team_targets. "Not handed over" stays only for
+// R6a-CX: a message to a single manager over the holder bridge (Grok in its project thread, Codex in the
+// canonical thread) shows the bridge's real states and answer from team_targets. "Not handed over" stays only for
 // an addressee without the bridge, whose history the server does not keep.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
@@ -104,7 +105,7 @@ async function check(browser,width,provider,bridge){
   try{
     const rows=[];
     for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'grok',true));
-    rows.push('1440 '+await check(browser,1440,'codex',false));
+    rows.push('1440 '+await check(browser,1440,'codex',true));
     rows.push('1440 '+await check(browser,1440,'grok',false));
     console.log('PASS single manager over the holder bridge: '+rows.join('; '));
   }finally{await browser.close();}
