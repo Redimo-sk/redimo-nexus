@@ -284,6 +284,58 @@ def run(prefix):
                     def recording_cursor(**kw):
                         with real_cursor(**kw) as cur:
                             yield Recording(cur)
+                    # --- R7 F3 negative cases: the procedure changes nothing for a foreign identity, another
+                    # access method or a NULL CID (called as the console, like restart()) ---------------------
+                    ready_before = effects(cid)
+
+                    def proc(arg):
+                        try:
+                            return one("CALL owner_grok_bridge_readiness(%s)", (arg,))
+                        except Exception as exc:
+                            return "error %s" % (exc.args[:1],)
+                    # Foreign identity: another database account calls the procedure (USER() is not the reporter).
+                    sql("CREATE USER cudzi_reporter@localhost; "
+                        "GRANT EXECUTE ON PROCEDURE nexus.owner_grok_bridge_readiness TO cudzi_reporter@localhost;")
+                    done = subprocess.run([str(shim), "--no-defaults", "--socket=" + str(sock), "--user=cudzi_reporter",
+                                           "--batch", "--skip-column-names"],
+                                          input=f"CALL nexus.owner_grok_bridge_readiness('{cid}')", text=True,
+                                          capture_output=True)
+                    check(done.returncode == 0 and done.stdout.strip() == "0" and effects(cid) == ready_before
+                          and selected() == sel0, "procedure: foreign identity (another account) -> changed=0, "
+                          "nothing changed", (done.returncode, done.stdout.strip(), effects(cid)))
+                    sql("DROP USER cudzi_reporter@localhost;")
+                    # Another access method than grok_device (test server only: the immutability trigger is lifted
+                    # for the two UPDATEs and re-created with its definition from agent-readiness.sql).
+                    trigger = ("CREATE TRIGGER readiness_connection_immutable BEFORE UPDATE ON readiness_connection "
+                               "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='create_new_connection';")
+
+                    def set_method(method):
+                        sql("USE nexus; DROP TRIGGER readiness_connection_immutable; "
+                            f"UPDATE readiness_connection SET access_method='{method}' WHERE connection_id='{cid}'; "
+                            + trigger)
+                    set_method("xai_api")
+                    try:
+                        answer = proc(cid)
+                    finally:
+                        set_method("grok_device")
+                    check(isinstance(answer, dict) and answer.get("changed") == 0 and effects(cid) == ready_before
+                          and selected() == sel0, "procedure: another access method than grok_device -> changed=0, "
+                          "nothing changed", (answer, effects(cid), selected()))
+                    check(sql("USE nexus; SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='nexus' "
+                              "AND TRIGGER_NAME='readiness_connection_immutable'") == "1",
+                          "immutability trigger re-created")
+                    # NULL cid: the console store hides database messages, so the SIGNAL is read on the server.
+                    done = subprocess.run([str(shim), "--no-defaults", "--socket=" + str(sock), "--batch"],
+                                          input="CALL nexus.owner_grok_bridge_readiness(NULL)", text=True,
+                                          capture_output=True)
+                    answer = proc(None)
+                    check(done.returncode != 0 and "1644" in done.stderr and "invalid_grok_bridge_readiness" in done.stderr
+                          and isinstance(answer, str) and effects(cid) == ready_before and selected() == sel0,
+                          "procedure: NULL cid -> SIGNAL invalid_grok_bridge_readiness, nothing changed",
+                          (done.returncode, answer))
+                    answer = proc(str(uuid.uuid4()))
+                    check(isinstance(answer, dict) and answer.get("changed") == 0 and effects(cid) == ready_before,
+                          "procedure: unknown CID -> changed=0, nothing changed", answer)
                     launch = sql(f"USE nexus; SELECT COUNT(*) FROM bridge_grok_launch WHERE connection_id='{cid}'")
                     print("EVIDENCE bridge_grok_launch rows for the CID before restart: " + launch, flush=True)
                     with patch.object(restarted, "cursor", recording_cursor):
@@ -306,7 +358,26 @@ def run(prefix):
                           effects(cid))
                     onboarding.Onboarding._live = None
                     ob2 = console_onboarding(OwnerStore(str(sock)))
-                    roster2 = ob2.roster()
+                    launcher.stav = "NEOVERENE"
+                    roster_n = ob2.roster()
+                    check(ob2.dispatch.sessions.get("grok") is None and effects(cid).startswith("0:offline|unknown|")
+                          and all(st == "unbound" for _, st, _ in grok_state(roster_n)),
+                          "after restart, holder NOT verified: no takeover, report stays offline",
+                          (effects(cid), grok_state(roster_n)))
+                    ob2._holder_cache.clear()
+                    launcher.stav = "OVERENE"
+                    adopted, refreshed = [], []
+                    real_adopt, real_refresh = ob2._adopt_grok, ob2.dispatch.refresh
+                    with patch("onboarding.agent_dispatch.agent_readiness.transition",
+                               side_effect=AssertionError("transition during takeover")) as tr, \
+                            patch.object(ob2, "_adopt_grok",
+                                         lambda *a, **kw: adopted.append(1) or real_adopt(*a, **kw)), \
+                            patch.object(ob2.dispatch, "refresh",
+                                         lambda *a, **kw: refreshed.append(kw.get("required")) or real_refresh(*a, **kw)):
+                        roster2 = ob2.roster()
+                        check(not tr.called and adopted and True in refreshed,
+                              "after restart: takeover only through _adopt_grok and refresh(required=True), no transition",
+                              (tr.called, adopted, refreshed))
                     after2 = effects(cid)
                     print("EVIDENCE after restart roster(): report|app|thread=%s roster grok=%s"
                           % (after2, grok_state(roster2)), flush=True)
