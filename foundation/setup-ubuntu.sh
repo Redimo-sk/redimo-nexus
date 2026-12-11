@@ -24,7 +24,9 @@ if [[ ${1:-} = --check ]]; then
 fi
 lan_mode=auto
 lan_interface=
-dictation=0
+# Owner's request of 8. 12.: the Slovak recognizer is installed with Nexus and active from the first start.
+# 1 = by default (a failed download leaves Nexus installed and the chat offers the preparation), 2 = asked for.
+dictation=1
 with_terminal=0
 with_bridge_launcher=0
 with_claude=1
@@ -45,7 +47,8 @@ for option in "$@"; do
     case "$option" in
         --local-only) [[ $lan_mode = auto ]] || exit 2; lan_mode=off ;;
         --lan=*) [[ $lan_mode = auto && -n ${option#*=} ]] || exit 2; lan_mode=explicit; lan_interface=${option#*=} ;;
-        --with-dictation) dictation=1 ;;
+        --with-dictation) dictation=2 ;;
+        --without-dictation) dictation=0 ;;
         --with-terminal) with_terminal=1 ;;
         --with-claude) with_claude=1; require_claude=1 ;;
         --without-claude) with_claude=0; require_claude=0 ;;
@@ -64,7 +67,7 @@ for option in "$@"; do
         --with-groq-chat|--with-mistral-chat)
             chat=${option#--with-}
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --with-terminal, --with-owner-access, --providers-check-only."
+        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --without-dictation, --with-terminal, --with-owner-access, --providers-check-only."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
@@ -165,7 +168,10 @@ bash "$target/install-k9.sh" "$socket"
 sh "$target/install-canonical-thread.sh" "$socket" "$state"
 echo "4/4  Vektorové vyhľadávanie a prvý vstup"
 bash "$target/install-vector.sh"
-if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
+if [[ $dictation = 2 ]]; then bash "$target/install-dictation.sh" --enable
+elif [[ $dictation = 1 ]] && ! bash "$target/install-dictation.sh" --enable; then
+    echo "Slovenský prepis sa teraz nepodarilo pripraviť. Nexus funguje ďalej; prípravu ponúkne rozhovor po stlačení mikrofónu."
+fi
 install -m 0755 "$target/redimo-nexus-connect" "$connector"
 # install-project-repository.sh validates the main and GitHub units together before installing them.
 install -m 0644 "$target/redimo-nexus-prepare.socket" /etc/systemd/system/redimo-nexus-prepare.socket

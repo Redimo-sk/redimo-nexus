@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import queue
 import struct
 import subprocess
 import shutil
@@ -37,6 +38,9 @@ class Dictation:
         self.identity = None
         self.state = "absent"
         self.last = 0
+        self.process = None
+        self.replies = None
+        self.limit = 90
 
     def paths(self):
         if self.runtime is not None and self.model is not None:
@@ -44,16 +48,102 @@ class Dictation:
         root = LEGACY if os.path.lexists(LEGACY) else MANAGED
         return root/"venv/bin/python",root/"model"
 
-    def worker(self, mode, body):
+    def stop(self):
+        process, self.process = self.process, None
+        if process is not None:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            process.wait()
+            for stream in (process.stdin, process.stdout):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def start(self, deadline):
+        self.stop()
         # No tokens or provider environment inherited by the worker.
         env = {k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","LANG") if k in os.environ}
         env.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1",
                    OMP_NUM_THREADS="4",OPENBLAS_NUM_THREADS="1")
         runtime, model = self.paths()
-        result = subprocess.run([str(runtime),"-I",str(Path(__file__).with_name("speech_worker.py")),
-                                 mode,str(model)],input=body,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                                timeout=90,check=True,env=env,close_fds=True)
-        return json.loads(result.stdout)
+        process = subprocess.Popen([str(runtime),"-I",str(Path(__file__).with_name("speech_worker.py")),
+                                    "serve",str(model)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL,env=env,close_fds=True)
+        replies = queue.Queue()
+
+        def read():
+            for line in process.stdout:
+                replies.put(line)
+            replies.put(None)
+        threading.Thread(target=read,daemon=True).start()
+        self.process, self.replies = process, replies
+        try:
+            ready = self.answer(deadline)
+            if not isinstance(ready,dict) or ready.get("ready") is not True:
+                raise ValueError()
+        except BaseException:
+            # Whatever went wrong before ready, no worker is left behind.
+            self.stop()
+            raise
+
+    def answer(self, deadline):
+        try:
+            line = self.replies.get(timeout=max(0,deadline-time.monotonic()))
+        except queue.Empty:
+            self.stop()
+            raise subprocess.TimeoutExpired("speech_worker",self.limit) from None
+        if line is None:
+            self.stop()
+            raise subprocess.SubprocessError()
+        try:
+            return json.loads(line)
+        except ValueError:
+            self.stop()
+            raise
+
+    def send(self, frame, deadline):
+        # Sending the recording and waiting for its text share one limit: a worker that stops reading is ended,
+        # which also ends the blocked write, and the lock is released.
+        process, failed = self.process, []
+
+        def write():
+            try:
+                process.stdin.write(frame)
+                process.stdin.flush()
+            except (OSError,ValueError) as error:
+                failed.append(error)
+        writer = threading.Thread(target=write,daemon=True)
+        writer.start()
+        writer.join(max(0,deadline-time.monotonic()))
+        if writer.is_alive():
+            self.stop()
+            writer.join(5)
+            raise subprocess.TimeoutExpired("speech_worker",self.limit)
+        if failed:
+            self.stop()
+            raise OSError() from failed[0]
+
+    def worker(self, mode, body):
+        # Owner's request of 8. 12.: dictation is fully active from the first press. The model is loaded once, when
+        # the service starts or the model changes, and stays loaded; a worker that ended is started again.
+        # Called only while self.busy is held.
+        deadline = time.monotonic()+self.limit
+        if mode == "probe" or self.process is None or self.process.poll() is not None:
+            self.start(deadline)
+        if mode == "probe":
+            return {"ready": True}
+        self.send(len(body).to_bytes(4,"big")+bytes(body),deadline)
+        result = self.answer(deadline)
+        if result == {"error": "invalid_audio"}:
+            # A recording the worker cannot read; the worker stays up with the model loaded.
+            raise ValueError()
+        if not isinstance(result,dict) or set(result) != {"text","language"} or not isinstance(result["text"],str):
+            self.stop()
+            raise ValueError()
+        return result
 
     def probe(self, identity):
         try:

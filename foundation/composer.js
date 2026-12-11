@@ -59,6 +59,43 @@ function recipientMark(chip,state){
 const teamTargetCache=new Map();
 // A read in flight is shared by every drawing of the same message, so a conversation drawn again asks once.
 const teamTargetReads=new Map();
+let teamReadOwner=null;
+function syncTeamReadOwner(){
+  if(teamReadOwner===token)return;
+  for(const entry of teamTargetReads.values())entry.controller.abort();
+  teamTargetReads.clear();teamTargetCache.clear();teamReadOwner=token;
+}
+// Adapted from block/buzz-app/read-retry.ts (Apache-2.0, Copyright 2026 Block, Inc.); see NOTICE.
+// This wrapper is private to the read-only team_targets action. No mutation is accepted here.
+async function retryTeamRead(read,controller,current){
+  const signal=controller.signal,began=performance.now();
+  const check=()=>{if(!current())controller.abort();signal.throwIfAborted();};
+  // R7 (R6c): 10 s bound the whole read, so a request still in flight at the limit is cancelled, not used.
+  const deadline=setTimeout(()=>controller.abort(new DOMException('Team read exceeded 10 s','TimeoutError')),10000);
+  try{
+  let last;
+  for(let attempt=0;;attempt++){
+    check();
+    if(attempt && performance.now()-began>=10000)throw last;
+    try{
+      const value=await read(signal);
+      check();return value;
+    }catch(error){
+      check();last=error;
+      const ceiling=[1000,2000,4000][attempt] || 0;
+      const hint=error?.retryAfterMs || 0;
+      const delay=Math.max(ceiling*(0.5+Math.random()/2),hint);
+      if(!ceiling || !(error?.teamReadNetworkFailure || [408,429,502,503,504].includes(error?.status)) ||
+        hint>ceiling || performance.now()-began+delay>10000)throw error;
+      await new Promise((resolve,reject)=>{
+        const abort=()=>{clearTimeout(timer);reject(signal.reason);};
+        const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve();},delay);
+        signal.addEventListener('abort',abort,{once:true});
+      });
+    }
+  }
+  }finally{clearTimeout(deadline);}
+}
 const seenWork=new WeakMap();
 const seenWatch=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
   for(const entry of entries){
@@ -337,19 +374,53 @@ function teamMessageActions(parent,scope,recipients,latest){
       }else recipientMark(chip,state);
     }
   }
-  const cacheKey=scope.thread+':'+scope.message;
-  // One reading at a time serves both the marks and the opened steps.
+  syncTeamReadOwner();
+  const owner=teamReadOwner,route=location.hash;
+  function binding(){
+    const message=db.message?.find(row=>row.id===scope.message && row.thread===scope.thread);
+    if(!message || JSON.stringify(message.recipients)!==JSON.stringify(recipients))return null;
+    const nominees=db.item?.find(item=>item.id===scope.thread)?.recipients || [];
+    return JSON.stringify(nominees.filter(r=>recipients.includes(r.provider_key || r.provider || r)).map(r=>
+      [r.provider_key || r.provider || r,r.agent_id || null,r.connection_id || null,r.generation ?? null]));
+  }
+  const expected=binding(),cacheKey=JSON.stringify([scope.thread,scope.message,recipients,expected]);
+  const visibleRoute=()=>owner===token && route===location.hash && pane.dataset.itemId===String(scope.thread) &&
+    !document.body.hasAttribute('data-risk-pending');
+  const valid=()=>expected!==null && visibleRoute() && binding()===expected;
+  const pending=teamTargetReads.get(cacheKey);
+  if(pending && !pending.controller.signal.aborted)pending.views.add(details);
+  // One read serves every mounted drawing of this exact message, including a redraw during a retry.
   function readTargets(){
-    let shared=teamTargetReads.get(cacheKey);
-    if(!shared){
-      shared=fetchTargets().then(targets=>{
+    if(!details.isConnected || !valid())return Promise.reject(new DOMException('View changed','AbortError'));
+    let entry=teamTargetReads.get(cacheKey);
+    if(!entry || entry.controller.signal.aborted){
+      const controller=new AbortController(),views=new Set([details]);
+      entry={controller,views};teamTargetReads.set(cacheKey,entry);
+      const mounted=()=>{for(const node of views)if(!node.isConnected)views.delete(node);return views.size>0 && visibleRoute();};
+      const current=()=>mounted() && valid() && teamReadOwner===token;
+      // Abort a pending fetch or delay as soon as the conversation is removed, the page locks, the binding or the
+      // token changes (R7 R6c: the whole validity, not only the mount; a binding or token change without a redraw is
+      // caught by the half-second check below).
+      const observer=new MutationObserver(()=>{if(!current())controller.abort();});
+      observer.observe(pane,{childList:true,subtree:true});observer.observe(document.body,{attributes:true,attributeFilter:['data-risk-pending']});
+      const routeChanged=()=>{if(!current())controller.abort();},exit=()=>controller.abort();
+      const watch=setInterval(routeChanged,500);
+      window.addEventListener('hashchange',routeChanged);window.addEventListener('pagehide',exit);
+      entry.promise=retryTeamRead(fetchTargets,controller,current).then(targets=>{
+        if(!current())throw new DOMException('View changed','AbortError');
         teamTargetCache.delete(cacheKey);teamTargetCache.set(cacheKey,{at:Date.now(),targets});
         if(teamTargetCache.size>200)teamTargetCache.delete(teamTargetCache.keys().next().value);
         return targets;
-      }).finally(()=>{teamTargetReads.delete(cacheKey);});
-      teamTargetReads.set(cacheKey,shared);
-    }
-    return shared.then(targets=>{paint(targets);return targets;});
+      }).finally(()=>{
+        observer.disconnect();clearInterval(watch);
+        window.removeEventListener('hashchange',routeChanged);window.removeEventListener('pagehide',exit);
+        if(teamTargetReads.get(cacheKey)===entry)teamTargetReads.delete(cacheKey);
+      });
+    }else entry.views.add(details);
+    return entry.promise.then(targets=>{
+      if(!details.isConnected || !valid())throw new DOMException('View changed','AbortError');
+      paint(targets);return targets;
+    });
   }
   const body=add(details,'div');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
@@ -371,8 +442,8 @@ function teamMessageActions(parent,scope,recipients,latest){
     chatReply(replies,names.get(target.provider) || target.provider,target.reply);
   }
   let revision=0;
-  async function fetchTargets(){
-    const data=await request('/manager-message',{...scope,action:'team_targets'});
+  async function fetchTargets(signal){
+    const data=await request('/manager-message',{...scope,action:'team_targets'},{signal,teamRead:true});
     if(data.thread!==scope.thread || data.message!==scope.message || !Array.isArray(data.targets))throw Error();
     const targets=new Map(recipients.map(provider=>[provider,[]]));
     for(const target of data.targets){
@@ -406,8 +477,8 @@ function teamMessageActions(parent,scope,recipients,latest){
       for(const [provider,entries] of targets)renderProvider(add(list,'li'),provider,entries);
       // An earlier addressee without a line must not hide the lines of the next ones.
       list.hidden=!list.children.length;
-    }catch{
-      if(seq!==revision || !details.isConnected || !details.open)return;
+    }catch(error){
+      if(error?.name==='AbortError' || seq!==revision || !details.isConnected || !details.open || !valid())return;
       paint(null);
       body.replaceChildren();
       add(body,'p','Náhľad sa nepodarilo overiť.');
@@ -533,19 +604,19 @@ function teamMessageActions(parent,scope,recipients,latest){
   details.ontoggle=()=>{
     showOpen();
     const now=teamTargetCache.get(cacheKey),fresh=byItself && now && Date.now()-now.at<15000;byItself=false;
-    if(details.open)void load(fresh?now.targets:undefined);
+    if(details.open && valid())void load(fresh?now.targets:undefined);
     else {revision++;body.replaceChildren();}
   };
   const known=teamTargetCache.get(cacheKey);
-  if(known)paint(known.targets);
+  if(known && valid())paint(known.targets);
   if(singleClaude || latest){byItself=true;details.open=true;}
   else if(chips.size && !(known && Date.now()-known.at<15000)){
     whenSeen(parent,()=>{
       if(!parent.isConnected || details.open)return;
       // A state read moments ago by another drawing of this message is used as it is.
       const now=teamTargetCache.get(cacheKey);
-      if(now && Date.now()-now.at<15000){paint(now.targets);return;}
-      readTargets().catch(()=>paint(null));
+      if(now && Date.now()-now.at<15000){if(valid())paint(now.targets);return;}
+      readTargets().catch(error=>{if(error?.name!=='AbortError' && details.isConnected && valid())paint(null);});
     });
   }
 }
@@ -1197,18 +1268,6 @@ function bindComposerVoice(form,text,mic,feedback,send){
       const guide=add(feedback,'a','Otvoriť návod na diktovanie');guide.href='/START-VM.html#diktovanie-a-prilohy-v-prvom-rozhovore';guide.target='_blank';guide.rel='noopener';
     }
   }
-  function nativeDictation(Recognition,lang){
-    const engine=new Recognition();engine.lang=lang;engine.processLocally=true;
-    engine.continuous=true;engine.interimResults=false;
-    engine.onresult=event=>{
-      for(let i=event.resultIndex;i<event.results.length;i++)if(event.results[i].isFinal)insert(event.results[i][0].transcript);
-    };
-    let problem='';
-    engine.onerror=()=>{problem='Diktovanie sa nepodarilo. Skontroluj mikrofón.';};
-    engine.onend=()=>finish(problem);
-    stop=()=>engine.stop();cancel=()=>engine.abort();
-    engine.start();state('listening');feedback.textContent='Počúvam…';
-  }
   // After each start the server first proves that it can load the model (about half a minute on a small
   // machine). The owner does not wait for that proof: the recording starts at the first press and the
   // transcript is asked for as soon as the model is ready.
@@ -1286,14 +1345,8 @@ function bindComposerVoice(form,text,mic,feedback,send){
     state('checking');feedback.textContent='';
     const lang=document.documentElement.lang || 'sk';
     try{
-      const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition;
-      const options={langs:[lang],processLocally:true};
-      let availability;
-      if(Recognition?.available && 'processLocally' in Recognition.prototype){
-        try{availability=await Recognition.available(options);}catch{}
-      }
-      if(!alive)return;
-      if(availability==='available'){nativeDictation(Recognition,lang);return;}
+      // Owner's request of 8. 12.: the recognizer on the Nexus server is the only one; the sound never leaves Nexus.
+      // The browser's own recognizer is never used, also where the Nexus server cannot be reached.
       let local=null, service=null, why='';
       if(navigator.mediaDevices?.getUserMedia && window.MediaRecorder){
         try{
@@ -1310,15 +1363,6 @@ function bindComposerVoice(form,text,mic,feedback,send){
         service.max_seconds>0 && service.max_bytes>44;
       if(local || warming){await serverDictation(service,warming);return;}
       if(service?.preparation && service.language===lang.split('-')[0]){showPreparation(service,round,true);return;}
-      if(availability==='downloadable' && Recognition.install){
-        finish();
-        const install=button(feedback,'Stiahnuť jazyk pre diktovanie',async()=>{
-          install.disabled=true;
-          try{const ok=await Recognition.install(options);finish(ok?'Jazyk je pripravený. Spusti diktovanie.':'Lokálne diktovanie pre tento jazyk nie je dostupné.');}
-          catch{finish('Lokálne diktovanie pre tento jazyk nie je dostupné.');}
-        });
-        return;
-      }
       if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder){
         finish('Tento prehliadač nepodporuje lokálne hlasové zadávanie.');
       }else if(why==='unreachable'){
