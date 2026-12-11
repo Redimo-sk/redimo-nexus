@@ -106,7 +106,10 @@ grep -q "VYSLEDOK PASS (ostro, COMMIT)" "$D/r053-ostro.log"
 [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_active_scope") = 1 ]]
 if r053 ostro > "$D/r053-znova.log" 2>&1; then echo "R-053 repeated run must refuse" >&2; exit 1; fi
 grep -q r053_identity_nesedia "$D/r053-znova.log"
-echo "PASS r053 suchy beh bez zmeny, ostry beh: 2 vyradene, iris -> k7-skuska-iris, rozsah aktivny, opakovanie odmietnute"
+if db < tools/vm119/k7-vyradenie-po-skuske.sql > "$D/stary.log" 2>&1; then echo "old K7 retirement must refuse" >&2; exit 1; fi
+grep -q nahradene_k7_r053 "$D/stary.log"
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM project WHERE project_key='k7-skuska' AND is_active=1") = 1 ]]
+echo "PASS r053 suchy beh bez zmeny, ostry beh: 2 vyradene, iris -> k7-skuska-iris, rozsah aktivny, opakovanie odmietnute, stary k7-vyradenie odmietnuty"
 holder_before=$(sha256sum "$D/holder/state/providers/grok/1/subscription/.grok/auth.json")
 "$PY" -B brana-botov/testy/skuska_b1_grok_nexus.py "$D/db.sock" "$B/bin/mariadb" "$D/holder/state"
 [[ $(sha256sum "$D/holder/state/providers/grok/1/subscription/.grok/auth.json") = "$holder_before" ]]

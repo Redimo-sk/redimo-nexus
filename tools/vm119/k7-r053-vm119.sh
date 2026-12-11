@@ -28,6 +28,7 @@ SET @nexus_request_id='r053-vm119-$REZIM';
 START TRANSACTION;
 SELECT 'pred' AS stav,i.id,i.agent_key,i.connection_id,b.id AS bot_id,b.bot_key,b.status,b.is_active,b.source
 FROM k7_bot_identity i JOIN bot b ON b.id=i.bot_id WHERE i.id IN (@iris,@eunomia) ORDER BY i.id;
+DELIMITER //
 BEGIN NOT ATOMIC
   IF (SELECT COUNT(*) FROM k7_bot_identity i JOIN bot b ON b.id=i.bot_id
       WHERE ((i.id=@iris AND BINARY i.agent_key='iris' AND b.bot_key='iris')
@@ -38,7 +39,8 @@ BEGIN NOT ATOMIC
   IF EXISTS (SELECT 1 FROM k7_bot_identity WHERE BINARY agent_key='k7-skuska-iris') THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='r053_nove_meno_obsadene';
   END IF;
-END;
+END//
+DELIMITER ;
 UPDATE bot b JOIN k7_bot_identity i ON i.bot_id=b.id
    SET b.is_active=0,b.status='retired',b.valid_to=CURRENT_TIMESTAMP(3)
  WHERE i.id IN (@iris,@eunomia) AND b.source='bot-gateway-k7' AND b.is_active=1;
@@ -47,6 +49,7 @@ UPDATE k7_bot_identity i JOIN bot b ON b.id=i.bot_id
    SET i.agent_key='k7-skuska-iris'
  WHERE i.id=@iris AND BINARY i.agent_key='iris' AND b.is_active=0 AND b.status='retired';
 SET @premenovane=ROW_COUNT();
+DELIMITER //
 BEGIN NOT ATOMIC
   IF @vyradene<>2 OR @premenovane<>1 THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='r053_pocet_riadkov_nesedi';
@@ -57,7 +60,8 @@ BEGIN NOT ATOMIC
   IF (SELECT COUNT(*) FROM k7_bot_active_scope)<>1 THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='r053_rozsah_nie_je_aktivny';
   END IF;
-END;
+END//
+DELIMITER ;
 SELECT @vyradene AS vyradene_boty,@premenovane AS premenovane_identity,
        (SELECT COUNT(*) FROM k7_bot_active_scope) AS aktivny_rozsah,
        (SELECT COUNT(*) FROM k7_bot_members WHERE agent_id IN (@iris,@eunomia)) AS v_pohlade_k7_bot_members;

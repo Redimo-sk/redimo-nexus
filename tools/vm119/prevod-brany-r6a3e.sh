@@ -51,6 +51,7 @@ kontrola() {   # ručný tvar VM 119 ako východisko prevodu
     systemctl is-active -q $U_BRANA && systemctl is-active -q $U_MOST && ok "most a brána active" || bad "most alebo brána nie je active"
     [ -f $REL/install_grokbot.py ] && B=$(bundle) && [ -n "$B" ] && ok "aktívne vydanie $(readlink -f $REL), BUNDLE $B" || bad "aktívne vydanie bez install_grokbot.py"
     [ -e "$ZNACKA" ] && bad "značka prevodu už existuje" || ok "značka prevodu nie je"
+    [ -d /etc/redimo-nexus ] && ok "/etc/redimo-nexus je (inštalátor doň zapíše grokbot-preparation)" || bad "/etc/redimo-nexus chýba (inštalácia Nexusu?)"
     local kluce; kluce=$(grep -o "^[A-Z0-9_]*=" "$ENVF" | tr -d = | tr "\n" " ")
     info "brana.env kľúče: $kluce"
     grep -qv "^NEXUS_\(BRANA\|MOST\)_[A-Z0-9_]*=\|^#\|^$" "$ENVF" && bad "brana.env má iné kľúče ako NEXUS_BRANA_*/NEXUS_MOST_* (produkt ich odmietne)"
