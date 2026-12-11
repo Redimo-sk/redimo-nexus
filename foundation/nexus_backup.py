@@ -293,9 +293,15 @@ def compare(doc, db):
         mode = "within_copy_window"
     checks["rows"] = {"ok": not bad, "mode": mode, "tables": len(got), "differ": bad[:20]}
     skipped, undeclared, present = volatile(db)
-    missing = sorted(set(doc.get("volatile", [])) - present)
-    checks["volatile"] = {"ok": not undeclared and not missing, "skipped": sorted(skipped),
-                          "undeclared_memory": sorted(undeclared), "missing": missing}
+    # R7 F4: the tables the copy declared volatile and the MEMORY tables skipped now must be the same set. A backup
+    # written before the field existed (no "volatile") cannot say which it skipped; only names it lacks are checked.
+    declared = set(doc.get("volatile", []))
+    missing = sorted(declared - present)
+    not_memory = sorted((declared & present) - skipped)
+    unexpected = sorted(skipped - declared) if "volatile" in doc else []
+    checks["volatile"] = {"ok": not undeclared and not missing and not not_memory and not unexpected,
+                          "skipped": sorted(skipped), "undeclared_memory": sorted(undeclared), "missing": missing,
+                          "not_memory": not_memory, "not_declared_by_copy": unexpected}
     checks["audit"] = audit(db)
     checks["audit"]["ok"] = checks["audit"]["state"] in ("ok", "absent")
     return checks

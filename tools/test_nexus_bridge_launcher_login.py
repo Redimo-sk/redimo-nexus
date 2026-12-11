@@ -362,6 +362,47 @@ class LoginSocketTest(unittest.TestCase):
             with self.fx.application().locked_profile():
                 self.assertEqual(state(), {"stav": "NEOVERENE", "dovod": "profil_obsadeny"})
 
+    def test_kept_verdict_is_not_cached_past_its_window(self):
+        # R7 F5: a kept OVERENE near the end of the window must not outlive it through the state cache.
+        self.fx = Fixture()
+        cid = (CID,) if "cid" in L.HolderLogin.state.__code__.co_varnames else ()
+        key = ("holder", CID) if cid else "holder"
+        handler = self.fx.handler
+        # A cache longer than the rest of the window (independent of how long the helper takes).
+        with self.fx.application().locked_profile(), mock.patch.object(L, "STATE_CACHE_SECONDS", 1000):
+            handler.verified[key] = time.monotonic() - L.BUSY_KEEPS_VERIFIED_SECONDS + 30
+            self.assertEqual(handler.state("holder", *cid), {"stav": "OVERENE", "dovod": "ok"})
+            at, reply = handler.states[key]
+            self.assertEqual(reply, {"stav": "OVERENE", "dovod": "ok"})
+            self.assertLessEqual(at + L.STATE_CACHE_SECONDS, handler.verified[key] + L.BUSY_KEEPS_VERIFIED_SECONDS + 1e-6)
+
+    def test_older_state_check_never_overwrites_a_newer_one(self):
+        # R7 F6: a check that a newer check or a sign-in overtook answers its caller but records nothing.
+        self.fx = Fixture()
+        auth = self.fx.auth()
+        auth.parent.mkdir(parents=True, mode=0o700)
+        for part in auth.parents:
+            if part == self.fx.state:
+                break
+            part.chmod(0o700)
+        auth.write_text("{}")
+        cid = (CID,) if "cid" in L.HolderLogin.state.__code__.co_varnames else ()
+        key = ("holder", CID) if cid else "holder"
+        handler = self.fx.handler
+        start = handler.start
+        def overtaken(name, *args):
+            child = start(name, *args)
+            with handler.lock:
+                handler.generation[name] = handler.generation.get(name, 0) + 1
+            return child
+        with mock.patch.object(L, "STATE_CACHE_SECONDS", 0):
+            with mock.patch.object(handler, "start", overtaken):
+                self.assertEqual(handler.state("holder", *cid), {"stav": "OVERENE", "dovod": "ok"})
+            self.assertNotIn(key, handler.states)
+            self.assertNotIn(key, handler.verified)
+            self.assertEqual(handler.state("holder", *cid), {"stav": "OVERENE", "dovod": "ok"})
+            self.assertIn(key, handler.verified)
+
     def test_busy_profile_returns_fixed_code(self):
         self.fx = Fixture()
         with self.fx.application().locked_profile():

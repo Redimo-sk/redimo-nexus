@@ -662,6 +662,9 @@ class HolderLogin:
         self.states = {}    # holder -> (monotonic time, reply)
         self.verified = {}  # holder -> monotonic time of the last real OVERENE from the helper
         self.measuring = set()  # holders with a running quota measurement (R6a3c)
+        # R7 F6: holder -> number of the newest state check or sign-in of its profile; an older check that ends
+        # later never overwrites what a newer one recorded (one profile per holder, whatever the connection).
+        self.generation = {}
 
     def holder(self, cid):
         if self.cfg.provider != 'grok':
@@ -717,6 +720,7 @@ class HolderLogin:
             cached = self.states.get((name, cid))
             if cached and time.monotonic() - cached[0] < STATE_CACHE_SECONDS:
                 return cached[1]
+            gen = self.generation[name] = self.generation.get(name, 0) + 1
         child = self.start(name, 'stav', cid)
         try:
             event = helper_line(child, self.STATE_SECONDS)
@@ -724,18 +728,27 @@ class HolderLogin:
             stop(child)
         reply = self.verdict(event)
         now = time.monotonic()
+        busy = {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'}
         with self.lock:
+            # R7 F6: a newer check or a sign-in began meanwhile; this result goes to its caller only.
+            current = self.generation.get(name) == gen
+            last = self.verified.get((name, cid), -BUSY_KEEPS_VERIFIED_SECONDS - 1)
+            cached_at = now
             if reply['stav'] == 'OVERENE':
-                self.verified[(name, cid)] = now
-            elif reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'} and self.registered(name, cid):
-                self.verified[(name, cid)] = now  # the own registered cycle runs only with a valid sign-in
+                if current:
+                    self.verified[(name, cid)] = now
+            elif reply == busy and self.registered(name, cid):
+                if current:
+                    self.verified[(name, cid)] = now  # the own registered cycle runs only with a valid sign-in
                 reply = {'stav': 'OVERENE', 'dovod': 'ok'}
-            elif (reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'}
-                  and now - self.verified.get((name, cid), -BUSY_KEEPS_VERIFIED_SECONDS - 1) <= BUSY_KEEPS_VERIFIED_SECONDS):
+            elif reply == busy and now - last <= BUSY_KEEPS_VERIFIED_SECONDS:
                 reply = {'stav': 'OVERENE', 'dovod': 'ok'}
-            else:
+                # R7 F5: the kept verdict ends with its window, in the cache too.
+                cached_at = min(now, last + BUSY_KEEPS_VERIFIED_SECONDS - STATE_CACHE_SECONDS)
+            elif current:
                 self.verified.pop((name, cid), None)
-            self.states[(name, cid)] = (now, reply)
+            if current:
+                self.states[(name, cid)] = (cached_at, reply)
         return reply
 
     def quota(self, cid):
@@ -812,6 +825,7 @@ class HolderLogin:
                 self.states.pop(key, None)
             for key in [k for k in self.verified if k[0] == name]:
                 self.verified.pop(key, None)
+            self.generation[name] = self.generation.get(name, 0) + 1
         stop(previous)  # a new attempt first ends the previous helper, which ends its CLI and lock
         child = self.start(name, 'login', cid)
         stop(self.replace(name, child))  # a concurrent request may have started one meanwhile
@@ -836,6 +850,7 @@ class HolderLogin:
         finally:
             self.release(name, child)
         with self.lock:
+            self.generation[name] = self.generation.get(name, 0) + 1  # checks begun during the sign-in are older
             self.states[(name, cid)] = (time.monotonic(), reply)
             if reply['stav'] == 'OVERENE':
                 self.verified[(name, cid)] = time.monotonic()  # a completed sign-in is a verification

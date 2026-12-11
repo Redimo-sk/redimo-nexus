@@ -48,6 +48,11 @@ q "CREATE TABLE probe_volatile (id INT PRIMARY KEY) ENGINE=MEMORY"
 out=$(bk check --id "$id"); [[ $(j 'result') != ok && $(j 'checks["volatile"]["ok"]') = False && $(j 'checks["volatile"]["undeclared_memory"]') = "['probe_volatile']" ]] && ok "a MEMORY table nobody declared fails the check" || bad "undeclared check: $out"
 out=$(python3 -I -B "$NEW/nexus_backup.py" backup --root "$W/backups-volatile" --socket "$S"); [[ $(j 'result') = refused && $(j 'error') = *"not declared volatile: probe_volatile"* ]] && ok "a MEMORY table nobody declared refuses the backup" || bad "undeclared backup: $out"
 q "DROP TABLE probe_volatile"
+# R7 F4: the declared volatile table stored as another engine no longer matches what the copy skipped.
+q "ALTER TABLE bridge_live_peer ENGINE=InnoDB"
+out=$(bk check --id "$id"); [[ $(j 'checks["volatile"]["ok"]') = False && $(j 'checks["volatile"]["not_memory"]') = "['bridge_live_peer']" ]] && ok "a declared volatile table that is no longer MEMORY fails the check" || bad "engine check: $out"
+q "ALTER TABLE bridge_live_peer ENGINE=MEMORY"
+out=$(bk check --id "$id"); [[ $(j 'checks["volatile"]["ok"]') = True ]] && ok "the MEMORY engine restored, the volatile check passes again" || bad "volatile after engine restore: $out"
 cp -a "$W/backups/$id" "$W/backups/$id-9"; f=$(find "$W/backups/$id-9/data/nexus" -name '*.ibd' | head -1); printf 'x' >> "$f"
 out=$(bk verify --id "$id-9"); [[ $(j 'result') = refused && $(j 'error') = *"files differ"* ]] && ok "a damaged copy is refused before it starts" || bad "damaged copy: $out"
 mv "$W/backups/$id-9" "$W/damaged"  # keep it out of the retention test
