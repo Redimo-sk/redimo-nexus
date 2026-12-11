@@ -30,7 +30,9 @@ const origin='https://nexus.invalid';
 const KEY='sk-SYNTETICKY-'+crypto.randomBytes(12).toString('hex');
 const shaOf=text=>crypto.createHash('sha256').update(text,'utf8').digest('hex');
 const consentEntry=(version,lang,text)=>({version,lang,text,sha256:shaOf(text)});
-const CONSENT=consentEntry('k9-pripojit-2','sk','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
+// A synthetic catalogue entry with a sentence, so the view checks have a text to place; it is not a live version.
+// The live catalogue (k9-pripojit-3, an empty text) is checked against the real broker in run k9-contract.
+const CONSENT=consentEntry('k9-skuska-veta','sk','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
 const slot=(key,name,methods)=>({provider_key:key,display_name:name,selector_label:name,console_url:null,app_installed:true,modes:['subscription'],access:{methods}});
 // Only a vault method (flow vault_worker_api) takes a key; the retired api_key flow must never be used.
 const legacyApi={id:'api_key',flow:'api_key',nexus_mode:'api',label_sk:'Kľúč API'};
@@ -355,7 +357,7 @@ async function runKeyEntry(browser,failures,mutate=null){
     check(consented.length===1 && JSON.parse(consented[0].body).action==='store' && JSON.parse(consented[0].body).api_consent===true,
       'api_consent not sent only by the Pripojiť action: '+consented.map(p=>JSON.parse(p.body).action));
     const stored=consented.length===1 ? JSON.parse(consented[0].body) : {};
-    check(stored.consent_version==='k9-pripojit-2' && stored.consent_lang==='sk' && !('actor' in stored),
+    check(stored.consent_version===CONSENT.version && stored.consent_lang==='sk' && !('actor' in stored),
       'store does not name the consent wording '+JSON.stringify({v:stored.consent_version,l:stored.consent_lang}));
     check(shownText===CONSENT.text && stored.consent_sha256===shaOf(shownText),'store hash is not the hash of the sentence shown '+stored.consent_sha256);
     check(!(await secretSeen(page,KEY)),'the key is visible after connecting');
@@ -666,6 +668,59 @@ async function runRotateMutants(browser,failures){
   }
   return `rotate mutants caught ${caught}/${rotateMutants.length}`;
 }
+// K9 contract: the store payload of the wizard passes the real k9_broker.consent_of with the real CONSENT_TEXTS
+// (consent_text of the broker itself, no fixture text), and the old built-in wording k9-pripojit-2 is 409 consent_stale.
+const {spawnSync}=require('node:child_process');
+const BROKER_PY=`import json,sys,hashlib
+sys.path.insert(0,sys.argv[1])
+import k9_broker as b, k9_protocol as wire, k9_console as c
+q=json.load(sys.stdin)
+if q['op']=='text':
+    print(json.dumps(b.consent_text()));sys.exit()
+d=dict(q['data']);d['actor']='unix:1000:nexus-owner'
+if q['op']=='old':
+    lang,text=b.CONSENT_TEXTS['k9-pripojit-2']
+    d.update(consent_version='k9-pripojit-2',consent_lang=lang,consent_sha256=hashlib.sha256(text.encode('utf-8')).hexdigest())
+try:
+    b.consent_of(d,d['credential']);print(json.dumps({'ok':True}))
+except wire.Refused as e:
+    print(json.dumps({'code':e.code,'status':c.STATUS.get(e.code)}))
+`;
+function broker(q){
+  const r=spawnSync(process.env.PYTHON || 'python3',['-I','-c',BROKER_PY,assets],{input:JSON.stringify(q),encoding:'utf8',timeout:30000});
+  if(r.status!==0)throw Error('k9_broker did not answer: '+String(r.stderr || '').trim().split('\n').pop());
+  return JSON.parse(r.stdout);
+}
+async function runK9Contract(browser,failures){
+  const label='k9 contract';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const live=broker({op:'text'});
+  const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,consent:{json:live}});
+  try{
+    await page.locator('button',{hasText:'Pripojiť kľúčom API'}).first().evaluate(b=>{b.focus();b.click();});
+    await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+    await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();
+    await page.waitForSelector('.nx-wizard-k9 input[name=credential]:not(:disabled)',{timeout:5000});
+    const shown=await page.evaluate(()=>{const n=document.getElementById('nx-wizard-k9-consent');return {text:n?.textContent,hidden:n?.hidden};});
+    check(shown.text===live.text && shown.hidden===!live.text,'the page does not show the broker text '+JSON.stringify({shown,version:live.version}));
+    await page.keyboard.insertText(KEY);
+    await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+    await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:15000});
+    const stores=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
+    check(stores.length===1,'stores '+stores.length);
+    if(stores.length===1){
+      const sent=stores[0];
+      check(sent.consent_version===live.version && sent.consent_lang===live.lang && sent.consent_sha256===live.sha256,
+        'store does not send what the broker served '+JSON.stringify({v:sent.consent_version,l:sent.consent_lang}));
+      const now=broker({op:'check',data:sent});
+      check(now.ok===true,'k9_broker.consent_of refuses the store of the wizard '+JSON.stringify(now));
+      const old=broker({op:'old',data:sent});
+      check(old.code==='consent_stale' && old.status===409,'the old wording k9-pripojit-2 is not 409 consent_stale '+JSON.stringify(old));
+    }
+    check(!(await secretSeen(page,KEY)),'the key is visible after connecting');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label+' '+live.version;
+}
 // K9 is there, but the catalogue has no vault method for the provider (none, or only the retired api_key flow).
 async function runNoMethod(browser,failures){
   const label='no vault method';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
@@ -958,7 +1013,7 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
     ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures),
     ()=>runKeyEntry(browser,failures),()=>runConsentView(browser,failures,320,568,1),()=>runConsentView(browser,failures,640,400,2),
     ()=>runVault(browser,failures),()=>runConsentSource(browser,failures),()=>runConsentMutants(browser,failures),
-    ()=>runRotate(browser,failures),()=>runRotateMutants(browser,failures),
+    ()=>runRotate(browser,failures),()=>runRotateMutants(browser,failures),()=>runK9Contract(browser,failures),
     async()=>{const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');
       if(!src.includes(vaultMutant[0]))throw Error('vault mutant anchor missing');
       const seen=[];
@@ -969,7 +1024,7 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
   // Targeted runs: WIZARD_RUNS=rotate,rotate-mutants runs only the named parts (the changed part and its direct
   // dependencies); without it the whole check runs.
   const names=['main-1440','main-375','main-rtl','errors','no-k9','no-method','key-entry','consent-view-320','consent-view-640',
-    'vault','consent-source','consent-mutants','rotate','rotate-mutants','vault-mutant','key-entry-mutants'];
+    'vault','consent-source','consent-mutants','rotate','rotate-mutants','k9-contract','vault-mutant','key-entry-mutants'];
   const only=(process.env.WIZARD_RUNS || '').split(',').map(x=>x.trim()).filter(Boolean);
   try{
     if(names.length!==steps.length)throw Error('run names do not match the runs');
