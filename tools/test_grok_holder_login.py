@@ -177,6 +177,48 @@ class CardTest(unittest.TestCase):
             pass  # the profile lock is free again
         self.no_leak(ob)
 
+    def hold_profile(self, seconds):
+        """Hold the holder's profile lock in this process, as a bot's or the manager's turn or the B1 measurement does."""
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with self.fx.application().locked_profile():
+                held.set()
+                release.wait(seconds)
+        thread = threading.Thread(target=hold)
+        thread.start()
+        self.assertTrue(held.wait(5))
+        self.addCleanup(lambda: (release.set(), thread.join(10)))
+        return release
+
+    def test_busy_profile_released_within_the_wait_continues_the_sign_in(self):
+        # R6b A: the state check waits its 5 s, the sign-in then waits for the lock and continues once it is free.
+        self.hold_profile(8)
+        ob = card(self.fx)
+        started = time.monotonic()
+        first = ob.holder_device("login", {}, "owner-a")
+        self.assertGreaterEqual(time.monotonic() - started, 7.5)
+        self.assertEqual((first["url"], first["code"], first["login_state"]), (URL, MARKER, "pending"))
+        self.assertTrue(wait_for(lambda: ob.holder_login.attempt is None))
+        state = ob.holder_device("status", {}, "owner-a")
+        self.assertEqual((state["ready"], state["login_state"]), (True, "ready"))
+        self.no_leak(ob)
+
+    def test_profile_busy_longer_than_the_wait_is_its_own_code(self):
+        # R6b B: still busy after the wait: grok_profile_busy (409 and the catalogue sentence), no CLI was started.
+        release = self.hold_profile(60)
+        ob = card(self.fx)
+        started = time.monotonic()
+        with self.assertRaises(console.Unavailable) as caught:
+            ob.holder_device("login", {}, "owner-a")
+        waited = time.monotonic() - started
+        release.set()
+        self.assertEqual(str(caught.exception), "grok_profile_busy")
+        self.assertTrue(30 <= waited < L.HolderLogin.CHALLENGE_SECONDS + 10, waited)
+        self.assertEqual(self.fx.cli_pids(), [])
+        self.assertIn("grok_profile_busy", onboarding.LOG_CODES)
+        self.no_leak(ob)
+
     def test_bad_links_never_pass(self):
         ob = card(self.fx)
         for url in ("https://evil.test/oauth2/device?user_code=" + MARKER,
@@ -258,6 +300,22 @@ class ConsoleSourceTest(unittest.TestCase):
         self.assertIn('def respond(self,status,body,mime="application/json",download_name=None,cache="no-store"', source)
         self.assertIn("onboarding.invoke(payload, owner_session=owner_session)", source)
         self.assertIn('return self.respond(502,b\'{"error":"provider_unavailable"}\')', source)
+
+    def test_busy_profile_is_a_conflict_with_a_catalogue_sentence(self):
+        # R6b B: only grok_profile_busy becomes 409; the sentence is a key in every console dictionary.
+        import json
+        foundation = TOOLS.parent / "foundation"
+        source = (foundation / "nexus.py").read_text(encoding="utf-8")
+        self.assertIn("if isinstance(problem, RuntimeError) and str(problem) == 'grok_profile_busy':\n"
+                      "                            return self.respond(409,b'{\"error\":\"grok_profile_busy\"}')", source)
+        sentence = "Grok práve pracuje alebo meria limit. Skús sa prihlásiť o minútu."
+        self.assertIn("if(code==='grok_profile_busy') throw Error('" + sentence + "');",
+                      (foundation / "onboarding.js").read_text(encoding="utf-8"))
+        languages = json.loads((foundation / "console-locales.json").read_text(encoding="utf-8"))
+        for lang in languages:
+            if lang != "sk":
+                text = json.loads((foundation / ("console-%s.json" % lang)).read_text(encoding="utf-8")).get(sentence)
+                self.assertTrue(isinstance(text, str) and text.strip() and text != sentence, lang)
 
     def test_card_hides_login_when_verified(self):
         source = (TOOLS.parent / "foundation" / "onboarding.js").read_text(encoding="utf-8")

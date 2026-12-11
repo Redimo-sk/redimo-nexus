@@ -49,7 +49,7 @@ HOLDER_CACHE_SECONDS = 5
 LOG_CODES = frozenset({
     'agent_connection_changed', 'agent_readiness_required', 'agent_busy', 'ai_messages_disabled',
     'unsupported_mode', 'cluster_dispatch_unavailable',
-    'grok_holder_unavailable', 'grok_holder_not_ready', 'grok_device_login_failed',
+    'grok_holder_unavailable', 'grok_holder_not_ready', 'grok_device_login_failed', 'grok_profile_busy',
     'codex_holder_unavailable', 'codex_holder_not_ready', 'codex_device_login_failed',
     'codex_readiness_invalidation_unavailable', 'codex_readiness_identity_unverified',
 })

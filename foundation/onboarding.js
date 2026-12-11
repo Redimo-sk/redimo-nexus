@@ -69,6 +69,7 @@ function showOnboarding(parent,chat,providerKey) {
         throw Error('Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.');
       }
       if(code==='agent_readiness_required' || code==='agent_busy') throw Error('Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
+      if(code==='grok_profile_busy') throw Error('Grok práve pracuje alebo meria limit. Skús sa prihlásiť o minútu.');
       if(code==='agent_connection_changed') throw Object.assign(Error('Pripojenie agenta sa zmenilo. Pôvodný pokus nemožno opakovať cez iný účet.'),{reviewId});
     }
     if(response.status===403)throw await ownerAccessError(response);

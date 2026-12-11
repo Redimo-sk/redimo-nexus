@@ -779,7 +779,10 @@ def main():
                         result = onboarding.invoke(payload, owner_session=owner_session)
                     except provider_requests.InactiveOwner:
                         return self.respond(403,b'{}')
-                    except (RuntimeError, OSError):
+                    except (RuntimeError, OSError) as problem:
+                        # R6b: a Grok profile busy with a turn or the B1 measurement is a conflict, not an outage.
+                        if isinstance(problem, RuntimeError) and str(problem) == 'grok_profile_busy':
+                            return self.respond(409,b'{"error":"grok_profile_busy"}')
                         return self.respond(502,b'{"error":"provider_unavailable"}')
                     return self.respond(200,json.dumps(result).encode())
                 # While messages to AI managers are off, the message field has no route: nothing is written, 404.

@@ -37,6 +37,9 @@ from provider_application import (Connection, ProviderApplication, ProviderFailu
 MAX_SETUP = 1024
 STATE_SECONDS = 30
 BUSY_RETRY_SECONDS = 5
+# R6b: a sign-in waits this long for a busy profile (a bot's or the manager's turn, the B1 usage measurement of at most
+# about 20 s) before it reports profil_obsadeny; the challenge limit counts from the attempt that gets the lock.
+LOGIN_BUSY_SECONDS = 30
 QUOTA_SECONDS = 12  # inside the launcher's 20 s deadline, with the lock wait of at most BUSY_RETRY_SECONDS
 
 
@@ -215,13 +218,22 @@ def login(app, sink):
             raise Stop("challenge_neplatny")
 
     signal.signal(signal.SIGALRM, expire)
-    signal.alarm(gdc.CHALLENGE_SECONDS)
+    end = time.monotonic() + LOGIN_BUSY_SECONDS
     try:
-        app.login(on_output, timeout=gdc.ATTEMPT_SECONDS, blocking=False, die_with_parent=True)
-    except ProviderFailure as failure:
-        code = str(failure)
-        if code == "provider_profile_busy":
-            raise Stop("profil_obsadeny") from None
+        while True:
+            signal.alarm(gdc.CHALLENGE_SECONDS)
+            try:
+                app.login(on_output, timeout=gdc.ATTEMPT_SECONDS, blocking=False, die_with_parent=True)
+                break
+            except ProviderFailure as failure:
+                if str(failure) != "provider_profile_busy" or sent:
+                    raise
+            # The lock was busy (nothing started): wait without the challenge alarm, then try again.
+            signal.alarm(0)
+            if time.monotonic() >= end:
+                raise Stop("profil_obsadeny")
+            time.sleep(0.5)
+    except ProviderFailure:
         if not sent:
             raise Stop("challenge_neplatny") from None
         # A failed CLI exit still ends in the same state check below.

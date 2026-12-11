@@ -652,7 +652,7 @@ def helper_line(child, seconds, conn=None):
 class HolderLogin:
     """Grok device login and sign-in state for the console (see module docstring)."""
     HELPER = 'grok_profile_login.py'
-    CHALLENGE_SECONDS = 25  # helper limit of 18 s plus process start
+    CHALLENGE_SECONDS = 55  # helper limit of 18 s plus process start, after up to 30 s waiting for a busy profile (R6b)
     STATE_SECONDS = 45
 
     def __init__(self, cfg, wake, console_uid):

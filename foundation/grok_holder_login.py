@@ -33,7 +33,7 @@ except (ImportError, AttributeError):  # pragma: no cover - the console always s
 
 LOGIN_SOCKET = '/run/redimo-nexus-grok-bridge/login.sock'
 CONNECT_SECONDS = 5
-CHALLENGE_SECONDS = 30
+CHALLENGE_SECONDS = 60  # the launcher's 55 s (busy profile wait of the helper, R6b) plus the socket round trip
 STATE_SECONDS = 50
 # The launcher waits for the CLI result up to the challenge validity plus 45 s; the console keeps the
 # connection open for that whole window, because closing it cancels the attempt in the launcher.
@@ -258,6 +258,9 @@ class HolderLogin:
                 conn.close()
                 if set(event) == {'error'} and str(event['error']).startswith('nepripravene'):
                     raise Unavailable(self.prefix + 'holder_not_ready')
+                if self.provider == 'grok' and event == {'error': 'profil_obsadeny'}:
+                    # R6b: a turn or the B1 measurement holds the profile; the card says to try again shortly.
+                    raise Unavailable('grok_profile_busy')
                 raise Unavailable(self.prefix + 'device_login_failed')
             attempt = Attempt(owner, cid, generation, conn, found, event['seconds'])
             self.attempt = attempt
