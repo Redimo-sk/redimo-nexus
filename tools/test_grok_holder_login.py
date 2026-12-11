@@ -217,6 +217,12 @@ class CardTest(unittest.TestCase):
         self.assertTrue(30 <= waited < L.HolderLogin.CHALLENGE_SECONDS + 10, waited)
         self.assertEqual(self.fx.cli_pids(), [])
         self.assertIn("grok_profile_busy", onboarding.LOG_CODES)
+        # the log carries the listed code, never neznamy_kod (Rozhranie 2)
+        logged = io.StringIO()
+        with contextlib.redirect_stderr(logged):
+            onboarding._log_code("grok_holder", caught.exception)
+        self.assertEqual(logged.getvalue(), "grok_holder: Unavailable grok_profile_busy\n")
+        self.assertNotIn(onboarding.UNKNOWN_LOG_CODE, logged.getvalue())
         self.no_leak(ob)
 
     def test_bad_links_never_pass(self):
