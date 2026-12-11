@@ -336,6 +336,45 @@ class ExistingSelectionTest(Base):
         self.assertEqual(self.db.revokes, [("revoke", CID)])
         self.assertEqual((self.db.changes, ob.dispatch.sessions), ([], {}))
 
+    def order(self, ob):
+        """R7 F2 for Codex: records the revoke and the attempt's end in order."""
+        calls = []
+        real = ob.dispatch.revoke_local
+        ob.codex_holder_login.cancel = mock.Mock(side_effect=lambda cid=None: calls.append(("cancel", cid)))
+
+        def revoke(*args, **kw):
+            calls.append(("revoke", args[3]))
+            return real(*args, **kw)
+        return calls, mock.patch.object(ob.dispatch, "revoke_local", revoke)
+
+    def test_disconnect_ends_the_attempt_only_after_the_revoke(self):
+        for data in (dict(CODEX, action="disconnect", connection_id=CID), dict(CODEX, action="disconnect")):
+            with self.subTest(addressed="connection_id" in data):
+                self.db.selected = dict(DEVICE, connection_id=CID)
+                self.db.revokes.clear()
+                ob = card(self.db)
+                calls, patched = self.order(ob)
+                with patched:
+                    ob.invoke(data, owner_session=OWNER)
+                self.assertEqual(calls, [("revoke", CID), ("cancel", CID)])
+
+    def test_failed_or_refused_revoke_keeps_the_attempt(self):
+        ob = card(self.db)
+        calls, patched = self.order(ob)
+        moved = dict(DEVICE, connection_id=OTHER)
+        reads = iter([{"codex": dict(DEVICE, connection_id=CID)}])
+        with patched, mock.patch.object(agent_dispatch, "selected_local_connections", lambda cur: next(reads)):
+            self.db.selected = moved
+            result = ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
+        self.assertFalse(result["removed"])
+        self.assertEqual(calls, [("revoke", CID)])
+        ob = card(self.db)
+        ob.codex_holder_login.cancel = mock.Mock()
+        with mock.patch.object(ob.dispatch, "revoke_local", side_effect=RuntimeError("codex_readiness_identity_unverified")):
+            with self.assertRaises(RuntimeError):
+                ob.invoke(dict(CODEX, action="disconnect", connection_id=OTHER))
+        ob.codex_holder_login.cancel.assert_not_called()
+
 
 class OtherCodexMethodTest(Base):
     selected = {"access_mode": "api", "access_method": "fixture_api", "connection_id": CID}

@@ -784,8 +784,10 @@ class Onboarding:
                 cid = data['connection_id']
                 if not isinstance(cid, str) or str(uuid.UUID(cid)) != cid:
                     raise ValueError('invalid_connection_id')
-                self.codex_holder_login.cancel(cid)  # R6a-CX: an active attempt for this CID ends first
                 removed = self.dispatch.revoke_local(name, mode, method, cid)
+                if removed:
+                    # R7 F2 (as for Grok): only after exactly this CID was revoked does its login attempt end.
+                    self.codex_holder_login.cancel(cid)
                 return {'provider': name, 'ready': False, 'removed': removed}
             if action in ('status', 'login', 'disconnect') and not set(data)-{'action','provider','mode','access_method'}:
                 state = {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
@@ -803,8 +805,9 @@ class Onboarding:
                     # "Odpojiť účet" on the card names no connection: the current selection is the expected one.
                     # owner_codex_readiness('revoke') removes only exactly this CID under owner_setup_lock.
                     cid = str(uuid.UUID(row['connection_id']))
-                    self.codex_holder_login.cancel(cid)
                     removed = self.dispatch.revoke_local(name, mode, method, cid)
+                    if removed:
+                        self.codex_holder_login.cancel(cid)  # R7 F2: after the revoke, only this CID
                     return {'provider': name, 'ready': False, 'removed': removed}
                 return state
             if action != 'assign':
