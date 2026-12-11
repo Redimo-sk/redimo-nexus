@@ -16,15 +16,17 @@ const steps=['Poskytovateľ','Účet a prihlásenie','Hotovo'];
 const k9States={key_saved:'Kľúč je uložený v trezore',verifying:'Overuje sa spojenie',ready:'Pripojený',failed:'Overenie zlyhalo',
   vault_locked:'Trezor je zamknutý',vault_unavailable:'Trezor nie je dostupný'};
 const k9Reasons={provider_rejected_key:'Poskytovateľ kľúč odmietol.',provider_unreachable:'Poskytovateľ nie je dostupný.',
-  model_unavailable:'Zvolený model nie je dostupný.',vault_locked:'Trezor je zamknutý.',vault_unavailable:'Trezor nie je dostupný.'};
+  model_unavailable:'Zvolený model nie je dostupný.',vault_locked:'Trezor je zamknutý.',
+  vault_unavailable:'Trezor nie je dostupný alebo v ňom nie je platný kľúč. Over spojenie znova; ak to nepomôže, zadaj kľúč znova.'};
 // Each fact is shown only when K9 sent its time: the key in the vault, the explicit grant to a new connection, the verified connection.
 const k9Facts=[['key_saved_at','Kľúč uložený'],['access_granted_at','Prístup povolený'],['verified_at','Spojenie overené']];
 const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob poskytovateľ cez kľúč API nepodporuje.',
   consent_required:'Potvrď súhlas s použitím kľúča.',
-  consent_stale:'Text súhlasu sa medzitým zmenil. Obnov stránku, prečítaj nový text a pripoj účet znova.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
+  consent_stale:'Text súhlasu sa medzitým zmenil. Prečítaj si ho znova a kľúč vlož ešte raz.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
   not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
   busy:'Nexus práve mení tento účet. Skús to o chvíľu.',vault_locked:'Trezor je zamknutý. Odomkni ho a skús znova.',
-  vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.'};
+  vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.',
+  k9_not_approved:'Pripojenie kľúčom API zatiaľ nie je povolené.'};
 // Adapters of this release refuse an empty model, so the wizard asks for the exact ID before the key is sent.
 // The patterns are those of the adapters; where the adapter has a list of models the owner chooses from it.
 const modelRules={
@@ -86,6 +88,33 @@ async function loadAccounts(mine){
   s.accountsRead=Array.isArray(answer.body?.accounts);
   s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts : [];
   if(answer.error)s.notice=answer.error;
+}
+// The consent has one source: the K9 catalogue (action consent_text). Store and rotate send its version, language and
+// the SHA-256 of the text on the screen; K9 compares them with its current entry. An empty text is a valid version
+// (k9-pripojit-3): nothing stands above "Pripojiť" and the click itself is the consent. Only spaces are not a text.
+async function sha256(text){
+  if(!globalThis.crypto?.subtle)return null;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+async function consentText(){
+  const answer=await k9({action:'consent_text'});
+  if(answer.uncertain || answer.status || answer.error!=null)
+    // Until K9 is approved and running the bridge answers 424 (or does not know the action); the form stays inactive.
+    return {why:answer.code==='k9_not_approved' ? k9Errors.k9_not_approved+' Kľúč sa zatiaľ nedá uložiť.' :
+      answer.code==='vault_unavailable' ? 'Pripojenie kľúčom API je teraz nedostupné, preto sa kľúč zatiaľ nedá uložiť.' :
+      answer.code==='vault_locked' ? 'Trezor je zamknutý, preto sa kľúč zatiaľ nedá uložiť.' :
+      'Text súhlasu sa nepodarilo načítať, preto sa kľúč zatiaľ nedá uložiť. Zatvor sprievodcu a skús to znova.'};
+  const b=answer.body;
+  const whole=typeof b.text==='string' && (b.text==='' || b.text.trim()) && /^[a-z0-9][a-z0-9.-]{0,39}$/.test(b.version || '') &&
+    /^[a-z]{2,3}(-[A-Z]{2})?$/.test(b.lang || '') && /^[0-9a-f]{64}$/.test(b.sha256 || '');
+  const sha=whole ? await sha256(b.text) : null;
+  if(!sha || sha!==b.sha256)return {why:'Text súhlasu sa nepodarilo overiť, preto sa kľúč zatiaľ nedá uložiť. Zatvor sprievodcu a skús to znova.'};
+  return {text:b.text,version:b.version,lang:b.lang,sha256:sha};
+}
+function showConsent(consent,ct){
+  consent.textContent=ct.text;consent.hidden=!ct.text;
+  consent.dataset.version=ct.version;consent.lang=ct.lang;consent.dataset.sha=ct.sha256;
 }
 async function access(key){
   try{return await request('/provider',{action:'access',provider:key});}catch{return null;}
@@ -254,16 +283,16 @@ function keyForm(host){
     model.required=Boolean(rule);
   };
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
-  // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
-  const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
-  // Wording agreed by quality management on 8. 12.; the version names this exact text for the consent record.
-  consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';consent.dataset.version='k9-pripojit-2';consent.lang='sk';
-  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.dataset.act='store';
+  // The click on "Pripojiť" is the consent. A sentence from the K9 catalogue, if it has one, stands right above the
+  // button and describes it; its text, version and language come with the methods (see consentText).
+  const consent=add(fields,'p');consent.hidden=true;
+  consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';
+  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.className='rd-btn';submit.dataset.act='store';
   submit.setAttribute('aria-describedby',consent.id);
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
   if(s.k9===false){why.textContent='Pripojenie kľúčom API bude dostupné po aktualizácii trezoru Nexusu.';return;}
   why.textContent='Načítavam spôsoby pripojenia…';
-  access(s.provider).then(slot=>{
+  access(s.provider).then(async slot=>{
     if(!live(mine))return;
     if(!slot){why.textContent='Spôsoby pripojenia sa nepodarilo načítať. Zatvor sprievodcu a skús to znova.';return;}
     const methods=(slot.access?.methods || []).filter(method=>method?.flow==='vault_worker_api' && typeof method.id==='string' && method.id);
@@ -276,10 +305,14 @@ function keyForm(host){
       modelFor(methods[0].id);
     }else{
       const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
-      const select=add(wrap,'select');select.name='access_method';
+      const select=add(wrap,'select');select.name='access_method';select.className='rd-form-input';
       for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
       modelFor(select.value);select.addEventListener('change',()=>modelFor(select.value));
     }
+    const ct=await consentText();
+    if(!live(mine))return;
+    if(ct.why){why.textContent=ct.why;return;}
+    showConsent(consent,ct);
     why.textContent='';fields.disabled=false;
     // The cursor goes to the key unless the owner has already moved elsewhere in the form.
     if(!form.contains(document.activeElement))key.focus({preventScroll:false});
@@ -287,6 +320,13 @@ function keyForm(host){
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     if(submit.disabled)return;
+    // What is on the screen is what the owner agrees to: its hash goes with the store and K9 checks it.
+    submit.disabled=true;
+    const shown=await sha256(consent.textContent);
+    submit.disabled=false;
+    if(!live(mine))return;
+    if(!shown || shown!==consent.dataset.sha){key.value='';note.setAttribute('role','alert');
+      note.textContent='Text súhlasu sa nepodarilo overiť. Zatvor sprievodcu a skús to znova.';return;}
     // The key is read once and the field is emptied before anything else happens.
     let secret=key.value;key.value='';
     const rule=fields.disabled ? null : modelRules[form.querySelector('[name=access_method]')?.value];
@@ -301,9 +341,9 @@ function keyForm(host){
     const chosen=fields.disabled ? '' : form.querySelector('[name=access_method]')?.value;
     if(!chosen){secret='';note.setAttribute('role','alert');note.textContent='Vyber spôsob pripojenia.';return;}
     const requestId=crypto.randomUUID();
-    // The record of the consent names the wording the owner saw (version and language); the server adds owner and time.
+    // The record of the consent names the wording the owner saw (version, language, hash); the server adds owner and time.
     const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,
-      consent_version:consent.dataset.version,consent_lang:consent.lang,request_id:requestId};
+      consent_version:consent.dataset.version,consent_lang:consent.lang,consent_sha256:shown,request_id:requestId};
     secret='';
     if(field.value.trim())data.model=field.value.trim();
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
@@ -318,6 +358,8 @@ function keyForm(host){
       btn(form,'Overiť výsledok uloženia',()=>result(requestId,host),'result');
       return;
     }
+    // A changed catalogue text: the form is drawn again with the new text and the owner decides once more.
+    if(answer.code==='consent_stale'){keyFormRedraw(host);status(host,answer.error,true);return;}
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
     labelField.value='';model.value='';if(choice)choice.value='';
     stored(answer.body,host);
@@ -334,7 +376,8 @@ function modelChoice(parent,title,options,where){
 }
 function input(form,label,name,type){
   const wrap=add(form,'label');add(wrap,'span',label);
-  const node=add(wrap,'input');node.type=type;node.name=name;return node;
+  // Catalogue element of the Studio form dialog (rd-form-input).
+  const node=add(wrap,'input');node.type=type;node.name=name;node.className='rd-form-input';return node;
 }
 async function result(requestId,host){
   const mine=run;
@@ -397,18 +440,82 @@ function accountRow(list,item){
     time.dateTime=item[field];
   }
   if(item.reason && k9Reasons[item.reason])add(line,'span',k9Reasons[item.reason]).className='nx-wizard-reason';
-  if(item.state==='verifying')return;
-  // A method with a list of models verifies the model the owner chooses here; the provider may bill the call.
-  const rule=modelRules[item.access_method];
-  const model=rule?.options ? modelChoice(line,'Model na toto overenie',rule.options) : null;
-  if(model && rule.verifyNote)add(line,'p',rule.verifyNote);
-  const verifyButton=btn(line,'Overiť spojenie',()=>{
-    if(model && !model.value){model.focus();status(line.closest('.nx-wizard-way'),'Vyber model na overenie.',true);return;}
-    const host=line.closest('.nx-wizard-way');
-    status(host,'Overujem spojenie…',false);
-    if(model)verifyButton.disabled=true;
-    void verify(item.account_id,item.generation,host,run,model?.value)
-      .finally(()=>{if(model && verifyButton.isConnected)verifyButton.disabled=false;});
+  const vaultDown=item.state==='vault_locked' || item.state==='vault_unavailable';
+  if(vaultDown)add(line,'span','Keď bude trezor znova dostupný, over spojenie. Ak overenie zlyhá, zadaj kľúč znova.').className='nx-wizard-reason';
+  if(item.state!=='verifying'){
+    // A method with a list of models verifies the model the owner chooses here; the provider may bill the call.
+    const rule=modelRules[item.access_method];
+    const model=rule?.options ? modelChoice(line,'Model na toto overenie',rule.options) : null;
+    if(model && rule.verifyNote)add(line,'p',rule.verifyNote);
+    const verifyButton=btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
+      if(model && !model.value){model.focus();status(line.closest('.nx-wizard-way'),'Vyber model na overenie.',true);return;}
+      const host=line.closest('.nx-wizard-way');
+      status(host,'Overujem spojenie…',false);
+      if(model)verifyButton.disabled=true;
+      void verify(item.account_id,item.generation,host,run,model?.value)
+        .finally(()=>{if(model && verifyButton.isConnected)verifyButton.disabled=false;});
+    });
+  }
+  const again=btn(line,'Zadať kľúč znova',()=>rotateForm(line,item),'rotate-open');
+  // K9 answers busy while it verifies and a sealed or unreachable vault takes no key, so the button is inactive then.
+  if(item.state==='verifying' || vaultDown)again.disabled=true;
+}
+// "Zadať kľúč znova" replaces the key of this account (K9 rotate) under the same K9 consent and the same "Pripojiť"
+// as a new account. Each submit by the owner has its own request_id; an uncertain answer is resolved by action result
+// with that id and the key is never sent again by itself. The new key is verified with the generation from the answer.
+function rotateForm(line,item){
+  const host=line.closest('.nx-wizard-way');
+  const mine=run;
+  host.querySelectorAll('.nx-wizard-rotate').forEach(other=>other.remove());
+  const form=add(line,'form');form.className='nx-wizard-rotate';form.noValidate=true;
+  const fields=add(form,'fieldset');fields.disabled=true;
+  const key=input(fields,'Nový kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
+  const consent=add(fields,'p');consent.hidden=true;consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-rotate-consent';
+  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.className='rd-btn';submit.dataset.act='rotate';
+  submit.setAttribute('aria-describedby',consent.id);
+  btn(fields,'Zrušiť',()=>{form.remove();line.querySelector('[data-act=rotate-open]')?.focus();},'rotate-cancel').className='rd-btn';
+  const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');note.textContent='Načítavam text súhlasu…';
+  consentText().then(ct=>{
+    if(!live(mine) || !form.isConnected)return;
+    if(ct.why){note.textContent=ct.why;return;}
+    showConsent(consent,ct);
+    note.textContent='';fields.disabled=false;key.focus({preventScroll:false});
+  });
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(submit.disabled || fields.disabled)return;
+    submit.disabled=true;
+    const shown=await sha256(consent.textContent);
+    submit.disabled=false;
+    if(!live(mine))return;
+    if(!shown || shown!==consent.dataset.sha){key.value='';note.setAttribute('role','alert');
+      note.textContent='Text súhlasu sa nepodarilo overiť. Zatvor sprievodcu a skús to znova.';return;}
+    let secret=key.value;key.value='';
+    if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
+    const rotateId=crypto.randomUUID();
+    const data={action:'rotate',account_id:item.account_id,credential:secret,expected_generation:item.generation,api_consent:true,
+      consent_version:consent.dataset.version,consent_lang:consent.lang,consent_sha256:shown,request_id:rotateId};
+    secret='';
+    submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
+    const answer=await k9(data);
+    data.credential='';key.value='';submit.disabled=false;
+    if(!live(mine))return;
+    const unsure=answer.uncertain;
+    if(unsure){
+      s.pending=rotateId;
+      note.textContent='Výsledok uloženia nie je istý. Kľúč neposielaj znova – over výsledok.';
+      btn(form,'Overiť výsledok uloženia',()=>result(rotateId,host),'result');
+      return;
+    }
+    if(answer.code==='consent_stale'){keyFormRedraw(host);status(host,answer.error,true);return;}
+    // Another tab changed the account (stale generation) or removed it: the list is read again and said in words.
+    if(answer.code==='conflict' || answer.code==='not_found'){
+      await loadAccounts(mine);if(!live(mine))return;
+      keyFormRedraw(host);status(host,answer.error,true);return;
+    }
+    if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
+    const fresh=answer.body;
+    stored(fresh,host);
   });
 }
 
@@ -443,7 +550,8 @@ function open(options={}){
   // way 'key': the entry "Pripojiť kľúčom API" goes straight to the key form after the provider is chosen.
   s={step:0,provider:preset,entryWay:options.way==='key' ? 'key' : null,way:options.way==='key' ? 'key' : null,accounts:[],k9:null,pending:null,notice:'',connected:false};
   if(preset && s.way)s.step=1;
-  dlg=document.createElement('dialog');dlg.className='nx-wizard';
+  // The native dialog takes part in the Studio form materials (data-rd-studio-form, dialog-form.css).
+  dlg=document.createElement('dialog');dlg.className='nx-wizard';dlg.dataset.rdStudioForm='';
   dlg.setAttribute('aria-labelledby','nx-wizard-title');
   const head=add(dlg,'header');head.className='nx-wizard-head';
   const title=add(head,'h2','Pridať agenta alebo účet');title.id='nx-wizard-title';
