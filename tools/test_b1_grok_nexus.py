@@ -868,8 +868,10 @@ class Static(unittest.TestCase):
     def test_migration_appended_and_existing_units_unchanged(self):
         manifest = json.loads((ROOT / "foundation/schema-migrations.json").read_text())
         units = manifest["units"]
-        self.assertEqual(units[-1]["id"], "0089")
-        self.assertEqual(units[-1]["file"], "b1-grok-nexus.sql")
+        ids = [u["id"] for u in units]
+        self.assertEqual(units[ids.index("0089")]["file"], "b1-grok-nexus.sql")
+        # R6a3e appends 0089 right after 0085; a later release keeps that prefix and appends after it (qms 7130).
+        self.assertEqual(ids[ids.index("0085") + 1], "0089")
         for unit in units:
             data = (ROOT / "foundation" / unit["file"]).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), unit["sha256"], unit["file"])
