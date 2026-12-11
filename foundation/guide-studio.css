@@ -2171,6 +2171,7 @@ dialog.nx-wizard::backdrop { background: rgb(4 12 18 / .55); }
 .nx-wizard-fact { display: block; font-size: .9em; }
 .nx-wizard-k9 input:not([type=checkbox]), .nx-wizard-k9 select { min-block-size: 44px; box-sizing: border-box; }
 .nx-wizard-consent { margin: 0; }
+.nx-wizard-rotate { flex-basis: 100%; }
 .nx-wizard-accounts { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .nx-wizard-accounts li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border: 1px solid var(--edge, #728b9a); border-radius: 10px; }
 .nx-wizard-state { font-weight: 600; }
