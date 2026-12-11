@@ -14,7 +14,9 @@ case "${1:-}" in
     getent passwd nexus-bridge-registrar >/dev/null || useradd --system --no-create-home --home-dir /nonexistent \
       --shell /usr/sbin/nologin --user-group nexus-bridge-registrar
     db -e "CREATE USER IF NOT EXISTS 'nexus-bridge-registrar'@localhost IDENTIFIED VIA unix_socket;
-           GRANT EXECUTE ON PROCEDURE nexus.bridge_register_local TO 'nexus-bridge-registrar'@localhost;" ;;
+           GRANT EXECUTE ON PROCEDURE nexus.bridge_register_local TO 'nexus-bridge-registrar'@localhost;"
+    # R7 N3 (R6c): the same check as grok-registrar; an existing login with other rights stops the install here.
+    [[ $(db -e "SELECT nexus.bridge_minimal_principal('nexus-bridge-registrar')") = 1 ]] || { echo "Invalid bridge registrar grants." >&2; exit 3; } ;;
   grok-registrar)
     name=nexus-grok-bridge-registrar
     getent passwd "$name" >/dev/null || useradd --system --no-create-home --home-dir /nonexistent \

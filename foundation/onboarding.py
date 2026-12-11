@@ -583,8 +583,9 @@ class Onboarding:
 
     def grok_bridged(self):
         """True when the selected Grok connection already has a bridge thread (grok_bridge_ready). A bridge row exists
-        only for the selected connection, so a new CID starts empty. Without the method, the view or on a database
-        error: False, so the card binds exactly as before (R2-P132)."""
+        only for the selected connection, so a new CID starts empty. Without the method (an older store): False, so
+        the card binds exactly as before (R2-P132). R7 N2 (R6c): a failed read is the unavailable holder (502), so a
+        transient error never adds a second binding; nothing is stored, the next sign-in asks again."""
         threads = getattr(self.store, 'grok_bridge_threads', None)
         if threads is None:
             return False
@@ -592,7 +593,8 @@ class Onboarding:
             with self.store.cursor() as cur:
                 return bool(threads(cur))
         except Exception:
-            return False
+            print('holder_select: grok_bind_skipped bridge_unknown', file=sys.stderr, flush=True)
+            raise grok_holder_login.Unavailable('grok_holder_unavailable') from None
 
     def bridge_bind(self, cid, provider='grok'):
         """R2-P132: owner_<provider>_bridge_bind (grok, codex) for the selected CID in a separate statement and

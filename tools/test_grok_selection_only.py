@@ -544,15 +544,29 @@ class BridgeBindExistingTest(Base):
         self.assertIn("holder_select: grok_bind_skipped bridge_present", err.getvalue())
         self.assertEqual(self.db.changes, [])
 
-    def test_empty_bridge_or_failed_check_still_binds(self):
-        for threads in (lambda cur: set(), mock.Mock(side_effect=MySQLError(2013, "lost"))):
-            with self.subTest(threads=threads):
-                self.db.binds = []
-                ob = card(self.db)
-                ob.store.grok_bridge_threads = threads
-                with self.assertRaises(console.Unavailable):
-                    self.login(ob)
-                self.assertEqual(self.db.binds, [CID])
+    def test_empty_bridge_still_binds(self):
+        ob = card(self.db)
+        ob.store.grok_bridge_threads = lambda cur: set()
+        with self.assertRaises(console.Unavailable):
+            self.login(ob)
+        self.assertEqual(self.db.binds, [CID])
+
+    def test_failed_check_binds_nothing_and_the_next_sign_in_binds(self):
+        # R7 N2 (R6c): fail-closed; a transient read error never loses the binding for good.
+        ob = card(self.db)
+        ob.store.grok_bridge_threads = mock.Mock(side_effect=MySQLError(2013, "lost"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(console, "_ask", side_effect=AssertionError("launcher")), \
+                self.assertRaisesRegex(console.Unavailable, "grok_holder_unavailable"):
+            self.login(ob)
+        self.assertEqual(self.db.binds, [])
+        self.assertIn("holder_select: grok_bind_skipped bridge_unknown", err.getvalue())
+        self.assertEqual(self.db.changes, [])
+        ob.store.grok_bridge_threads = lambda cur: set()  # the database answers again
+        with self.assertRaises(console.Unavailable):  # bound, then R6a.2 without a launcher
+            self.login(ob)
+        self.assertEqual(self.db.binds, [CID])
 
     def test_repeated_bind_on_every_login(self):
         ob = card(self.db)
