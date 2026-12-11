@@ -18,16 +18,18 @@ const token='c'.repeat(64),digest='a'.repeat(64);
 const bridgeLine='Pripojená pracovná relácia si text prevezme sama. Nexus ju nespúšťa.';
 const mime={html:'text/html',js:'application/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml',webp:'image/webp',woff2:'font/woff2'};
 
-async function check(browser,width,provider,bridge){
+// bridge: the message went over the holder bridge (its own delivery mark); member: the thread lists the bridge today.
+async function check(browser,width,provider,bridge,member=bridge){
   const page=await browser.newPage({viewport:{width,height:width===390?844:900},reducedMotion:'reduce'});
   page.setDefaultTimeout(7500);
   const calls=[],writes=[],errors=[];
   const name=provider[0].toUpperCase()+provider.slice(1);
   const slots=[{provider_key:provider,display_name:name,modes:[]}];
-  const member={provider_key:provider,display_name:name,...(bridge?{bridge:true}:{})};
+  const person={provider_key:provider,display_name:name,...(member?{bridge:true}:{})};
   const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
-    item:[{id:17,name:'Fixture',detail:'',kind:'chat',recipients:[member]}],link:[],subscription:[],
-    message:[{id:29,thread:17,at:'2026-01-03T08:00:00Z',body:'Local message only.',recipients:[provider]}],l0_providers:slots};
+    item:[{id:17,name:'Fixture',detail:'',kind:'chat',recipients:[person]}],link:[],subscription:[],
+    message:[{id:29,thread:17,at:'2026-01-03T08:00:00Z',body:'Local message only.',recipients:[provider],
+      ...(bridge?{bridge_delivery:provider}:{})}],l0_providers:slots};
   const link=provider==='grok'?grokLink:codex;
   const transport=provider==='grok'?{transport:'registered_grok'}:{transport:'manual_work_session',task_id:91};
   let history=null;
@@ -70,7 +72,7 @@ async function check(browser,width,provider,bridge){
       // Without the bridge the old receipt stays, and so does its line; nothing reads the bridge history.
       await entry.getByText('Správa sa AI manažérom zatiaľ neodovzdá.',{exact:true}).waitFor();
       if(provider==='grok')assert.equal(calls.length,0);
-      return provider+' without bridge keeps the old line';
+      return provider+' without bridge'+(member?' (thread has the bridge today)':'')+' keeps the old line';
     }
     const team=page.locator('.first-transcript .nx-team-review');
     await entry.getByText('Správa zostáva uložená vo vlákne.',{exact:true}).waitFor();
@@ -93,7 +95,7 @@ async function check(browser,width,provider,bridge){
     assert.equal(await mark(),'Agent odpovedal | bridge_reply');
     assert.equal(await entry.getByText('Správa sa AI manažérom zatiaľ neodovzdá.').count(),0);
     assert.deepEqual(calls.filter(q=>q.action!=='team_targets'),[],'reading the history sends nothing');
-    return provider+' over the bridge: saved, approved, taken, answered with the reply';
+    return provider+' over the bridge'+(member?'':' (thread lost the bridge)')+': saved, approved, taken, answered with the reply';
   }finally{
     assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
     await page.close();
@@ -107,6 +109,10 @@ async function check(browser,width,provider,bridge){
     for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'grok',true));
     rows.push('1440 '+await check(browser,1440,'codex',true));
     rows.push('1440 '+await check(browser,1440,'grok',false));
+    // R7 F7: the history is bound to the message's delivery, not to the thread's bridge of today.
+    rows.push('1440 '+await check(browser,1440,'grok',true,false));
+    rows.push('1440 '+await check(browser,1440,'codex',true,false));
+    rows.push('1440 '+await check(browser,1440,'grok',false,true));
     console.log('PASS single manager over the holder bridge: '+rows.join('; '));
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1);});

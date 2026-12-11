@@ -411,6 +411,7 @@ class OwnerStore:
             slots = catalogue(cur)
             members = {}
             receipts = {}
+            bridged_messages = {}
             if participants:
                 cur.execute("SELECT thread_id,provider_key,display_name FROM owner_console_thread_members ORDER BY thread_id,provider_key")
                 rows_by_thread = cur.fetchall()
@@ -436,6 +437,12 @@ class OwnerStore:
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])
+                # R7 F7: a message handed to a manager over the holder bridge keeps its bridge history for good. The
+                # mark comes from that message's own delivery (task_id NULL: bridge_grok_delivery), never from whether
+                # the thread still has the bridge today.
+                for message_id, provider in self.bridge_deliveries(cur).items():
+                    if receipts.get(message_id) == [provider]:
+                        bridged_messages[message_id] = provider
             bot_threads = {r["id"] for r in rows if r["thread_key"] == "k7-skuska"}
             if participants and bot_threads:
                 cur.execute("SELECT * FROM owner_console_bot_members ORDER BY thread_id, agent_id")
@@ -469,6 +476,8 @@ class OwnerStore:
                         msg["manager_delivery"] = delivered[msg["id"]]
         for msg in messages:
             msg["recipients"] = receipts.get(msg["id"], [])
+            if msg["id"] in bridged_messages:
+                msg["bridge_delivery"] = bridged_messages[msg["id"]]
             msg["at"] = msg["at"].isoformat(sep=" ")
         return {"mode":"owner-mariadb","l0_providers":slots,
                 **({"provider_bootstrap":_provider_bootstrap()} if _provider_bootstrap is not None else {}),"first":first,"ai_manager_messages":ai_manager_messages_enabled(),
@@ -536,6 +545,19 @@ class OwnerStore:
         if not isinstance(target["connection_id"],str):
             raise ValueError("invalid_connection")
         return provider,str(uuid.UUID(target["connection_id"]))
+
+    def bridge_deliveries(self, cur):
+        """message id -> provider of the messages handed over the holder bridge (R7 F7). Without the view: none."""
+        cur.execute("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
+                    "AND TABLE_NAME='owner_bridge_history'")
+        if not cur.fetchone():
+            return {}
+        cur.execute("SELECT DISTINCT message,provider FROM owner_bridge_history "
+                    "WHERE task_id IS NULL AND provider IN ('grok','codex')")
+        found = {}
+        for row in cur.fetchall():
+            found[row["message"]] = None if row["message"] in found else row["provider"]
+        return {message: provider for message, provider in found.items() if provider is not None}
 
     def grok_bridge_threads(self, cur, provider="grok"):
         """Threads where the provider answers through the holder bridge (Grok 0075; Codex R6a-CX, same column)."""
