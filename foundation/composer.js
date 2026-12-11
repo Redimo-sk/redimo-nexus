@@ -910,10 +910,11 @@ function composeChat(form,thread,onSent,openManager=null){
         if(db.mode==='qa' || bot){
           control=add(chip,'span',name);
         }else if(window.NexusAgentCard){
-          control=NexusAgentCard.link(chip,name,{agent_id:key,provider:key,thread,name});
+          // manager-slot: names the L0+ role, so a regular agent whose id equals the provider key is never opened here.
+          control=NexusAgentCard.link(chip,name,{agent_id:'manager-slot:'+key,provider:key,thread,name});
         }else{
           control=button(chip,name,()=>{
-            const detail={agent_id:key,provider:key,thread};
+            const detail={agent_id:'manager-slot:'+key,provider:key,thread};
             const visit=new CustomEvent('nexus-agent-card-open',{detail,cancelable:true});
             if(document.dispatchEvent(visit))openManager?.(key);
           });

@@ -6,6 +6,9 @@
 // Covered: Organizácia (chosen managers, managers of a project's membership, agents of a project with
 // a key; an agent without a key stays text), the payment calendar (the agents of a plan and the heading
 // of one agent's calendar) and the agents at work in the first conversation's goal.
+// Collision (R7 R6c1): a regular agent whose id equals the provider key of a manager. The names of managers
+// (first conversation, Organizácia, project membership; the setup roster in check_agent_card.cjs) name the role (manager-slot:<key>), so
+// they still open the L0+ manager's card, never that regular agent.
 // Every request is answered by the fixture below; no external host is contacted. Synthetic data only.
 const fs=require('node:fs/promises');
 const path=require('node:path');
@@ -45,7 +48,8 @@ const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>re
 const failures=[];
 const check=(ok,what)=>{if(!ok)failures.push(what);};
 
-async function open(browser,width){
+const intruder={id:'claude',name:'Kolízny pracovník',provider:'claude',role:null,device:'Cudzí uzol',state:'offline',reason:'offline',eligible:false,limits:[]};
+async function open(browser,width,collide=false){
   const ctx=await browser.newContext({viewport:{width,height:820},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce'});
   const foreign=[];
   await ctx.route('**/*',async r=>{
@@ -53,6 +57,7 @@ async function open(browser,width){
     if(u.origin!==origin){foreign.push(u.origin+u.pathname);return r.abort();}
     if(u.pathname==='/project-membership')return r.fulfill({json:membership});
     if(r.request().method()!=='GET')return r.fulfill({status:409,json:{error:'conflict'}});
+    if(collide && u.pathname==='/agent-readiness')return r.fulfill({json:{agents:[...data[u.pathname].agents,intruder]}});
     if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
     const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
     if(/^[\w.-]+$/.test(name)){
@@ -88,8 +93,9 @@ async function viaName(page,where,locator,name){
   await page.waitForFunction(()=>!document.querySelector('.nx-agent-card'),null,{timeout:5000}).catch(()=>{});
   check(await page.evaluate(()=>document.activeElement===window.__opener),`${where}: focus did not return to the name`);
 }
-async function run(browser,width){
-  const {ctx,page,errors,foreign}=await open(browser,width);
+async function run(browser,width,collide=false){
+  const {ctx,page,errors,foreign}=await open(browser,width,collide);
+  if(collide)width+=' collision';
   const context=async()=>{if(width<900){const b=page.locator('.nx-box-switch button[data-nx-box=context]');if(await b.count())await b.click();}};
   try{
     // The first conversation's goal: the agent at work.
@@ -119,9 +125,9 @@ async function run(browser,width){
 }
 (async()=>{
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
-  try{for(const w of [1440,375])await run(browser,w);}
+  try{for(const w of [1440,375])await run(browser,w);await run(browser,1440,true);}
   catch(error){failures.push('run: '+error.message.split('\n')[0]);}
   finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} agent links`);process.exit(1);}
-  console.log('PASS agent links: goal, chosen managers, project agents (keyless stays text), project membership and calendar agents open the card over an unchanged view; Escape returns focus (1440, 375)');
+  console.log('PASS agent links: goal, chosen managers, project agents (keyless stays text), project membership and calendar agents open the card over an unchanged view; Escape returns focus (1440, 375); a regular agent with the id of a provider key never takes a manager link');
 })();

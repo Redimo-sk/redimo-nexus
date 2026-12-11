@@ -142,7 +142,7 @@ function showSetupFlow(host, actions) {
     keys.forEach((key,i)=>{
       if(i)parent.append(', ');
       const name=names[key] || key;
-      (window.NexusAgentCard ? NexusAgentCard.link(parent,name,{agent_id:key,provider:key}) : add(parent,'span',name)).dataset.userContent='';
+      (window.NexusAgentCard ? NexusAgentCard.link(parent,name,{agent_id:'manager-slot:'+key,provider:key}) : add(parent,'span',name)).dataset.userContent='';
     });
   }
   function group(parent=body) {
@@ -212,7 +212,7 @@ function showSetupFlow(host, actions) {
       add(cards,'span','Karty manažérov');cards.append(' ');
       roster.forEach((key,i)=>{
         if(i)cards.append(', ');
-        NexusAgentCard.link(cards,names[key] || key,{agent_id:key,provider:key}).dataset.userContent='';
+        NexusAgentCard.link(cards,names[key] || key,{agent_id:'manager-slot:'+key,provider:key}).dataset.userContent='';
       });
     }
     const control=field(panel,'Spravovať účet','manager_account',roster.map(key=>[key,names[key] || key]));
