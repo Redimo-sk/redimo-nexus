@@ -39,15 +39,22 @@ HOLDER_NOT_READY = {'provider': 'grok', 'mode': 'subscription', 'ready': False, 
 GROK_DEVICE = ('grok', 'subscription', 'grok_device')
 # The launcher caches the profile state for 5 s too; ready() runs on every roster/refresh/dispatch check.
 HOLDER_CACHE_SECONDS = 5
-_SAFE_CODE = re.compile(r'^[a-z0-9_]{1,64}$')
+# R7 F1: the takeover logs only these fixed codes (raised by refresh, readiness and the holder's launcher) or a
+# database/OS error number. Any other first argument (a message, a token, a key) is replaced, never matched by shape.
+LOG_CODES = frozenset({
+    'agent_connection_changed', 'agent_readiness_required', 'agent_busy', 'ai_messages_disabled',
+    'unsupported_mode', 'cluster_dispatch_unavailable',
+    'grok_holder_unavailable', 'grok_holder_not_ready', 'grok_device_login_failed',
+})
+UNKNOWN_LOG_CODE = 'neznamy_kod'
 
 
 def _log_code(where, exc):
     """stderr gets the exception type and a fixed code only; never a message, CID or native output."""
-    code = exc.args[0] if exc.args else ''
-    if not (type(code) is int or (isinstance(code, str) and _SAFE_CODE.match(code))):
-        code = ''
-    print(f'{where}: {type(exc).__name__} {code}'.rstrip(), file=sys.stderr, flush=True)
+    code = exc.args[0] if exc.args else None
+    if not ((type(code) is int and 0 <= code <= 99999) or (type(code) is str and code in LOG_CODES)):
+        code = UNKNOWN_LOG_CODE
+    print(f'{where}: {type(exc).__name__} {code}', file=sys.stderr, flush=True)
 
 
 class Onboarding:
@@ -540,8 +547,9 @@ class Onboarding:
             return session.generation
 
     def holder_disconnect(self, data):
-        """R6a.3: "Odpojiť účet" for the Grok device connection. The active login attempt ends first, then the
-        selection goes through the expected-CID change; another selection stays untouched (conflict).
+        """R6a.3: "Odpojiť účet" for the Grok device connection. The selection goes through the expected-CID
+        change; another selection stays untouched (conflict). R7 F2: only after that change succeeded does a
+        running login attempt end, and only the one for the disconnected CID.
         The holder's persistent profile is never touched from the console."""
         expected = self.addressed(data)
         with self.lock, self.store.provider_lock('grok'):
@@ -554,8 +562,8 @@ class Onboarding:
             if ((row['access_mode'], row['access_method']) != ('subscription', 'grok_device')
                     or expected not in (None, current)):
                 raise SetupConflict('agent_connection_changed')
-            self.holder_login.cancel()
             self.dispatch.begin_action('grok', 'subscription', 'grok_device', 'disconnect', expected=current)
+            self.holder_login.cancel(current)
         return {'ready': False, 'provider': 'grok', 'mode': 'subscription'}
 
     def invoke(self, data, owner_session=None):

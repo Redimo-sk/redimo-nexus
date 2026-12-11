@@ -256,8 +256,12 @@ class RosterTest(Base):
         self.assertEqual([r[:2] for r in self.refreshed], [("grok", False)])  # only the ordinary 15 s refresh
 
     def test_refresh_error_drops_session_and_roster_continues(self):
+        hex_token = "0123456789abcdef" * 4  # shaped like a code ([a-z0-9_]{1,64}), but not a listed one
         for exc, code in ((SetupConflict("agent_connection_changed"), "agent_connection_changed"),
-                          (RuntimeError("secret detail https://x"), ""), (OSError(1213, "msg"), "1213")):
+                          (RuntimeError("secret detail https://x"), "neznamy_kod"), (OSError(1213, "msg"), "1213"),
+                          (KeyError(hex_token), "neznamy_kod"), (ValueError("sk_live_abc123"), "neznamy_kod"),
+                          (RuntimeError(), "neznamy_kod"), (RuntimeError(True), "neznamy_kod"),
+                          (RuntimeError(10 ** 12), "neznamy_kod")):
             with self.subTest(exc=type(exc).__name__):
                 self.err.seek(0)
                 self.err.truncate()
@@ -266,8 +270,9 @@ class RosterTest(Base):
                 result = self.roster(ob)
                 self.assertEqual(result, {"agents": []})
                 self.assertEqual(ob.dispatch.sessions, {})
-                self.assertEqual(self.err.getvalue().strip(), f"grok_adopt: {type(exc).__name__} {code}".strip())
+                self.assertEqual(self.err.getvalue().strip(), f"grok_adopt: {type(exc).__name__} {code}")
                 self.assertNotIn(CID, self.err.getvalue())
+                self.assertNotIn(hex_token, self.err.getvalue())
 
     def test_refresh_not_accepting_drops_session(self):
         ob = card()

@@ -107,11 +107,14 @@ class HolderLogin:
             return attempt
         return None
 
-    def cancel(self):
+    def cancel(self, cid=None):
+        """Ends the running attempt; with a CID only an attempt for exactly that connection (R7 F2)."""
         with self.lock:
-            attempt, self.attempt = self.attempt, None
-        if attempt is not None:
-            attempt.close()
+            attempt = self.attempt
+            if attempt is None or (cid is not None and attempt.cid != cid):
+                return
+            self.attempt = None
+        attempt.close()
 
     def state(self, cid):
         """grok-profil.py stav of the configured profile, through the launcher (cached there for 5 s)."""
