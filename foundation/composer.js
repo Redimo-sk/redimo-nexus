@@ -70,6 +70,9 @@ function syncTeamReadOwner(){
 async function retryTeamRead(read,controller,current){
   const signal=controller.signal,began=performance.now();
   const check=()=>{if(!current())controller.abort();signal.throwIfAborted();};
+  // R7 (R6c): 10 s bound the whole read, so a request still in flight at the limit is cancelled, not used.
+  const deadline=setTimeout(()=>controller.abort(new DOMException('Team read exceeded 10 s','TimeoutError')),10000);
+  try{
   let last;
   for(let attempt=0;;attempt++){
     check();
@@ -91,6 +94,7 @@ async function retryTeamRead(read,controller,current){
       });
     }
   }
+  }finally{clearTimeout(deadline);}
 }
 const seenWork=new WeakMap();
 const seenWatch=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
@@ -393,13 +397,14 @@ function teamMessageActions(parent,scope,recipients,latest){
       const controller=new AbortController(),views=new Set([details]);
       entry={controller,views};teamTargetReads.set(cacheKey,entry);
       const mounted=()=>{for(const node of views)if(!node.isConnected)views.delete(node);return views.size>0 && visibleRoute();};
-      const current=()=>mounted() && valid();
-      // Abort a pending fetch or delay as soon as the conversation is removed or the page locks.
-      const observer=new MutationObserver(records=>{
-        if(records.some(r=>r.type==='attributes' || r.removedNodes.length) && !mounted())controller.abort();
-      });
+      const current=()=>mounted() && valid() && teamReadOwner===token;
+      // Abort a pending fetch or delay as soon as the conversation is removed, the page locks, the binding or the
+      // token changes (R7 R6c: the whole validity, not only the mount; a binding or token change without a redraw is
+      // caught by the half-second check below).
+      const observer=new MutationObserver(()=>{if(!current())controller.abort();});
       observer.observe(pane,{childList:true,subtree:true});observer.observe(document.body,{attributes:true,attributeFilter:['data-risk-pending']});
       const routeChanged=()=>{if(!current())controller.abort();},exit=()=>controller.abort();
+      const watch=setInterval(routeChanged,500);
       window.addEventListener('hashchange',routeChanged);window.addEventListener('pagehide',exit);
       entry.promise=retryTeamRead(fetchTargets,controller,current).then(targets=>{
         if(!current())throw new DOMException('View changed','AbortError');
@@ -407,7 +412,8 @@ function teamMessageActions(parent,scope,recipients,latest){
         if(teamTargetCache.size>200)teamTargetCache.delete(teamTargetCache.keys().next().value);
         return targets;
       }).finally(()=>{
-        observer.disconnect();window.removeEventListener('hashchange',routeChanged);window.removeEventListener('pagehide',exit);
+        observer.disconnect();clearInterval(watch);
+        window.removeEventListener('hashchange',routeChanged);window.removeEventListener('pagehide',exit);
         if(teamTargetReads.get(cacheKey)===entry)teamTargetReads.delete(cacheKey);
       });
     }else entry.views.add(details);
@@ -437,7 +443,7 @@ function teamMessageActions(parent,scope,recipients,latest){
   }
   let revision=0;
   async function fetchTargets(signal){
-    const data=await request('/manager-message',{...scope,action:'team_targets'},{signal});
+    const data=await request('/manager-message',{...scope,action:'team_targets'},{signal,teamRead:true});
     if(data.thread!==scope.thread || data.message!==scope.message || !Array.isArray(data.targets))throw Error();
     const targets=new Map(recipients.map(provider=>[provider,[]]));
     for(const target of data.targets){
@@ -609,7 +615,7 @@ function teamMessageActions(parent,scope,recipients,latest){
       if(!parent.isConnected || details.open)return;
       // A state read moments ago by another drawing of this message is used as it is.
       const now=teamTargetCache.get(cacheKey);
-      if(now && Date.now()-now.at<15000){paint(now.targets);return;}
+      if(now && Date.now()-now.at<15000){if(valid())paint(now.targets);return;}
       readTargets().catch(error=>{if(error?.name!=='AbortError' && details.isConnected && valid())paint(null);});
     });
   }

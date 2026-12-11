@@ -298,9 +298,12 @@ async function check(browser,width){
       await page.locator('[data-page-language=sk]').evaluate(a=>a.click());await cl.getByText(leaseText).waitFor();
       // One temporary 503 of the status read is read again by itself (Buzz read-retry); the notice comes back unchanged.
       const pressed=await retry.elementHandle();
+      const readsBeforeRetry=calls.filter(q=>q.action==='team_targets').length;
       failRead=true;await retry.press('Enter');
       await page.waitForFunction(node=>!node.isConnected,pressed);await cl.getByText(leaseText).waitFor();
-      assert.equal(failRead,false);assert.equal(await cl.getByText('Stav sa nepodarilo načítať.').count(),0);
+      assert.equal(failRead,false);
+      // R7 R6c: exactly the failed read and one read again, no duplicate.
+      assert.equal(calls.filter(q=>q.action==='team_targets').length-readsBeforeRetry,2);assert.equal(await cl.getByText('Stav sa nepodarilo načítať.').count(),0);
       missingLease=false;
       await retry.press('Enter');await preview.waitFor();
       assert.equal(await preview.evaluate(e=>document.activeElement===e),true);
@@ -359,9 +362,12 @@ async function check(browser,width){
     await cl.getByText('Lokálne prevzatie podkladu povolené').waitFor();
     assert.equal(await editor.inputValue(),expectedDraft);
     // One temporary 503 when the steps are opened again is read again by itself, without Obnoviť stav.
+    const readsBeforeOpen=calls.filter(q=>q.action==='team_targets').length;
     failRead=true;await summary.click();await summary.click();
     await cx.getByText('Doručenie potvrdené').waitFor();
-    assert.equal(failRead,false);assert.equal(await team.getByText('Náhľad sa nepodarilo overiť.').count(),0);
+    assert.equal(failRead,false);
+    // R7 R6c: exactly the failed read and one read again, no duplicate.
+    assert.equal(calls.filter(q=>q.action==='team_targets').length-readsBeforeOpen,2);assert.equal(await team.getByText('Náhľad sa nepodarilo overiť.').count(),0);
     await page.reload();
     await cl.getByText('Lokálne prevzatie podkladu povolené').waitFor();
     assert.equal(await team.getByRole('button').count(),0);
