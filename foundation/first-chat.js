@@ -98,7 +98,7 @@ function renderFirstChat(item, heading, detail) {
       if(!taskKeys.length)who.append('Agent');
       taskKeys.forEach((key,i)=>{
         if(i)who.append(', ');
-        if(window.NexusAgentCard)NexusAgentCard.link(who,names[key] || key,{agent_id:key,provider:key}).dataset.userContent='';
+        if(window.NexusAgentCard)NexusAgentCard.link(who,names[key] || key,{agent_id:'manager-slot:'+key,provider:key}).dataset.userContent='';
         else who.append(names[key] || key);
       });
       who.append(' · ');
@@ -159,7 +159,7 @@ function renderFirstChat(item, heading, detail) {
     if(!sender || !window.NexusAgentCard || !name || !sender.textContent.startsWith(name))return;
     const rest=sender.textContent.slice(name.length);
     sender.textContent='';
-    NexusAgentCard.link(sender,name,{agent_id:key,provider:key});
+    NexusAgentCard.link(sender,name,{agent_id:'manager-slot:'+key,provider:key});
     if(rest)sender.append(rest);
   }
   function paintTranscript() {

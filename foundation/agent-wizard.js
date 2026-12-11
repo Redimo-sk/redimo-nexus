@@ -389,7 +389,11 @@ async function result(requestId,host){
 }
 async function stored(item,host){
   const mine=run;
-  s.accounts=[...(s.accounts || []).filter(other=>other.account_id!==item.account_id),{...item,provider:item.provider || s.provider}];
+  // A rotate answer carries only the new state and generation: the row keeps its label, provider and method.
+  // The row is verifying from now on, so "Zadať kľúč znova" stays inactive until K9 answers.
+  const old=(s.accounts || []).find(other=>other.account_id===item.account_id) || {};
+  s.accounts=[...(s.accounts || []).filter(other=>other.account_id!==item.account_id),
+    {...old,...item,provider:item.provider || old.provider || s.provider,state:'verifying'}];
   keyFormRedraw(host);
   status(host,'Kľúč je uložený v trezore. Overujem spojenie…',false);
   await verify(item.account_id,item.generation,host,mine);
@@ -400,7 +404,13 @@ async function verify(id,generation,host,mine,model){
   if(model)data.model=model;
   const start=await k9(data);
   if(!live(mine))return;
-  if(start.error!=null || start.status){status(host,start.error || 'Overenie sa nepodarilo spustiť.',true);return;}
+  if(start.error!=null || start.status){
+    // The row was shown as verifying from the click; K9's own list says what it is now.
+    await loadAccounts(mine);
+    if(!live(mine))return;
+    keyFormRedraw(host);
+    status(host,start.error || 'Overenie sa nepodarilo spustiť.',true);return;
+  }
   let answer=start.body,wait=2000;
   for(let round=0;answer?.state==='verifying' && round<30;round++){
     await new Promise(r=>setTimeout(r,wait));
@@ -409,6 +419,8 @@ async function verify(id,generation,host,mine,model){
     if(!live(mine))return;
     // A sealed or unreachable vault (423, 424) or any other refusal ends the wait with words, not a silent loop.
     if(next.status || next.error!=null){
+      await loadAccounts(mine);
+      if(!live(mine))return;
       keyFormRedraw(host);
       status(host,next.error || 'Stav overenia sa nepodarilo zistiť. Skús to o chvíľu.',true);
       return;
@@ -449,11 +461,12 @@ function accountRow(list,item){
     if(model && rule.verifyNote)add(line,'p',rule.verifyNote);
     const verifyButton=btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
       if(model && !model.value){model.focus();status(line.closest('.nx-wizard-way'),'Vyber model na overenie.',true);return;}
-      const host=line.closest('.nx-wizard-way');
+      const host=line.closest('.nx-wizard-way'),chosen=model?.value,mine=run;
+      // From the click the row is verifying: no second verify and no "Zadať kľúč znova" until K9 answers.
+      update(item.account_id,{state:'verifying',reason:null});
+      keyFormRedraw(host);
       status(host,'Overujem spojenie…',false);
-      if(model)verifyButton.disabled=true;
-      void verify(item.account_id,item.generation,host,run,model?.value)
-        .finally(()=>{if(model && verifyButton.isConnected)verifyButton.disabled=false;});
+      void verify(item.account_id,item.generation,host,mine,chosen);
     });
   }
   const again=btn(line,'Zadať kľúč znova',()=>rotateForm(line,item),'rotate-open');

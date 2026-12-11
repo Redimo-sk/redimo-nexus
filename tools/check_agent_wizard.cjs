@@ -74,7 +74,7 @@ async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scal
         const ask=JSON.parse(body);
         if(ask.action==='consent_text'){k9state.consentCalls=(k9state.consentCalls || 0)+1;
           const c=typeof consent==='function' ? consent(k9state) : consent;return r.fulfill({status:c.status || 200,json:c.json});}
-        const answer=k9(ask,k9state);
+        const answer=await k9(ask,k9state);
         if(answer==='abort')return r.abort();
         return r.fulfill({status:answer.status || 200,json:answer.json});
       }
@@ -557,8 +557,12 @@ function rotatingK9(start){
     if(body.action==='result')return {json:st.recorded[body.request_id] || {state:'unknown'}};
     if(body.action==='verify'){st.verifyGen.push(body.expected_generation);
       if(body.expected_generation!==a.generation)return {status:409,json:{error:'conflict'}};
-      a.state='verifying';return {json:{account_id:a.account_id,state:'verifying'}};}
-    if(body.action==='status'){a.state='ready';return {json:{...a,verified_at:'2026-12-08T06:00:05Z'}};}
+      a.state='verifying';const started={json:{account_id:a.account_id,state:'verifying'}};
+      return st.holdVerify ? st.holdVerify.then(()=>started) : started;}
+    // lean: like the broker, rotate and status answers name only the account, its state and generation.
+    if(body.action==='status'){
+      if(st.lean){a.state='failed';a.reason='provider_rejected_key';return {json:{account_id:a.account_id,state:a.state,reason:a.reason,generation:a.generation}};}
+      a.state='ready';return {json:{...a,verified_at:'2026-12-08T06:00:05Z'}};}
     return {status:400,json:{error:'invalid_request'}};
   };
 }
@@ -593,6 +597,10 @@ async function runRotate(browser,failures,mutate=null){
       check(f.sentence===CONSENT.text && f.submit==='Pripojiť' && f.described==='nx-wizard-k9-rotate-consent' && f.focus==='credential',
         'rotate form '+JSON.stringify(f));
       await send(page);
+      // R7 R6c1 finding 3: the rotate answer has no label or method; the row keeps them while it verifies.
+      await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overuje sa spojenie',null,{timeout:5000}).catch(()=>{});
+      const kept=await page.evaluate(()=>document.querySelector('.nx-wizard-accounts li bdi')?.textContent);
+      check(kept===ACC.label,'the row lost its label after rotate: '+JSON.stringify(kept));
       await connected(page);
       const r=rot(posts);
       check(r.length===1 && r[0].expected_generation===2 && r[0].api_consent===true && r[0].consent_version===CONSENT.version &&
@@ -640,6 +648,41 @@ async function runRotate(browser,failures,mutate=null){
       check(!errors.length,'uncertain rotate: page errors: '+errors.join(' | '));
     }finally{await ctx.close();}
   }
+  {
+    // R7 R6c1 finding 1: from the click on "Overiť znova" the row is verifying until K9 answers: no second verify,
+    // "Zadať kľúč znova" inactive, so no key can go out in a rotate the broker would refuse as busy.
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      let release;k9state.holdVerify=new Promise(r=>{release=r;});
+      await enterRow(page);
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
+      await frames(page);
+      const v=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {state:li?.querySelector('.nx-wizard-state')?.textContent,rotateOff:!!li?.querySelector('button[data-act=rotate-open]')?.disabled,
+          verify:[...(li?.querySelectorAll('button') || [])].filter(b=>/^Overiť/.test(b.textContent) && !b.disabled).length};});
+      check(v.state==='Overuje sa spojenie' && v.rotateOff && v.verify===0,'verify click: the row is not verifying '+JSON.stringify(v));
+      await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').click({timeout:500}).catch(()=>{});
+      release();
+      await connected(page);
+      const verifies=posts.filter(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='verify').length;
+      check(rot(posts).length===0 && verifies===1,'during verify: rotates '+rot(posts).length+', verifies '+verifies);
+      check(!errors.length,'verify lock: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // R7 R6c1 finding 3: after a rotate whose answers carry no metadata, the row keeps its label, its method and
+    // so the model choice of that method.
+    const {ctx,page,errors,k9state}=await open(browser,1440,{k9:rotatingK9({...ACC,access_method:'groq_vault_api'}),mutate});
+    try{
+      k9state.lean=true;
+      await enterRow(page);await openRotate(page);await send(page);
+      await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overenie zlyhalo',null,{timeout:15000}).catch(()=>{});
+      const row=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {state:li?.querySelector('.nx-wizard-state')?.textContent,label:li?.querySelector('bdi')?.textContent,models:li?.querySelectorAll('select option').length || 0};});
+      check(row.state==='Overenie zlyhalo' && row.label===ACC.label && row.models>1,'after a lean rotate the row lost its metadata '+JSON.stringify(row));
+      check(!errors.length,'lean rotate: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
   for(const [state,words] of [['verifying',null],['vault_unavailable',/Keď bude trezor znova dostupný/],['vault_locked',/Keď bude trezor znova dostupný/]]){
     const {ctx,page,errors}=await open(browser,1440,{k9:rotatingK9({...ACC,state,reason:undefined}),mutate});
     try{
@@ -657,6 +700,8 @@ const rotateMutants=[
   ['one request_id for every submit',"const rotateId=crypto.randomUUID();","const rotateId=item.account_id+'-rotate';"],
   ['rotate open while verifying or with the vault down',"if(item.state==='verifying' || vaultDown)again.disabled=true;",""],
   ['uncertain rotate not resolved by result',"if(unsure){","if(false){"],
+  ['verify click leaves the row as it was',"update(item.account_id,{state:'verifying',reason:null});",""],
+  ['rotate answer replaces the row',"{...old,...item,provider:item.provider || old.provider || s.provider,state:'verifying'}","{...item,provider:item.provider || s.provider,state:'verifying'}"],
 ];
 async function runRotateMutants(browser,failures){
   const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');let caught=0;

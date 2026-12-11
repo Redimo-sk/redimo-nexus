@@ -25,7 +25,7 @@ export async function showOrganization(panel,{add,button,request,openItem,first}
     if(managers.length){
       add(result,'h3','Zvolení manažéri');
       const list=add(result,'ul');
-      for(const manager of managers)agentName(list,'li',manager.label,{agent_id:manager.id,provider:manager.id});
+      for(const manager of managers)agentName(list,'li',manager.label,{agent_id:'manager-slot:'+manager.id,provider:manager.id});
     }
     const units=rows.filter(r=>r.kind==='unit'), children=byParent(units);
     const projects=byParent(rows.filter(r=>r.kind==='project'));
@@ -54,7 +54,7 @@ export async function showOrganization(panel,{add,button,request,openItem,first}
             if(!reply.managers.length)add(section,'p','Najprv pripoj manažéra v jeho oficiálnej aplikácii.');
             for(const manager of reply.managers){
               const row=add(section,'div');
-              agentName(row,'span',manager.agent_name,manager.provider_key ? {agent_id:manager.provider_key,provider:manager.provider_key} : null);
+              agentName(row,'span',manager.agent_name,manager.provider_key ? {agent_id:'manager-slot:'+manager.provider_key,provider:manager.provider_key} : null);
               if(manager.external_member && !manager.assigned){
                 add(row,'span','Členstvo spravuje iný zdroj.');
               }else{

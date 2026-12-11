@@ -399,10 +399,13 @@ async function runTheme(browser,theme,failures){
 }
 
 // Links to the card from other screens, by mouse and by keyboard, and the way into the manager settings.
-async function runLinks(browser,width,failures){
-  const label=`${width}-links`;
+// collide (R7 R6c1): a regular agent whose id equals the provider key; every manager link must still open the
+// L0+ manager "Claude", never that agent.
+const intruder={id:'claude',name:'Kolízny pracovník',provider:'claude',role:null,device:'Cudzí uzol',state:'offline',reason:'offline',eligible:false,limits:[]};
+async function runLinks(browser,width,failures,collide=false){
+  const label=`${width}-links${collide?'-collision':''}`;
   const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
-  const {ctx,page,errors,writes}=await open(browser,width,true);
+  const {ctx,page,errors,writes}=await open(browser,width,true,collide?{mutate:d=>{d['/agent-readiness'].agents.push(intruder);}}:{});
   const narrow=width<900;
   const box=async b=>{if(narrow){await page.locator(`.nx-box-switch button[data-nx-box=${b}]`).click();await frames(page);}};
   const through=async(what,locator)=>{
@@ -836,7 +839,7 @@ async function runFindings(browser,failures){
   const failures=[];const runs=[[1440],[375],[375,{forced:true}]];
   const extra=[()=>runSurface(browser,1440,failures),()=>runSurface(browser,375,failures),()=>runEdit(browser,1440,failures),()=>runEdit(browser,375,failures),
     ()=>runRtl(browser,1440,failures),()=>runRtl(browser,375,failures),()=>runTree(browser,failures),
-    ()=>runFindings(browser,failures),()=>runLinks(browser,1440,failures),()=>runLinks(browser,375,failures),()=>runTheme(browser,'dark',failures),()=>runTheme(browser,'hc',failures)];
+    ()=>runFindings(browser,failures),()=>runLinks(browser,1440,failures),()=>runLinks(browser,375,failures),()=>runLinks(browser,1440,failures,true),()=>runTheme(browser,'dark',failures),()=>runTheme(browser,'hc',failures)];
   try{
     // An exception in one run is one more failure; the checks collected before it are still printed.
     const guarded=async(name,step)=>{try{console.log('run '+await step());}catch(err){failures.push(`${name}: ${String(err.message||err).split('\n')[0]}`);}};
