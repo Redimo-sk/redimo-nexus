@@ -6,7 +6,9 @@
 Synthetic store: FakeDb emulates readiness_selection_change (check and write under one lock, the role of
 owner_setup_lock) and owner_codex_readiness (removes only readiness_selected with exactly that CID).
 Both procedures run against MariaDB in test_readiness_selection_change.py (--codex part included).
-No network, no CLI, no terminal: codex_adapter, subprocess and the enrollment route fail the test if touched."""
+No network, no CLI, no terminal: codex_adapter, subprocess and the enrollment route fail the test if touched.
+R6a-CX: with a selection, login and status go to the holder login socket; here no launcher listens on it
+(status: idle, login: provider unavailable). The launcher path itself is in test_codex_holder_login.py."""
 import contextlib
 import io
 import subprocess
@@ -24,6 +26,7 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "foundation"))
 import agent_dispatch  # noqa: E402
 import codex_enrollment  # noqa: E402
+import grok_holder_login  # noqa: E402
 import onboarding  # noqa: E402
 from owner_setup import SetupConflict  # noqa: E402
 
@@ -36,6 +39,9 @@ SLOT = {"provider_key": "codex", "app_installed": True, "modes": ["subscription"
 CODEX = {"provider": "codex", "mode": "subscription", "access_method": "chatgpt_device"}
 PROFILE = {"provider": "codex", "mode": "subscription", "ready": False, "native_status": "unverified",
            "login_state": "personal_profile_required", "profile_endpoint": "/codex-profile"}
+IDLE = {"provider": "codex", "mode": "subscription", "ready": False, "login_state": "idle", "holder_verified": False}
+OWNER = "owner-a"
+NO_LAUNCHER = "/nonexistent/redimo-nexus-test/login.sock"
 
 
 class FakeDb:
@@ -47,11 +53,27 @@ class FakeDb:
         self.setup_lock = threading.Lock()
         self.changes = []
         self.revokes = []
+        self.events = []
+        self.binds = []
+        self.bind_answer = "bound"  # a result string, or an exception to raise
+
+    def bind(self, cur, cid, provider="grok"):
+        """owner_codex_bridge_bind: answers only for the still selected chatgpt_device CID."""
+        if provider != "codex":
+            raise AssertionError("bridge bind for " + provider)
+        self.events.append(("bind", cur))
+        self.binds.append(cid)
+        if isinstance(self.bind_answer, Exception):
+            raise self.bind_answer
+        if not self.selected or self.selected != dict(DEVICE, connection_id=cid):
+            return "conflict"
+        return self.bind_answer
 
     def rows(self, cur):
         return {"codex": dict(self.selected)} if self.selected else {}
 
     def change(self, cur, provider, mode, method, expected, cid):
+        self.events.append(("change", cur))
         with self.setup_lock:
             current = self.selected["connection_id"] if self.selected else None
             if current != expected:
@@ -86,14 +108,28 @@ class Cursor:
         return self.result
 
 
+class MySQLError(Exception):
+    pass
+
+
 class Store:
+    driver = type("Driver", (), {"MySQLError": MySQLError})
+    events = None  # a list to record cursor opening and closing
+
     def __init__(self, db):
         self.db = db
         self.locks = {}
 
     @contextmanager
     def cursor(self):
-        yield Cursor(self.db)
+        cur = Cursor(self.db)
+        if self.events is not None:
+            self.events.append(("open", cur))
+        try:
+            yield cur
+        finally:
+            if self.events is not None:
+                self.events.append(("close", cur))
 
     @contextmanager
     def provider_lock(self, name, optional=False):
@@ -121,6 +157,7 @@ def card(db):
     ob.activity_lock = threading.Lock()
     ob.run_id = "fixture"
     ob.dispatch = agent_dispatch.AgentDispatch(ob.store)
+    ob.codex_holder_login = grok_holder_login.HolderLogin(NO_LAUNCHER, provider="codex")
     return ob
 
 
@@ -140,6 +177,7 @@ class Base(unittest.TestCase):
         patch(onboarding, "application", lambda name, method=None: ("Codex", True, ["subscription", "api"]))
         patch(agent_dispatch.agent_readiness, "change_selection", self.db.change)
         patch(agent_dispatch.agent_readiness, "transition", side_effect=AssertionError("unconditional transition"))
+        patch(onboarding.agent_readiness, "bridge_bind", self.db.bind)
         patch(onboarding, "codex_adapter", Forbidden())
         patch(onboarding, "SUBSCRIPTION_APPS", {})
         patch(onboarding, "API_APPS", {})
@@ -169,10 +207,11 @@ class NoSelectionTest(Base):
 
     def test_second_login_makes_no_further_cid(self):
         ob = card(self.db)
-        first = ob.invoke(dict(CODEX, action="login"))
+        ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         before = self.snapshot(ob)
-        second = ob.invoke(dict(CODEX, action="login"))
-        self.assertEqual(second, first)
+        # R6a-CX: with the selection the second login goes to the launcher (none here); no CID either way.
+        with self.assertRaises(grok_holder_login.Unavailable):
+            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual(len(self.db.changes), 1)
 
@@ -182,8 +221,8 @@ class NoSelectionTest(Base):
 
         def click():
             try:
-                results.append(ob.invoke(dict(CODEX, action="login")))
-            except SetupConflict as exc:
+                results.append(ob.invoke(dict(CODEX, action="login"), owner_session=OWNER))
+            except (SetupConflict, grok_holder_login.Unavailable) as exc:
                 errors.append(exc)
         threads = [threading.Thread(target=click) for _ in range(2)]
         for t in threads:
@@ -225,7 +264,8 @@ class NoSelectionTest(Base):
     def test_status_after_login_names_the_selection(self):
         ob = card(self.db)
         cid = ob.invoke(dict(CODEX, action="login"))["connection_id"]
-        self.assertEqual(ob.invoke(dict(CODEX, action="status")), dict(PROFILE, connection_id=cid))
+        # R6a-CX: the holder profile state through the launcher; a launcher not ready is idle, not an error.
+        self.assertEqual(ob.invoke(dict(CODEX, action="status"), owner_session=OWNER), dict(IDLE, connection_id=cid))
         self.assertEqual(len(self.db.changes), 1)
 
     def test_plain_disconnect_writes_nothing(self):
@@ -259,9 +299,9 @@ class ExistingSelectionTest(Base):
         ob = card(self.db)
         ob.dispatch.sessions["codex"] = agent_dispatch.Session("subscription", "chatgpt_device", CID, True)
         before = self.snapshot(ob)
-        for action in ("status", "login"):
-            with self.subTest(action=action):
-                self.assertEqual(ob.invoke(dict(CODEX, action=action)), dict(PROFILE, connection_id=CID))
+        self.assertEqual(ob.invoke(dict(CODEX, action="status"), owner_session=OWNER), dict(IDLE, connection_id=CID))
+        with self.assertRaises(grok_holder_login.Unavailable):  # R6a-CX: holder login, no launcher here
+            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertIs(ob.dispatch.sessions["codex"], before[1]["codex"])
         self.assertEqual((self.db.changes, self.db.revokes), ([], []))
@@ -296,6 +336,45 @@ class ExistingSelectionTest(Base):
         self.assertEqual(self.db.revokes, [("revoke", CID)])
         self.assertEqual((self.db.changes, ob.dispatch.sessions), ([], {}))
 
+    def order(self, ob):
+        """R7 F2 for Codex: records the revoke and the attempt's end in order."""
+        calls = []
+        real = ob.dispatch.revoke_local
+        ob.codex_holder_login.cancel = mock.Mock(side_effect=lambda cid=None: calls.append(("cancel", cid)))
+
+        def revoke(*args, **kw):
+            calls.append(("revoke", args[3]))
+            return real(*args, **kw)
+        return calls, mock.patch.object(ob.dispatch, "revoke_local", revoke)
+
+    def test_disconnect_ends_the_attempt_only_after_the_revoke(self):
+        for data in (dict(CODEX, action="disconnect", connection_id=CID), dict(CODEX, action="disconnect")):
+            with self.subTest(addressed="connection_id" in data):
+                self.db.selected = dict(DEVICE, connection_id=CID)
+                self.db.revokes.clear()
+                ob = card(self.db)
+                calls, patched = self.order(ob)
+                with patched:
+                    ob.invoke(data, owner_session=OWNER)
+                self.assertEqual(calls, [("revoke", CID), ("cancel", CID)])
+
+    def test_failed_or_refused_revoke_keeps_the_attempt(self):
+        ob = card(self.db)
+        calls, patched = self.order(ob)
+        moved = dict(DEVICE, connection_id=OTHER)
+        reads = iter([{"codex": dict(DEVICE, connection_id=CID)}])
+        with patched, mock.patch.object(agent_dispatch, "selected_local_connections", lambda cur: next(reads)):
+            self.db.selected = moved
+            result = ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
+        self.assertFalse(result["removed"])
+        self.assertEqual(calls, [("revoke", CID)])
+        ob = card(self.db)
+        ob.codex_holder_login.cancel = mock.Mock()
+        with mock.patch.object(ob.dispatch, "revoke_local", side_effect=RuntimeError("codex_readiness_identity_unverified")):
+            with self.assertRaises(RuntimeError):
+                ob.invoke(dict(CODEX, action="disconnect", connection_id=OTHER))
+        ob.codex_holder_login.cancel.assert_not_called()
+
 
 class OtherCodexMethodTest(Base):
     selected = {"access_mode": "api", "access_method": "fixture_api", "connection_id": CID}
@@ -304,7 +383,7 @@ class OtherCodexMethodTest(Base):
         ob = card(self.db)
         before = self.snapshot(ob)
         with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
-            ob.invoke(dict(CODEX, action="login"))
+            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual((self.db.changes, self.db.revokes), ([], []))
 
