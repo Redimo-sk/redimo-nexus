@@ -59,12 +59,15 @@ def restart(answer, row=None):
 
 
 class GrokBridgeRestartTest(unittest.TestCase):
-    def test_served_by_bridge_is_suspended(self):
+    def test_suspended_by_the_procedure_is_kept(self):
+        # changed=1: since 0088 also before the first bridge launch (no bridge_grok_launch row needed).
         calls, revoked = restart({"changed": 1})
         self.assertEqual(calls, [("CALL owner_grok_bridge_readiness(%s)", (CID,))])
         self.assertEqual(revoked, [])
 
-    def test_without_bridge_is_revoked(self):
+    def test_procedure_changed_nothing_is_revoked(self):
+        # changed=0: the procedure changed nothing (no owner manager identity, a foreign reporter or not
+        # grok_device; before 0088 also no bridge launch row), so the selection goes as before.
         calls, revoked = restart({"changed": 0})
         self.assertEqual(len(calls), 1)
         self.assertEqual(revoked, [("grok", "subscription", "grok_device", None)])
