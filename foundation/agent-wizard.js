@@ -107,8 +107,8 @@ async function settle(id,host,mine,why){
     document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
     status(host,'Účet je pripojený.',false);return;
   }
-  const words=!read ? 'Stav overenia sa nepodarilo zistiť. Kým ho K9 nepotvrdí, kľúč sa nedá zadať znova. Skús „Zistiť stav“.' :
-    open ? 'K9 ešte overuje spojenie. Skús „Zistiť stav“ o chvíľu.' : null;
+  const words=!read ? 'Stav overenia sa nepodarilo zistiť. Kým sa nepotvrdí, kľúč sa nedá zadať znova. Skús „Zistiť stav“.' :
+    open ? 'Spojenie sa ešte overuje. Skús „Zistiť stav“ o chvíľu.' : null;
   const text=[why,words].filter(Boolean).join(' ');
   status(host,text || (k9States[row?.state] || 'Stav neznámy')+'.',Boolean(why) || !read);
 }
@@ -428,7 +428,7 @@ async function verify(id,generation,host,mine,model){
   const start=await k9(data);
   if(!live(mine))return;
   // The row was shown as verifying from the click; K9's own list says what it is now.
-  if(start.uncertain){await settle(id,host,mine,'Odpoveď K9 na overenie neprišla.');return;}
+  if(start.uncertain){await settle(id,host,mine,'Odpoveď na overenie neprišla.');return;}
   if(start.error!=null || start.status){await settle(id,host,mine,start.error || 'Overenie sa nepodarilo spustiť.');return;}
   let answer=start.body,wait=2000;
   for(let round=0;answer?.state==='verifying' && round<30;round++){
@@ -470,7 +470,7 @@ function accountRow(list,item){
   const vaultDown=item.state==='vault_locked' || item.state==='vault_unavailable';
   if(vaultDown)add(line,'span','Keď bude trezor znova dostupný, over spojenie. Ak overenie zlyhá, zadaj kľúč znova.').className='nx-wizard-reason';
   if(item.state==='verifying' && item.unsure){
-    add(line,'span','Stav overenia nie je istý, K9 zatiaľ neodpovedal.').className='nx-wizard-reason';
+    add(line,'span','Stav overenia nie je istý, odpoveď zatiaľ neprišla.').className='nx-wizard-reason';
     btn(line,'Zistiť stav',()=>{
       const host=line.closest('.nx-wizard-way'),mine=run;
       status(host,'Zisťujem stav…',false);
