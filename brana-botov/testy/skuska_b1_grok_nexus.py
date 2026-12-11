@@ -51,8 +51,25 @@ class Env:
                              capture_output=True, text=True, timeout=60, check=True).stdout
         return [line.split("\t") for line in out.splitlines()]
 
+    def idle(self, seconds=120):
+        """Wait until the current launcher has no bot run in flight (bot_started == bot_finished since launcher_ready).
+
+        A delivery receipt reads answered while the run still goes on; its usage (and, since 0090, the launcher's own
+        measurement after it) is recorded only when the bot process ends. A test measurement inserted in between would
+        be charged to that run."""
+        log = self.work / "logs/launcher.log"
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            text = log.read_text(errors="replace") if log.exists() else ""
+            text = text.rsplit('"event":"launcher_ready"', 1)[-1]
+            if text.count('"event":"bot_started"') == text.count('"event":"bot_finished"'):
+                return
+            time.sleep(.5)
+        raise AssertionError("launcher run did not end")
+
     def measure(self, used, error=None):
         """A device-app measurement of the Grok subscription (same reset, so the same weekly window)."""
+        self.idle()
         time.sleep(0.01)
         self.sql("INSERT INTO seat_limit_window(seat_id,window_kind,used_pct,resets_at,window_absent,measured_at,measure_method,"
                  "source,error_code) SELECT id,'credits',%s,'%s',0,UTC_TIMESTAMP(3),'b1-qa','device_app',%s FROM seat "
