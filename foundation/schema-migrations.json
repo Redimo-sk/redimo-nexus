@@ -758,6 +758,14 @@
    "sha256": "857383f30d6fab37994318ccc12db02dd5d5f14f5726d150a113ba6c3a7a37c5",
    "rerunnable": true,
    "rollback": "Re-run 0083 grok-bridge-readiness.sql: a console restart then revokes a Grok device selection without a bridge launch row again. The procedure owner_grok_bridge_readiness stays (No-Delete); no table, row or existing grant changes."
-  }
+  },
+ {
+  "id": "0090",
+  "file": "b1-grok-measure.sql",
+  "kind": "expand",
+  "sha256": "7b233481af20a334ef7be161d6c60922a981d2db9f1c17576d661abb8f82b6af",
+  "rerunnable": true,
+  "rollback": "Restore the previous application: the B1 launcher then records no measurement of its own again and a bot runs only after a measurement of the console's native Grok session. The procedure b1_grok_window, its grant to nexus-grok-nexus and the measurements it recorded stay (No-Delete); no table, column, row or other grant changes."
+ }
  ]
 }

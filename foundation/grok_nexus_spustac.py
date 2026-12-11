@@ -19,6 +19,10 @@ the manager launcher reads the head of its connection's queue; nothing outside N
    empty bounding set; its first stdin line is its own profile. Its tool calls come back over its own pipe and go to
    the gateway with this bot's grant only, so a bot can never use another bot's grant, even under the same uid;
 5. after it ends, the measured usage around the run is recorded (b1_bot_usage_record).
+The launcher measures Grok itself (0090): before an admission whose newest measurement is older than a minute, and
+after each run, one short measuring run of the same bot program under the holder's uid reads the holder's included
+usage (the bots' own Grok profile under its lock, billing request only) and records it (b1_grok_window). Measuring
+never overlaps a bot's run; a failed reading records nothing and is retried after a minute.
 One bot runs at a time: all bots share one Grok profile and its lock. Logs carry codes, ids and counts only.
 """
 import json
@@ -31,6 +35,7 @@ import socket
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -50,6 +55,9 @@ RUNNER = SECCOMP + [PYTHON, "-I", "-B", "-c", "import os,runpy,sys\nscript=sys.a
 TOOLS = ("hub_inbox", "hub_reply", "hub_ack", "bot_register")
 POLL_SECONDS = 2
 RUN_SECONDS = 900
+MEASURE_FRESH_SECONDS = 60   # measure before an admission whose newest measurement is older
+MEASURE_RETRY_SECONDS = 60   # after a failed reading the next one waits this long (not after a run)
+MEASURE_RUN_SECONDS = 45     # grok_billing.read itself gives up after 20 s
 ANNOUNCE_SECONDS = 30
 LINE_LIMIT = 256 * 1024
 # A bot's own provider conversation: a stable UUID per identity (never the manager's connection).
@@ -121,7 +129,7 @@ def gateway(request, path=None, timeout=60):
 
 
 class Database:
-    """The launcher's own unix_socket account: EXECUTE on the four b1_* procedures only."""
+    """The launcher's own unix_socket account: EXECUTE on the five b1_* procedures only."""
 
     def __init__(self, socket_path=DB_SOCKET, user=ACCOUNT):
         self.socket_path, self.user = socket_path, user
@@ -219,6 +227,7 @@ class Launcher:
         self.announced = {}
         self.turn = 0
         self.backoff = {}   # identity -> (monotonic time until which the bot is not woken, failed runs in a row)
+        self.measure_after = 0.0   # monotonic time before which no measuring run starts (after a failed one)
 
     def gw(self, request, timeout=60):
         return gateway(request, self.gateway_path, timeout)
@@ -252,6 +261,9 @@ class Launcher:
                 log("bot_waits", agent=r["agent_key"], code=problem.code)
                 continue
             admission =self.db.call("CALL b1_bot_admission(%s)", (r["identity_id"],))[0]
+            if ((admission["allowed"] or admission["code"] == "bez_merania") and stale(admission.get("measured_at"))
+                    and self.measure()):
+                admission = self.db.call("CALL b1_bot_admission(%s)", (r["identity_id"],))[0]
             if not admission["allowed"]:
                 log("bot_waits", agent=r["agent_key"], code=admission["code"])
                 continue
@@ -261,6 +273,52 @@ class Launcher:
             self.run(r, admission)
             return True
         return False
+
+    def measure(self):
+        """One measuring run under the holder's uid; True when a measurement was recorded.
+
+        Only between bot runs (this launcher runs one child at a time) and under the bots' profile lock in the child.
+        The log gets the result and its time only; a failure records nothing."""
+        now = time.monotonic()
+        if now < self.measure_after:
+            return False
+        self.measure_after = now + MEASURE_RETRY_SECONDS
+        env = dict(launcher.ENV_KEEP, HOME=self.entry.pw_dir, USER=self.entry.pw_name, LOGNAME=self.entry.pw_name)
+        child = launcher.spawn(self.entry, self.runner, env)
+        child.nexus_buffer = b""
+        deadline = time.monotonic() + MEASURE_RUN_SECONDS
+        window, code = None, "meranie_odpoved"
+        try:
+            send(child, {"meranie": True, "conversation": str(uuid.uuid5(CONVERSATION_NS, "meranie")),
+                         "model": {"account": self.grok["account"], "owner_state": self.grok["owner_state"]}}, deadline)
+            while True:
+                event = read_line(child, deadline)
+                if not isinstance(event, dict) or "nastroj" in event:
+                    raise ValueError("bot_line")
+                if "meranie" in event:
+                    window = event["meranie"]
+                elif "koniec" in event:
+                    end = event["koniec"]
+                    code = str(end.get("kod") or "ok") if isinstance(end, dict) else "ok"
+                    break
+        except (TimeoutError, EOFError, ValueError, OSError) as problem:
+            window, code = None, child_code(child, problem)
+        finally:
+            launcher.stop(child)
+        observed = datetime.now(timezone.utc).replace(tzinfo=None)
+        used = window.get("used_pct") if isinstance(window, dict) else None
+        reset = window.get("resets_at") if isinstance(window, dict) else None
+        if code != "ok" or type(used) not in (int, float) or not 0 <= used <= 100 or type(reset) is not int:
+            log("grok_measure_failed", code=code if code != "ok" else "meranie_odpoved")
+            return False
+        try:
+            self.db.call("CALL b1_grok_window(%s,%s,%s)",
+                         (used, datetime.fromtimestamp(reset, timezone.utc).replace(tzinfo=None), observed))
+        except Exception as problem:
+            log("grok_measure_unrecorded", code=type(problem).__name__)
+            return False
+        log("grok_measured", used_pct=used, measured=observed.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        return True
 
     def run(self, r, admission):
         aid, cid, gen = r["identity_id"], r["connection_id"], r["generation"]
@@ -311,6 +369,8 @@ class Launcher:
         finally:
             launcher.stop(child)
             token = None
+        self.measure_after = 0.0
+        self.measure()   # the usage after the run; without it the record charges nothing (b1_bot_usage_record)
         try:
             self.db.call("CALL b1_bot_usage_record(%s,%s,%s,%s,%s)",
                          (aid, admission["resets_at"], admission["used_pct"], started, max(0, min(int(turns), 1000))))
@@ -323,6 +383,13 @@ class Launcher:
             # a failed run does not wake the bot again at once: 60 s, doubling up to 15 min
             failures = self.backoff.get(aid, (0, 0))[1] + 1
             self.backoff[aid] = (time.monotonic() + min(60 * 2 ** (failures - 1), 900), failures)
+
+
+def stale(measured_at):
+    """No measurement, or the newest one is older than MEASURE_FRESH_SECONDS (naive UTC from the database)."""
+    if measured_at is None:
+        return True
+    return (datetime.now(timezone.utc).replace(tzinfo=None) - measured_at).total_seconds() > MEASURE_FRESH_SECONDS
 
 
 def main():

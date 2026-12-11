@@ -538,6 +538,7 @@ grokbot-wheels.lock
 grokbot-wheels.tar  94c0de56f01c8cf0372452ce979f94b59910fb45f134c007f62b89b7abbfa5e6
 install_grokbot.py
 b1-grok-nexus.sql
+b1-grok-measure.sql
 grok_nexus_spustac.py
 grok_nexus_bot.py
 grok_nexus_model.py
