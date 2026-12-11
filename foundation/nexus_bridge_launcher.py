@@ -458,34 +458,58 @@ def cycle(cfg, holder):
         app = Provider(provider, rest, grok=bool(grok))
         log('cycle_registering', holder=holder, connection=ctx['connection'], project=ctx['project'],
             thread=ctx['thread'])
-        with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
-            log('cycle_registered', connection=ctx['connection'])
-            cursor, end = '0', time.monotonic() + GRANT_SECONDS
-            alive = (lambda: binding_alive(login, ctx, extra)) if grok else None
-            checked = time.monotonic()
-            while time.monotonic() < end:
-                if alive and time.monotonic() - checked >= REVOKE_CHECK_SECONDS:
-                    if not alive():
+        # R6a-CX: a watch checks the binding every REVOKE_CHECK_SECONDS for the whole registered cycle, also while
+        # the worker waits for a message (its long poll lasts up to 30 s) or the client answers. When the binding
+        # ends it ends the worker and the client; the cycle then reports cycle_revoked.
+        revoked, done = threading.Event(), threading.Event()
+        if grok:
+            def watch():
+                while not done.wait(REVOKE_CHECK_SECONDS):
+                    if not binding_alive(login, ctx, extra):
+                        revoked.set()
+                        for child in (worker, provider):
+                            try:
+                                _signal(child, signal.SIGTERM)
+                            except OSError:
+                                pass
+                        return
+            threading.Thread(target=watch, daemon=True).start()
+        alive = (lambda: not revoked.is_set()) if grok else None
+        try:
+            with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
+                log('cycle_registered', connection=ctx['connection'])
+                cursor, end = '0', time.monotonic() + GRANT_SECONDS
+                while time.monotonic() < end:
+                    if revoked.is_set():
                         raise Revoked()
-                    checked = time.monotonic()
-                message, cursor = link.read(cursor)
-                if not message:
-                    time.sleep(POLL_SECONDS)
-                    continue
-                mid = str(message.get('message_id'))
-                receipt = link.ack(mid)
-                log('message_received', message_id=mid, state=receipt.get('state'),
-                    length=len(message.get('text') or ''))
-                if receipt.get('state') not in ('received',):
-                    continue  # already handled or not ours: never send the text a second time
-                try:
-                    answer = app.ask(message.get('text') or '', alive=alive)
-                except (TimeoutError, EOFError, ValueError) as problem:
-                    code = str(problem) if isinstance(problem, GrokResultError) else type(problem).__name__
-                    log('provider_no_answer', message_id=mid, code=code)
-                    return 'provider'
-                result = link.reply(mid, answer)
-                log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
+                    message, cursor = link.read(cursor)
+                    if not message:
+                        time.sleep(POLL_SECONDS)
+                        continue
+                    mid = str(message.get('message_id'))
+                    receipt = link.ack(mid)
+                    log('message_received', message_id=mid, state=receipt.get('state'),
+                        length=len(message.get('text') or ''))
+                    if receipt.get('state') not in ('received',):
+                        continue  # already handled or not ours: never send the text a second time
+                    try:
+                        answer = app.ask(message.get('text') or '', alive=alive)
+                    except (TimeoutError, EOFError, ValueError) as problem:
+                        if revoked.is_set():
+                            raise Revoked() from None
+                        code = str(problem) if isinstance(problem, GrokResultError) else type(problem).__name__
+                        log('provider_no_answer', message_id=mid, code=code)
+                        return 'provider'
+                    result = link.reply(mid, answer)
+                    log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
+        except Revoked:
+            raise
+        except BaseException:
+            if revoked.is_set():
+                raise Revoked() from None
+            raise
+        finally:
+            done.set()
         return 'ok'
     except reg.HolderMismatch:
         log('holder_mismatch', holder=holder)
