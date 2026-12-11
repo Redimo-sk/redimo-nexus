@@ -36,8 +36,13 @@ const data={
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
 const height=820;
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
-// The mutations change only the served copy of index.html, never the file.
+// Mutations change only the served copy, never the source file.
 function served(name,body){
+  if(name==='app.js' && mutate==='agent-name'){
+    const source=body.toString('utf8');
+    return source.replace('agent_id:agent.id,provider:agent.provider,name:agent.name',
+      'agent_id:agent.name,provider:agent.provider,name:agent.name');
+  }
   if(name!=='index.html')return body;
   let html=body.toString('utf8');
   if(mutate==='left')html=html.replace('<nav aria-label="Položky"','<label><span class="nx-field-label">Vyhľadať záznam</span> <input id="search-left" type="search"/></label>\n<nav aria-label="Položky"');
@@ -73,8 +78,12 @@ async function open(browser,width,{forced=false,legacy=false,touch=false,lang=nu
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
   page.on('request',req=>{try{const u=new URL(req.url());if(u.origin!==origin)foreign.push(u.origin+u.pathname);}catch{}});
   await page.goto(origin+'/#/nexus/rozhovory');
-  await page.waitForFunction(l=>document.querySelector('main[data-nx-box]') && document.querySelector('#nav a') &&
-    document.querySelector('#nx-logout:not([hidden])') && document.fonts.status==='loaded' && (!l || document.documentElement.dir==='rtl'),lang,{timeout:10000});
+  // Wait on DOM state without injecting a polling function into the CSP-protected page.
+  await page.locator('main[data-nx-box]').waitFor({state:'attached'});
+  await page.locator('#nav a').first().waitFor({state:'attached'});
+  await page.locator('#nx-logout:not([hidden])').waitFor({state:'attached'});
+  if(lang)await page.locator('html[dir="rtl"]').waitFor({state:'attached'});
+  await page.evaluate(()=>document.fonts.ready.then(()=>true));
   await settle(page);
   return {ctx,page,errors};
 }
@@ -186,7 +195,7 @@ async function run(browser,width,failures,options={}){
     check(s.open && s.value==='rozhovor 1' && JSON.stringify(s.records)===JSON.stringify(['Syntetický rozhovor 1']),`reopen ${JSON.stringify(s)}`);
     // Enter in the field opens the first record it left, as before.
     await field.press('Enter');
-    await page.waitForFunction(()=>location.hash==='#/nexus/rozhovory/100',null,{timeout:5000}).catch(()=>{});
+    await page.waitForURL('**/#/nexus/rozhovory/100',{timeout:5000}).catch(()=>{});
     check(await page.evaluate(()=>location.hash)==='#/nexus/rozhovory/100','Enter did not open the first record');
     // Clearing restores every record.
     if(!(await state(page)).open){if(options.touch)await lens.tap();else await lens.click();await settle(page);}
@@ -201,7 +210,8 @@ async function run(browser,width,failures,options={}){
     return label;
   }finally{await ctx.close();}
 }
-(async()=>{
+module.exports={open,data,origin,noteSecurity};
+if(require.main===module) (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   const failures=[];

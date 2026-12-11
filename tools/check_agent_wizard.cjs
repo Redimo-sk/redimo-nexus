@@ -13,6 +13,12 @@
 // key field (label proposed, the only vault method taken by itself), the paste and one click on
 // "Pripojiť" store and verify. The click on "Pripojiť" is the consent, said in a sentence tied to it.
 // Mutants of each of these steps must be caught.
+// The consent sentence has one source, the K9 catalogue (action consent_text): the page shows exactly that text,
+// sends its version, language and SHA-256 with the store, and without a text whose hash matches "Pripojiť" stays
+// inactive (K9 not approved, no answer, wrong hash); a changed text (409 consent_stale) redraws the form.
+// "Zadať kľúč znova" (K9 rotate): under the same catalogue sentence and "Pripojiť", with the generation of the row,
+// a new request_id for each submit, the new key verified with the generation of the rotate answer, a refusal said in
+// words and never resent, an uncertain answer resolved by action result; inactive while verifying or the vault is down.
 // Every request is answered by the fixture below; no external host is contacted.
 const fs=require('node:fs/promises');
 const path=require('node:path');
@@ -22,6 +28,9 @@ const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../found
 const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
 const origin='https://nexus.invalid';
 const KEY='sk-SYNTETICKY-'+crypto.randomBytes(12).toString('hex');
+const shaOf=text=>crypto.createHash('sha256').update(text,'utf8').digest('hex');
+const consentEntry=(version,lang,text)=>({version,lang,text,sha256:shaOf(text)});
+const CONSENT=consentEntry('k9-pripojit-2','sk','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
 const slot=(key,name,methods)=>({provider_key:key,display_name:name,selector_label:name,console_url:null,app_installed:true,modes:['subscription'],access:{methods}});
 // Only a vault method (flow vault_worker_api) takes a key; the retired api_key flow must never be used.
 const legacyApi={id:'api_key',flow:'api_key',nexus_mode:'api',label_sk:'Kľúč API'};
@@ -47,7 +56,8 @@ const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>re
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 
 // k9: null = no K9 route (404); otherwise a function (body,state) -> {status,json} or 'abort'.
-async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scale=1,clean=null}={}){
+// consent: the answer to action consent_text, {status,json} or a function (state) -> {status,json}.
+async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scale=1,clean=null,consent={json:CONSENT}}={}){
   const data=fixture();
   if(clean){data["/state"].l0_providers=clean.providers;data["/state"].provider_bootstrap=clean.projection;}
   const ctx=await browser.newContext({viewport:{width,height},deviceScaleFactor:scale,locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce'});
@@ -59,7 +69,10 @@ async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scal
       const body=req.postData() || '';posts.push({path:u.pathname,body});
       if(u.pathname==='/api-key-account'){
         if(!k9)return r.fulfill({status:404,json:{}});
-        const answer=k9(JSON.parse(body),k9state);
+        const ask=JSON.parse(body);
+        if(ask.action==='consent_text'){k9state.consentCalls=(k9state.consentCalls || 0)+1;
+          const c=typeof consent==='function' ? consent(k9state) : consent;return r.fulfill({status:c.status || 200,json:c.json});}
+        const answer=k9(ask,k9state);
         if(answer==='abort')return r.abort();
         return r.fulfill({status:answer.status || 200,json:answer.json});
       }
@@ -323,6 +336,15 @@ async function runKeyEntry(browser,failures,mutate=null){
     let clicks=0;
     await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();clicks++;
     formChecks(check,await keyFormFacts(page));
+    // Codex r290 (Studio rc.17): the fields and "Pripojiť" are the catalogue elements of the Studio form dialog.
+    const look=await page.evaluate(()=>{const d=document.querySelector('dialog.nx-wizard');const s=n=>getComputedStyle(n);
+      const fields=[...d.querySelectorAll('.nx-wizard-k9 input:not([type=hidden]):not([type=checkbox]), .nx-wizard-k9 select')];
+      const go=d.querySelector('.nx-wizard-k9 button[data-act=store]');
+      return {form:d.hasAttribute('data-rd-studio-form'),fields:fields.map(n=>[n.name,n.classList.contains('rd-form-input'),s(n).borderTopStyle,parseFloat(s(n).borderTopWidth)]),
+        go:go && [go.classList.contains('rd-btn'),s(go).borderTopStyle,parseFloat(s(go).minHeight)]};});
+    check(look.form && look.fields.length>=3 && look.fields.every(([,c,st,w])=>c && st==='solid' && w>=1) && look.go?.[0] && look.go[1]==='solid' && look.go[2]>=44,
+      'fields or Pripojiť are not the catalogue elements '+JSON.stringify(look));
+    const shownText=await page.evaluate(()=>document.getElementById('nx-wizard-k9-consent')?.textContent || '');
     await page.keyboard.insertText(KEY);
     await page.locator('.nx-wizard-k9 button[data-act=store]').click();clicks++;
     await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:15000});
@@ -335,6 +357,7 @@ async function runKeyEntry(browser,failures,mutate=null){
     const stored=consented.length===1 ? JSON.parse(consented[0].body) : {};
     check(stored.consent_version==='k9-pripojit-2' && stored.consent_lang==='sk' && !('actor' in stored),
       'store does not name the consent wording '+JSON.stringify({v:stored.consent_version,l:stored.consent_lang}));
+    check(shownText===CONSENT.text && stored.consent_sha256===shaOf(shownText),'store hash is not the hash of the sentence shown '+stored.consent_sha256);
     check(!(await secretSeen(page,KEY)),'the key is visible after connecting');
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
@@ -389,6 +412,259 @@ async function runMutants(browser,failures){
     if(seen.length)caught++;else failures.push(`mutant not caught: ${name}`);
   }
   return `mutants caught ${caught}/${mutants.length}`;
+}
+// One source of the consent sentence: a catalogue text other than the built-in one is shown and named in the store;
+// not approved, no answer or a wrong hash keep "Pripojiť" inactive with words; consent_stale redraws the form.
+const EMPTY=consentEntry('k9-pripojit-3','sk','');
+const OTHER=consentEntry('k9-skuska-9','sk','Syntetický text súhlasu na skúšku: kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa.');
+async function runConsentSource(browser,failures,mutate=null){
+  const label=mutate ? 'consent source mutant' : 'consent source';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const enter=async page=>{
+    await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+    await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+    await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();
+  };
+  const stores=posts=>posts.filter(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='store');
+  {
+    const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate,consent:{json:OTHER}});
+    try{
+      await enter(page);
+      await keyFormFacts(page);
+      const shown=await page.evaluate(()=>{const c=document.getElementById('nx-wizard-k9-consent');return {text:c?.textContent,lang:c?.lang,version:c?.dataset.version};});
+      check(shown.text===OTHER.text && shown.lang==='sk' && shown.version===OTHER.version,'the sentence is not the catalogue text '+JSON.stringify(shown));
+      await page.keyboard.insertText(KEY);
+      await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+      await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:8000});
+      const st=stores(posts).map(p=>JSON.parse(p.body));
+      check(st.length===1 && st[0].consent_version===OTHER.version && st[0].consent_lang==='sk' && st[0].consent_sha256===OTHER.sha256,
+        'store does not carry the catalogue version and hash '+JSON.stringify(st.map(x=>[x.consent_version,x.consent_sha256])));
+      check(!errors.length,'page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // k9-pripojit-3: an empty text is a valid version; nothing stands above "Pripojiť", the hash of "" goes with the store.
+    const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate,consent:{json:EMPTY}});
+    try{
+      await enter(page);
+      await keyFormFacts(page);
+      const shown=await page.evaluate(()=>{const c=document.getElementById('nx-wizard-k9-consent');const f=document.querySelector('.nx-wizard-k9 form');
+        return {text:c?.textContent,visible:!!c && c.checkVisibility(),open:!f.querySelector('fieldset').disabled};});
+      check(shown.text==='' && !shown.visible && shown.open,'empty consent text: '+JSON.stringify(shown));
+      await page.keyboard.insertText(KEY);
+      await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+      await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:8000});
+      const st=stores(posts).map(p=>JSON.parse(p.body));
+      check(st.length===1 && st[0].consent_version===EMPTY.version && st[0].consent_sha256===EMPTY.sha256,
+        'empty consent: store does not carry its version and hash '+JSON.stringify(st.map(x=>[x.consent_version,x.consent_sha256])));
+      check(!errors.length,'empty consent: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  for(const [name,consent,words] of [['only spaces',{json:consentEntry('k9-skuska-8','sk','   ')},/nepodarilo overiť/],['not approved',{status:503,json:{error:'k9_not_approved'}},/nie je povolené/],
+    ['no answer',{status:500,json:{}},/nepodarilo načítať/],['K9 not running',{status:424,json:{error:'vault_unavailable'}},/teraz nedostupné/],
+    ['action unknown',{status:400,json:{error:'invalid_request'}},/nepodarilo načítať/],['wrong hash',{json:{...OTHER,sha256:CONSENT.sha256}},/nepodarilo overiť/]]){
+    const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate,consent});
+    try{
+      await enter(page);
+      await page.waitForFunction(()=>{const w=document.getElementById('nx-wizard-k9-why')?.textContent || '';return w && !/Načítavam/.test(w);},null,{timeout:5000}).catch(()=>{});
+      await frames(page);
+      const v=await page.evaluate(()=>{const f=document.querySelector('.nx-wizard-k9 form');
+        return {why:document.getElementById('nx-wizard-k9-why')?.textContent || '',locked:f.querySelector('fieldset').disabled,
+          key:f.querySelector('input[name=credential]').matches(':disabled'),sentence:document.getElementById('nx-wizard-k9-consent')?.textContent || ''};});
+      check(v.locked && v.key && words.test(v.why) && !v.sentence,`${name}: Pripojiť not inactive with words `+JSON.stringify(v));
+      await page.evaluate(k=>{const f=document.querySelector('.nx-wizard-k9 form');f.querySelector('input[name=credential]').value=k;f.requestSubmit();},KEY);
+      await frames(page);
+      check(!stores(posts).length,`${name}: a store went out without a matching consent text`);
+      check(!errors.length,`${name}: page errors: `+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // The sentence changed on the page after it was loaded: what the owner sees is not the catalogue text, so nothing is stored.
+    const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate});
+    try{
+      await enter(page);
+      await keyFormFacts(page);
+      await page.evaluate(()=>{document.getElementById('nx-wizard-k9-consent').textContent='Kliknutím na Pripojiť nič nepovoľuješ.';});
+      await page.keyboard.insertText(KEY);
+      await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+      await page.waitForFunction(()=>/nepodarilo overiť/.test(document.querySelector('.nx-wizard-k9 .nx-wizard-status')?.textContent || ''),null,{timeout:3000}).catch(()=>{});
+      const v=await page.evaluate(()=>({said:document.querySelector('.nx-wizard-k9 .nx-wizard-status')?.textContent || '',
+        role:document.querySelector('.nx-wizard-k9 .nx-wizard-status')?.getAttribute('role'),key:document.querySelector('.nx-wizard-k9 input[name=credential]')?.value}));
+      check(!stores(posts).length && /nepodarilo overiť/.test(v.said) && v.role==='alert' && !v.key,
+        'a sentence changed on the page did not stop the store '+JSON.stringify({...v,key:!!v.key,stores:stores(posts).length}));
+      check(!errors.length,'changed sentence: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    const stale=(body,st)=>{
+      if(body.action==='store' && !st.staled){st.staled=true;return {status:409,json:{error:'consent_stale'}};}
+      return happy(body,st);
+    };
+    let version=0;
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:stale,mutate,consent:()=>({json:version++ ? OTHER : CONSENT})});
+    try{
+      await enter(page);
+      await keyFormFacts(page);
+      await page.keyboard.insertText(KEY);
+      await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+      await page.waitForFunction(t=>document.getElementById('nx-wizard-k9-consent')?.textContent===t,OTHER.text,{timeout:5000}).catch(()=>{});
+      const v=await page.evaluate(()=>({sentence:document.getElementById('nx-wizard-k9-consent')?.textContent,
+        said:[...document.querySelectorAll('.nx-wizard-status[role=alert], .nx-wizard [role=alert]')].map(n=>n.textContent).join(' | '),
+        key:document.querySelector('.nx-wizard-k9 input[name=credential]')?.value}));
+      check(v.sentence===OTHER.text && /zmenil/.test(v.said) && !v.key,'consent_stale did not redraw the form with the new text and words '+JSON.stringify({...v,key:!!v.key}));
+      check(k9state.consentCalls===2 && stores(posts).length===1,'consent_stale: text calls '+k9state.consentCalls+', stores '+stores(posts).length);
+      check(!(await secretSeen(page,KEY)),'the key is visible after consent_stale');
+      check(!errors.length,'page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  return label;
+}
+const consentMutants=[
+  ['own sentence instead of the catalogue',"consent.textContent=ct.text;","consent.textContent='"+CONSENT.text+"';"],
+  ['form opens without a consent text',"if(ct.why){why.textContent=ct.why;return;}",""],
+  ['catalogue hash not checked',"if(!sha || sha!==b.sha256)return","if(false)return"],
+  ['sentence on the screen not checked before the store',"if(!shown || shown!==consent.dataset.sha){","if(false){"],
+];
+async function runConsentMutants(browser,failures){
+  const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');let caught=0;
+  for(const [name,from,to] of consentMutants){
+    if(!src.includes(from)){failures.push(`consent mutant ${name}: anchor missing`);continue;}
+    const seen=[];
+    try{await runConsentSource(browser,seen,text=>text.replace(from,to));}catch(err){seen.push(String(err.message || err).split('\n')[0]);}
+    if(seen.length)caught++;else failures.push(`consent mutant not caught: ${name}`);
+  }
+  return `consent mutants caught ${caught}/${consentMutants.length}`;
+}
+const ACC={account_id:'acc-syntheticky-1',provider:'gemini',access_method:'gemini_vault_api',label:'Gemini syntetický',
+  state:'failed',reason:'vault_unavailable',generation:2,key_saved_at:'2026-12-07T19:00:00Z'};
+function rotatingK9(start){
+  return (body,st)=>{
+    if(!st.init){st.init=true;st.accounts.push({...start});st.recorded={};st.verifyGen=[];}
+    const a=st.accounts[0];
+    if(body.action==='list')return {json:{accounts:st.accounts}};
+    if(body.action==='rotate'){
+      if(st.recorded[body.request_id])return {json:st.recorded[body.request_id]};
+      if(st.failNext){const c=st.failNext;st.failNext=null;return c;}
+      if(a.state==='verifying')return {status:409,json:{error:'busy'}};
+      if(body.expected_generation!==a.generation)return {status:409,json:{error:'conflict'}};
+      a.generation++;a.state='key_saved';delete a.reason;
+      const answer={account_id:a.account_id,state:'key_saved',key_saved_at:'2026-12-08T06:00:00Z',generation:a.generation};
+      st.recorded[body.request_id]=answer;
+      if(st.abortNext){st.abortNext=false;return 'abort';}
+      return {json:answer};
+    }
+    if(body.action==='result')return {json:st.recorded[body.request_id] || {state:'unknown'}};
+    if(body.action==='verify'){st.verifyGen.push(body.expected_generation);
+      if(body.expected_generation!==a.generation)return {status:409,json:{error:'conflict'}};
+      a.state='verifying';return {json:{account_id:a.account_id,state:'verifying'}};}
+    if(body.action==='status'){a.state='ready';return {json:{...a,verified_at:'2026-12-08T06:00:05Z'}};}
+    return {status:400,json:{error:'invalid_request'}};
+  };
+}
+async function runRotate(browser,failures,mutate=null){
+  const label=mutate ? 'rotate mutant' : 'rotate';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const rot=posts=>posts.filter(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='rotate').map(p=>JSON.parse(p.body));
+  const enterRow=async page=>{
+    await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+    await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+    await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();
+    await page.waitForSelector('.nx-wizard-accounts li',{timeout:5000});
+    await frames(page);
+  };
+  const openRotate=async page=>{
+    await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').click();
+    await page.waitForSelector('.nx-wizard-rotate input[name=credential]:not(:disabled)',{timeout:5000});
+  };
+  const send=async page=>{await page.keyboard.insertText(KEY);await page.locator('.nx-wizard-rotate button[data-act=rotate]').click();};
+  const connected=page=>page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:15000});
+  {
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      await enterRow(page);
+      const row=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {text:li.textContent,buttons:[...li.querySelectorAll('button')].map(b=>[b.textContent,b.disabled])};});
+      check(/nie je platný kľúč/.test(row.text) && row.buttons.some(([t,off])=>t==='Overiť znova' && !off) &&
+        row.buttons.some(([t,off])=>t==='Zadať kľúč znova' && !off),'failed account row '+JSON.stringify(row));
+      await openRotate(page);
+      const f=await page.evaluate(()=>{const b=document.querySelector('.nx-wizard-rotate button[data-act=rotate]');
+        return {sentence:document.getElementById('nx-wizard-k9-rotate-consent')?.textContent,submit:b?.textContent,
+          described:b?.getAttribute('aria-describedby'),focus:document.activeElement?.name};});
+      check(f.sentence===CONSENT.text && f.submit==='Pripojiť' && f.described==='nx-wizard-k9-rotate-consent' && f.focus==='credential',
+        'rotate form '+JSON.stringify(f));
+      await send(page);
+      await connected(page);
+      const r=rot(posts);
+      check(r.length===1 && r[0].expected_generation===2 && r[0].api_consent===true && r[0].consent_version===CONSENT.version &&
+        r[0].consent_lang==='sk' && r[0].consent_sha256===CONSENT.sha256 && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(r[0].request_id) && !('actor' in r[0]),
+        'rotate body '+JSON.stringify(r.map(x=>({...x,credential:x.credential===KEY}))));
+      check(JSON.stringify(k9state.verifyGen)==='[3]','verify not with the generation of the rotate answer '+JSON.stringify(k9state.verifyGen));
+      const withKey=posts.filter(p=>p.body.includes(KEY)).map(p=>JSON.parse(p.body).action);
+      check(withKey.length===1 && withKey[0]==='rotate','the key went into '+withKey);
+      check(!(await secretSeen(page,KEY)),'the key is visible after rotate');
+      check(!errors.length,'page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      k9state.failNext={status:424,json:{error:'vault_unavailable'}};
+      await enterRow(page);await openRotate(page);await send(page);
+      await page.waitForFunction(()=>/Trezor nie je dostupný/.test(document.querySelector('.nx-wizard-rotate .nx-wizard-status')?.textContent || ''),null,{timeout:5000}).catch(()=>{});
+      const said=await page.evaluate(()=>{const n=document.querySelector('.nx-wizard-rotate .nx-wizard-status');
+        return {text:n?.textContent,role:n?.getAttribute('role'),key:document.querySelector('.nx-wizard-rotate input[name=credential]')?.value};});
+      check(/Trezor nie je dostupný/.test(said.text || '') && said.role==='alert' && !said.key,'424 at rotate not said in words '+JSON.stringify({...said,key:!!said.key}));
+      await page.waitForTimeout(1500);
+      check(rot(posts).length===1,'the key was sent again by itself: '+rot(posts).length);
+      await page.locator('.nx-wizard-rotate input[name=credential]').focus();
+      await send(page);
+      await connected(page);
+      const r=rot(posts);
+      check(r.length===2 && r[0].request_id!==r[1].request_id,'a new submit did not get its own request_id '+JSON.stringify(r.map(x=>x.request_id)));
+      check(JSON.stringify(k9state.verifyGen)==='[3]','verify after a second rotate '+JSON.stringify(k9state.verifyGen));
+      check(!errors.length,'refused rotate: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      k9state.abortNext=true;
+      await enterRow(page);await openRotate(page);await send(page);
+      await page.locator('.nx-wizard-rotate button[data-act=result]').click({timeout:5000});
+      await connected(page);
+      const r=rot(posts),asked=posts.filter(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='result').map(p=>JSON.parse(p.body));
+      check(r.length===1 && asked.length===1 && asked[0].request_id===r[0].request_id && !('credential' in asked[0]),
+        'uncertain rotate not resolved by result with the same request_id '+JSON.stringify({rotates:r.length,results:asked.length}));
+      check(JSON.stringify(k9state.verifyGen)==='[3]','verify after an uncertain rotate '+JSON.stringify(k9state.verifyGen));
+      check(!(await secretSeen(page,KEY)),'the key is visible after an uncertain rotate');
+      check(!errors.length,'uncertain rotate: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  for(const [state,words] of [['verifying',null],['vault_unavailable',/Keď bude trezor znova dostupný/],['vault_locked',/Keď bude trezor znova dostupný/]]){
+    const {ctx,page,errors}=await open(browser,1440,{k9:rotatingK9({...ACC,state,reason:undefined}),mutate});
+    try{
+      await enterRow(page);
+      const v=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');const b=li.querySelector('button[data-act=rotate-open]');
+        return {text:li.textContent,off:!!b?.disabled};});
+      check(v.off && (!words || words.test(v.text)),`${state}: "Zadať kľúč znova" not inactive with words `+JSON.stringify(v));
+      check(!errors.length,`${state}: page errors: `+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  return label;
+}
+const rotateMutants=[
+  ['verify with the generation of the row',"const fresh=answer.body;","const fresh={...answer.body,generation:item.generation};"],
+  ['one request_id for every submit',"const rotateId=crypto.randomUUID();","const rotateId=item.account_id+'-rotate';"],
+  ['rotate open while verifying or with the vault down',"if(item.state==='verifying' || vaultDown)again.disabled=true;",""],
+  ['uncertain rotate not resolved by result',"if(unsure){","if(false){"],
+];
+async function runRotateMutants(browser,failures){
+  const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');let caught=0;
+  for(const [name,from,to] of rotateMutants){
+    if(!src.includes(from)){failures.push(`rotate mutant ${name}: anchor missing`);continue;}
+    const seen=[];
+    try{await runRotate(browser,seen,text=>text.replace(from,to));}catch(err){seen.push(String(err.message || err).split('\n')[0]);}
+    if(seen.length)caught++;else failures.push(`rotate mutant not caught: ${name}`);
+  }
+  return `rotate mutants caught ${caught}/${rotateMutants.length}`;
 }
 // K9 is there, but the catalogue has no vault method for the provider (none, or only the retired api_key flow).
 async function runNoMethod(browser,failures){
@@ -629,7 +905,7 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
         assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
       }finally{await ctx.close();}
       {
-        // A consent wording older than the broker's is said in words: a plain retry cannot help, the page must be reloaded.
+        // A consent wording older than the broker's is said in words and the form is drawn again with the current text.
         const stale=(body,st)=>body.action==='store' ? {status:409,json:{error:'consent_stale'}} : happy(body,st);
         const {ctx,page,errors}=await open(browser,1440,{k9:stale});
         try{
@@ -639,7 +915,7 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           await key.waitFor();
           await page.locator('.nx-wizard-k9 input[name=model]').fill('mistral-small-latest');
           await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
-          await page.waitForFunction(()=>/Text súhlasu sa medzitým zmenil/.test(document.querySelector('.nx-wizard-k9 [role=alert]')?.textContent || ''),null,{timeout:5000});
+          await page.waitForFunction(()=>/Text súhlasu sa medzitým zmenil/.test(document.querySelector('.nx-wizard-way [role=alert]')?.textContent || ''),null,{timeout:5000});
           assert.equal(await key.inputValue(),'');assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
         }finally{await ctx.close();}
       }
@@ -681,7 +957,8 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
   const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
     ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures),
     ()=>runKeyEntry(browser,failures),()=>runConsentView(browser,failures,320,568,1),()=>runConsentView(browser,failures,640,400,2),
-    ()=>runVault(browser,failures),
+    ()=>runVault(browser,failures),()=>runConsentSource(browser,failures),()=>runConsentMutants(browser,failures),
+    ()=>runRotate(browser,failures),()=>runRotateMutants(browser,failures),
     async()=>{const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');
       if(!src.includes(vaultMutant[0]))throw Error('vault mutant anchor missing');
       const seen=[];
@@ -689,9 +966,18 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
       if(!seen.length)failures.push('mutant not caught: wait ends on a refused status');
       return 'vault mutant caught '+(seen.length?1:0)+'/1';},
     ()=>runMutants(browser,failures)];
+  // Targeted runs: WIZARD_RUNS=rotate,rotate-mutants runs only the named parts (the changed part and its direct
+  // dependencies); without it the whole check runs.
+  const names=['main-1440','main-375','main-rtl','errors','no-k9','no-method','key-entry','consent-view-320','consent-view-640',
+    'vault','consent-source','consent-mutants','rotate','rotate-mutants','vault-mutant','key-entry-mutants'];
+  const only=(process.env.WIZARD_RUNS || '').split(',').map(x=>x.trim()).filter(Boolean);
   try{
-    for(const [i,step] of steps.entries()){try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
+    if(names.length!==steps.length)throw Error('run names do not match the runs');
+    const unknown=only.filter(x=>!names.includes(x));
+    if(unknown.length)throw Error('unknown WIZARD_RUNS: '+unknown.join(', ')+' (known: '+names.join(', ')+')');
+    for(const [i,step] of steps.entries()){if(only.length && !only.includes(names[i]))continue;try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} wizard checks`);process.exitCode=1;}
+  else if(only.length)console.log('PASS wizard, targeted runs only: '+only.join(', '));
   else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow; API key in 2 clicks + paste (cursor in the key, proposed label, the only vault method, consent by Pripojiť, api_consent only from Pripojiť, sentence in view with the button at 320 px and 200 % zoom), sealed or unreachable vault said in words at store, verify, status and in the list, key kept nowhere and never resent, mutants caught 5/5 + 1');
 })().catch(err=>{console.error(err);process.exitCode=1;});
