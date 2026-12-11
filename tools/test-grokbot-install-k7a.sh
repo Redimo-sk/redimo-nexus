@@ -46,7 +46,7 @@ systemctl is-active --quiet redimo-nexus-most.service
 # B1: the launcher account (system, no shell) and its enabled unit; the gateway files of this release in the new bundle.
 [[ $(getent passwd nexus-grok-nexus | cut -d: -f7) = /usr/sbin/nologin ]]
 systemctl is-enabled --quiet redimo-nexus-grok-nexus.service
-cmp "$active/redimo-nexus-grok-nexus.service" /etc/systemd/system/redimo-nexus-grok-nexus.service
+cmp "$active/grokbot-grok-nexus.unit" /etc/systemd/system/redimo-nexus-grok-nexus.service
 cmp "$active/grokbot-k7-brana_boti.py" "$app/brana_boti.py"
 if systemctl is-active --quiet redimo-nexus-brana-boti.service; then
     echo "Gateway unexpectedly active before HTTPS origin" >&2

@@ -102,7 +102,7 @@ class Install(unittest.TestCase):
     def test_b1_launcher_installed_with_account_and_unit(self):
         sysd=self.root/"etc/systemd/system"
         self.assertEqual(self.install(),"customer_https_origin_required")
-        self.assertEqual((sysd/g.B1_UNIT).read_bytes(),(g.SOURCE/g.B1_UNIT).read_bytes())
+        self.assertEqual((sysd/g.B1_UNIT).read_bytes(),(g.SOURCE/g.B1_SOURCE).read_bytes())
         self.assertTrue(self.ops.b1_user and self.ops.b1_enabled)
         self.assertTrue(self.ops.changes[-1]["b1"])
         # the default configuration keeps the gateway off without an HTTPS origin (unchanged K7a contract)

@@ -877,7 +877,7 @@ class Static(unittest.TestCase):
 
     def test_no_redimo_dependency_and_no_manager_login(self):
         for name in ("foundation/b1-grok-nexus.sql", "foundation/grok_nexus_spustac.py", "foundation/grok_nexus_bot.py",
-                     "foundation/grok_nexus_model.py", "foundation/redimo-nexus-grok-nexus.service"):
+                     "foundation/grok_nexus_model.py", "foundation/grokbot-grok-nexus.unit"):
             # statements only: comments and docstrings may name what B1 deliberately does not use
             text = "\n".join(line for line in (ROOT / name).read_text().splitlines()
                              if not line.lstrip().startswith(("--", "#")))
@@ -896,7 +896,7 @@ class Static(unittest.TestCase):
             self.assertEqual((ROOT / "brana-botov" / name).read_bytes(), (ROOT / "foundation" / ("grokbot-k7-" + name)).read_bytes(), name)
 
     def test_unit_hardening(self):
-        unit = (ROOT / "foundation/redimo-nexus-grok-nexus.service").read_text()
+        unit = (ROOT / "foundation/grokbot-grok-nexus.unit").read_text()
         for line in ("NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP",
                      "SecureBits=noroot noroot-locked", "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP XAI_API_KEY",
                      "RestrictSUIDSGID=yes", "PrivateTmp=yes", "User=nexus-grok-nexus"):

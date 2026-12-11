@@ -32,6 +32,9 @@ PREVIOUS = {"most": ("291f5ce51079826b0534bbd7de0abb090e0922c4e907325c90065fa833
 # B1 "Grok v Nexuse": the launcher runs from the active release (/opt/redimo-nexus/current) under its own account.
 B1_USER = "nexus-grok-nexus"
 B1_UNIT = "redimo-nexus-grok-nexus.service"
+# Source of the B1 unit in the release; like grokbot-most.unit and grokbot-gateway.unit it is not a system file
+# of the release (nexus_upgrade release_class): only this installer owns it and installs it as B1_UNIT.
+B1_SOURCE = "grokbot-grok-nexus.unit"
 B1_HOLDER = Path("/etc/redimo-nexus/bridge-launcher.json")
 FILES = {n: "grokbot-k7-"+n for n in ("brana_boti.py","most.py","texty.py","ulozisko_brany.py")}
 FILES["console-socket.py"] = "grokbot-console-socket.py"
@@ -276,7 +279,7 @@ def install(root,source,ops,validate=checked):
         ops.port(8770 if key=="most" else 8766,exists and ops.run("/usr/bin/systemctl","is-active","--quiet",name,ok=False).returncode==0)
         changed[key]=not exists or prev!=data
     b1unit=sysd/B1_UNIT
-    b1data=(source/B1_UNIT).read_bytes()
+    b1data=(source/B1_SOURCE).read_bytes()
     b1exists=present(b1unit)
     ops.guard(B1_UNIT,b1exists)
     if b1exists:

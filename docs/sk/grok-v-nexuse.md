@@ -11,7 +11,7 @@ kopírovanie textov. Vlastník ho založí v karte botov: otvorí kartu, vyberie
 | Migrácia 0089 | `foundation/b1-grok-nexus.sql` | typ `grok-nexus`, profil bota s verziami, limity, fronta, účet `nexus-grok-nexus` |
 | Karta botov | `foundation/bot_connect.py`, `foundation/bot-connect.js` | založenie, odvolanie, obnova, podiel botov, pokyny, veta o limite |
 | Brána | `brana-botov/brana_boti.py` (+ kópia `foundation/grokbot-k7-brana_boti.py`) | vnútorné pripojenie s generáciou, socket `b1.sock`, granty |
-| Spúšťač | `foundation/grok_nexus_spustac.py`, `foundation/redimo-nexus-grok-nexus.service` | budenie z DB fronty, prijatie limitu, beh bota pod UID držiteľa |
+| Spúšťač | `foundation/grok_nexus_spustac.py`, `foundation/grokbot-grok-nexus.unit` (inštaluje ho install_grokbot.py ako redimo-nexus-grok-nexus.service) | budenie z DB fronty, prijatie limitu, beh bota pod UID držiteľa |
 | Proces bota | `foundation/grok_nexus_bot.py` | hub_inbox, hub_reply (kľúč idempotencie), hub_ack |
 | Izolácia bota | `foundation/grok_nexus_seccomp.py` | filter seccomp pred spustením bota: žiadny nový soket AF_UNIX (mysqld.sock, MCP a bridge sokety sú nedostupné), bot bez filtra odmietne bežať |
 | Hranica modelu | `foundation/grok_nexus_model.py` | jedna odpoveď Groka cez existujúci adaptér, bez nástrojov |
