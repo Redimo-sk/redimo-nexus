@@ -38,6 +38,22 @@ STATE_SECONDS = 50
 # The launcher waits for the CLI result up to the challenge validity plus 45 s; the console keeps the
 # connection open for that whole window, because closing it cancels the attempt in the launcher.
 RESULT_GRACE_SECONDS = 45
+# Quota read through the launcher (op 'kvota'). The launcher first confirms the sign-in (up to 45 s without its
+# cache), then measures (deadline 20 s); the console waits 70 s, as agreed with Rozhranie 2.
+# The wire shape is proposed and awaits confirmation by Rozhranie 2: every key is kept here, in one place.
+QUOTA_OP = 'kvota'
+QUOTA_SECONDS = 70
+QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS = 'window', 'observed_at_ms', 'end_ms'
+QUOTA_KEYS = frozenset((QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS))
+# Codex answer to the same op (confirmed by Rozhranie 2, 21:07Z): {"windows": [...], "observed_at": <int s>}; every
+# element has exactly the keys of codex_adapter.read_subscription_windows(). The error answer is {"error": "<code>"}.
+CODEX_QUOTA_WINDOWS, CODEX_QUOTA_OBSERVED = 'windows', 'observed_at'
+CODEX_QUOTA_KEYS = frozenset((CODEX_QUOTA_WINDOWS, CODEX_QUOTA_OBSERVED))
+CODEX_WINDOW_KEY, CODEX_USED, CODEX_MINUTES, CODEX_RESETS = 'window_key', 'used_percent', 'window_minutes', 'resets_at'
+CODEX_WINDOW_KEYS = frozenset((CODEX_WINDOW_KEY, CODEX_USED, CODEX_MINUTES, CODEX_RESETS))
+# The Codex card's HolderLogin uses the default login socket fixed when the module is loaded (onboarding:
+# HolderLogin(provider='codex')); the Codex quota read uses the same path through this constant, read at call time.
+CODEX_LOGIN_SOCKET = LOGIN_SOCKET
 
 # Codex challenge from the launcher (R6a-CX). Predbežné, potvrdí Rozhranie 2: the exact verification link
 # (no query, no fragment), the user code pattern used by codex_selected, and the longest validity accepted.
@@ -178,6 +194,29 @@ class HolderLogin:
             raise Unavailable(holder + 'unavailable')
         return event['stav'] == 'OVERENE'
 
+    def quota(self, cid):
+        """(window, observed_at_ms, end_ms) measured by the launcher for its configured profile, else None.
+
+        Exactly the allowed keys and types are accepted: window a dict or None (grok_billing.included_window),
+        observed_at_ms an int > 0, end_ms an int or None. Never raises and logs nothing.
+        For provider 'codex' the answer is (windows, observed_at) instead, see _codex_quota.
+        """
+        try:
+            conn, event = _ask(self.path, QUOTA_OP, cid, QUOTA_SECONDS)
+            conn.close()
+        except Exception:
+            return None
+        if self.provider == 'codex':
+            return _codex_quota(event)
+        if set(event) != QUOTA_KEYS:
+            return None
+        window, ms, end_ms = event[QUOTA_WINDOW], event[QUOTA_OBSERVED_MS], event[QUOTA_END_MS]
+        if window is not None and not isinstance(window, dict):
+            return None
+        if type(ms) is not int or ms <= 0 or (end_ms is not None and type(end_ms) is not int):
+            return None
+        return window, ms, end_ms
+
     def status(self, owner, cid, generation):
         with self.lock:
             self._expire()
@@ -252,3 +291,43 @@ class HolderLogin:
         left = max(0, int(attempt.deadline - time.monotonic()))
         return {'ready': False, 'login_state': 'pending', 'holder_verified': False,
                 'url': attempt.challenge['url'], 'code': attempt.challenge['code'], 'expires_in': left}
+
+
+def _codex_window(item):
+    """True only for exactly {window_key: str, used_percent: int|float 0..100 (not bool),
+    window_minutes: int|None, resets_at: int|None}."""
+    if not isinstance(item, dict) or set(item) != CODEX_WINDOW_KEYS:
+        return False
+    used, minutes, reset = item[CODEX_USED], item[CODEX_MINUTES], item[CODEX_RESETS]
+    return (type(item[CODEX_WINDOW_KEY]) is str and type(used) in (int, float) and 0 <= used <= 100
+            and (minutes is None or type(minutes) is int) and (reset is None or type(reset) is int))
+
+
+def _codex_quota(event):
+    """(windows, observed_at) of a valid Codex 'kvota' answer, else None (also for {"error": ...})."""
+    try:
+        if set(event) != CODEX_QUOTA_KEYS:
+            return None
+        windows, observed = event[CODEX_QUOTA_WINDOWS], event[CODEX_QUOTA_OBSERVED]
+        if type(windows) is not list or type(observed) is not int or observed <= 0:
+            return None
+        if not all(_codex_window(item) for item in windows):
+            return None
+        return windows, observed
+    except Exception:
+        return None
+
+
+def holder_quota(provider, cid):
+    """Quota sample of the holder's profile through the bridge launcher, else None; never raises.
+
+    grok: (window, observed_at_ms, end_ms); codex: (windows, observed_at). Other providers: None.
+    """
+    try:
+        if provider == 'grok':
+            return HolderLogin(LOGIN_SOCKET).quota(cid)  # the module path, read at call time
+        if provider == 'codex':
+            return HolderLogin(CODEX_LOGIN_SOCKET, provider='codex').quota(cid)
+    except Exception:
+        return None
+    return None

@@ -243,6 +243,8 @@ def run(prefix):
                     return [(a["id"], a["state"], a["reason"]) for a in answer["agents"] if a["provider"] == "codex"]
 
                 launcher = FakeLauncher(root / "login.sock", stav="OVERENE")
+                # Quota through the bridge is tested elsewhere; never reach a real launcher on the host.
+                grok_holder_login.CODEX_LOGIN_SOCKET = str(root / "no-codex-quota.sock")
 
                 def console_onboarding(on):
                     ob = Onboarding(on)
