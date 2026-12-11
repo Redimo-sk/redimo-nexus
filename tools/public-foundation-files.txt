@@ -327,6 +327,7 @@ owner-overview.js
 owner-roster-personal.sql
 grok-bridge-assign.sql
 holder-bridge-codex.sql
+grok-device-restart-suspend.sql
 owner-setup.sql
 owner_access.py
 owner_checklists.py
