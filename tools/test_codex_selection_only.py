@@ -375,6 +375,26 @@ class ExistingSelectionTest(Base):
                 ob.invoke(dict(CODEX, action="disconnect", connection_id=OTHER))
         ob.codex_holder_login.cancel.assert_not_called()
 
+    def test_successful_revoke_ends_only_the_attempt_of_that_cid(self):
+        """With the real HolderLogin: an attempt for another CID stays, the attempt of the revoked CID ends."""
+        for attempt_cid, ends in ((OTHER, False), (CID, True)):
+            with self.subTest(attempt=attempt_cid):
+                self.db.selected = dict(DEVICE, connection_id=CID)
+                self.db.revokes.clear()
+                ob = card(self.db)
+                closed = []
+                attempt = mock.Mock(cid=attempt_cid, result=None)
+                attempt.close = lambda: closed.append(attempt_cid)
+                ob.codex_holder_login.attempt = attempt
+                result = ob.invoke(dict(CODEX, action="disconnect", connection_id=CID), owner_session=OWNER)
+                self.assertTrue(result["removed"])
+                self.assertEqual(self.db.revokes, [("revoke", CID)])
+                self.assertEqual(closed, [attempt_cid] if ends else [])
+                if ends:
+                    self.assertIsNone(ob.codex_holder_login.attempt)
+                else:
+                    self.assertIs(ob.codex_holder_login.attempt, attempt)
+
 
 class OtherCodexMethodTest(Base):
     selected = {"access_mode": "api", "access_method": "fixture_api", "connection_id": CID}
