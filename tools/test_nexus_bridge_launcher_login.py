@@ -307,6 +307,22 @@ class LoginSocketTest(unittest.TestCase):
         self.assertEqual(read_json(ask(self.fx, "stav")), {"stav": "NEOVERENE", "dovod": "odhlaseny"})
         self.assertEqual(self.fx.lines("calls"), ["models"])
 
+    def test_busy_profile_of_the_own_registered_cycle_is_signed_in(self):
+        self.fx = Fixture()
+        cid = (CID,) if "cid" in L.HolderLogin.state.__code__.co_varnames else ()
+        state = lambda: self.fx.handler.state("holder", *cid)
+        self.addCleanup(L.REGISTERED.clear)
+        with self.fx.application().locked_profile(), mock.patch.object(L, "STATE_CACHE_SECONDS", 0):
+            self.assertEqual(state(), {"stav": "NEOVERENE", "dovod": "profil_obsadeny"})
+            L.REGISTERED["holder"] = "aaaaaaaa-bbbb-4ccc-8ddd-0000000000ff" if cid else CID
+            if cid:  # another connection's cycle proves nothing for this one
+                self.assertEqual(state(), {"stav": "NEOVERENE", "dovod": "profil_obsadeny"})
+            L.REGISTERED["holder"] = CID
+            self.assertEqual(state(), {"stav": "OVERENE", "dovod": "ok"})
+            L.REGISTERED.clear()
+            # The verdict above counts as a recent verification for the rest of the turn.
+            self.assertEqual(state(), {"stav": "OVERENE", "dovod": "ok"})
+
     def test_busy_profile_keeps_a_recent_verified_state_only(self):
         self.fx = Fixture()
         auth = self.fx.auth()

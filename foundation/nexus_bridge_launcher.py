@@ -62,6 +62,10 @@ STATE_CACHE_SECONDS = 5
 # A holder's own turn holds the profile lock for up to ANSWER_SECONDS and needs the sign-in; meanwhile a busy profile
 # keeps the last verified state instead of reporting the holder as signed out (10. 12. 2026).
 BUSY_KEEPS_VERIFIED_SECONDS = 360
+# slot -> connection of its registered cycle in this launcher. The provider only starts with a valid sign-in, so a
+# profile busy with that cycle's own turn is a signed-in profile (also right after a sign-in, before any "stav").
+REGISTERED = {}
+REGISTERED_LOCK = threading.Lock()
 REGISTRAR = reg.REGISTRAR
 SETPRIV = '/usr/bin/setpriv'
 PYTHON = '/usr/bin/python3'
@@ -355,7 +359,7 @@ def cycle(cfg, holder):
     import bridge_link
     entry = cfg.holders[holder]
     grok = cfg.grok.get(holder)
-    provider = worker = None
+    provider = worker = ctx = None
     try:
         # Only the preconfigured Claude transport uses Claude's profile policy.
         # An independently assigned Grok transport retains its own pinned context.
@@ -402,6 +406,8 @@ def cycle(cfg, holder):
             thread=ctx['thread'])
         with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
             log('cycle_registered', connection=ctx['connection'])
+            with REGISTERED_LOCK:
+                REGISTERED[holder] = ctx['connection']
             cursor, end = '0', time.monotonic() + GRANT_SECONDS
             while time.monotonic() < end:
                 message, cursor = link.read(cursor)
@@ -433,6 +439,9 @@ def cycle(cfg, holder):
         log('cycle_refused', holder=holder, code=getattr(problem, 'code', None) or type(problem).__name__)
         return 'refused'
     finally:
+        with REGISTERED_LOCK:
+            if grok and REGISTERED.get(holder) == (ctx or {}).get('connection'):
+                REGISTERED.pop(holder, None)
         stop(worker)
         stop(provider)
 
@@ -567,6 +576,12 @@ class HolderLogin:
                 del self.helpers[name]
         stop(child)
 
+    @staticmethod
+    def registered(name, cid):
+        """The slot's own registered cycle runs (for this connection, when one is given)."""
+        with REGISTERED_LOCK:
+            return name in REGISTERED and (cid is None or REGISTERED[name] == cid)
+
     def state(self, name):
         with self.lock:
             cached = self.states.get(name)
@@ -582,6 +597,9 @@ class HolderLogin:
         with self.lock:
             if reply['stav'] == 'OVERENE':
                 self.verified[name] = now
+            elif reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'} and self.registered(name, None):
+                self.verified[name] = now  # the own registered cycle runs only with a valid sign-in
+                reply = {'stav': 'OVERENE', 'dovod': 'ok'}
             elif (reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'}
                   and now - self.verified.get(name, -BUSY_KEEPS_VERIFIED_SECONDS - 1) <= BUSY_KEEPS_VERIFIED_SECONDS):
                 reply = {'stav': 'OVERENE', 'dovod': 'ok'}
@@ -624,6 +642,8 @@ class HolderLogin:
             self.release(name, child)
         with self.lock:
             self.states[name] = (time.monotonic(), reply)
+            if reply['stav'] == 'OVERENE':
+                self.verified[name] = time.monotonic()  # a completed sign-in is a verification
         if reply['stav'] == 'OVERENE':
             self.wake[name].set()
         return reply
