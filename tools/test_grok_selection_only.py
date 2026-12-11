@@ -533,6 +533,27 @@ class BridgeBindExistingTest(Base):
         self.assertEqual(self.db.changes, [])
         ob.holder_login.cancel()
 
+    def test_existing_bridge_skips_the_bind_and_logs_the_code(self):
+        # R6a-CX poistka: Grok already has a bridge thread (VM 119: pinned in its project thread).
+        ob = card(self.db)
+        ob.store.grok_bridge_threads = lambda cur: {3}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(console.Unavailable):  # login as before
+            self.login(ob)
+        self.assertEqual(self.db.binds, [])
+        self.assertIn("holder_select: grok_bind_skipped bridge_present", err.getvalue())
+        self.assertEqual(self.db.changes, [])
+
+    def test_empty_bridge_or_failed_check_still_binds(self):
+        for threads in (lambda cur: set(), mock.Mock(side_effect=MySQLError(2013, "lost"))):
+            with self.subTest(threads=threads):
+                self.db.binds = []
+                ob = card(self.db)
+                ob.store.grok_bridge_threads = threads
+                with self.assertRaises(console.Unavailable):
+                    self.login(ob)
+                self.assertEqual(self.db.binds, [CID])
+
     def test_repeated_bind_on_every_login(self):
         ob = card(self.db)
         before = self.snapshot(ob)

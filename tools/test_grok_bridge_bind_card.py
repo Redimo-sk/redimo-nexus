@@ -14,7 +14,7 @@ access_method:'grok_device'}) of the console's own OwnerStore; the bridge launch
 so a bound selection answers exactly as R6a.2 does today without a launcher (grok_holder_unavailable).
 Steps: no holder -> holder_missing; holder inserted by root -> thread_missing on the clean installation without
 install-canonical-thread.sh; after that real installer step -> bound with exactly one bridge_grok_launch row;
-a repeated login changes nothing. The server runs in UTC (--default-time-zone=+00:00): bridge_grok_launch
+a repeated login changes nothing and, with the bridge already in place, binds nothing (R6a-CX poistka). The server runs in UTC (--default-time-zone=+00:00): bridge_grok_launch
 compares valid_from columns filled by CURRENT_TIMESTAMP (session time zone) with task_now() (UTC); on a host
 with another time zone a fresh seat, agent and project would only become valid hours later. No network, no credentials, no native application.
 Run as an ordinary (non-root) user: python3 -B tools/test_grok_bridge_bind_card.py [--mariadb-prefix /usr]"""
@@ -241,15 +241,16 @@ def run(prefix):
                           and asked == ["stav"],
                           "bound: R6a.2 holder login asks the (unavailable) launcher first for 'stav', as today", (answer, asked))
 
-                    # --- 4. a repeated login changes nothing ----------------------------------------------------
+                    # --- 4. a repeated login changes nothing; the bridge is in place, so it binds nothing -------
+                    # R6a-CX poistka (architekt 11. 12.): with a bridge thread the card skips owner_grok_bridge_bind.
                     sel = selected()
                     answer = login()
                     print("EVIDENCE login 4 -> %r; bind=%r; state=%s" % (answer, binds[-1:], state(cid)), flush=True)
-                    check(binds[-1] == (cid, "bound") and state(cid) == after_first and selected() == sel,
-                          "repeated login: bound again, nothing changed", (binds[-1:], after_first, state(cid)))
+                    check(len(binds) == 3 and state(cid) == after_first and selected() == sel,
+                          "repeated login with the bridge in place: no bind, nothing changed",
+                          (binds, after_first, state(cid)))
                     check(isinstance(answer, grok_holder_login.Unavailable) and asked == ["stav", "stav"],
                           "repeated login: same R6a.2 answer", (answer, asked))
-                    check(len(binds) == 4, "one bind per login", binds)
             finally:
                 server.terminate()
                 server.wait(30)

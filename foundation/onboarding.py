@@ -562,6 +562,12 @@ class Onboarding:
                 cid = str(uuid.UUID(row['connection_id']))
                 if data.get('connection_id') not in (None, cid):
                     return None  # likewise
+                if self.grok_bridged():
+                    # R6a-CX poistka (architekt 11. 12.): Grok already answers over the bridge in a thread (a pinned
+                    # installation such as VM 119 in its project thread). Binding again would add the system thread,
+                    # where nobody listens. The selection's bridge stays as it is; the login continues as before.
+                    print('holder_select: grok_bind_skipped bridge_present', file=sys.stderr, flush=True)
+                    return None
                 if self.bridge_bind(cid) in (None, 'bound'):
                     return None
                 return dict(HOLDER_NOT_READY, connection_id=cid)
@@ -574,6 +580,19 @@ class Onboarding:
                 raise SetupConflict('agent_connection_changed')
             self.bridge_bind(session.generation)
             return dict(HOLDER_NOT_READY, connection_id=session.generation)
+
+    def grok_bridged(self):
+        """True when the selected Grok connection already has a bridge thread (grok_bridge_ready). A bridge row exists
+        only for the selected connection, so a new CID starts empty. Without the method, the view or on a database
+        error: False, so the card binds exactly as before (R2-P132)."""
+        threads = getattr(self.store, 'grok_bridge_threads', None)
+        if threads is None:
+            return False
+        try:
+            with self.store.cursor() as cur:
+                return bool(threads(cur))
+        except Exception:
+            return False
 
     def bridge_bind(self, cid, provider='grok'):
         """R2-P132: owner_<provider>_bridge_bind (grok, codex) for the selected CID in a separate statement and
