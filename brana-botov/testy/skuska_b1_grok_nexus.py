@@ -388,7 +388,13 @@ def check_measure(e, auth):
     control.chmod(0o600)
     row = answered(auth, pending[1], pending[0], pending[2]["agent_id"], seconds=150)
     ok("m2", "spustac si sam zmeria Groka (b1_grok_window) a bot odpovie", row.get("state") == "answered")
-    rows = e.sql("SELECT used_pct,resets_at,source,window_kind FROM seat_limit_window WHERE measure_method='b1:spustac' ORDER BY id")
+    # the answer is stored during the run; the measurement after it follows when the bot process has ended
+    end = time.monotonic() + 90
+    while True:
+        rows = e.sql("SELECT used_pct,resets_at,source,window_kind FROM seat_limit_window WHERE measure_method='b1:spustac' ORDER BY id")
+        if len(rows) >= 2 or time.monotonic() > end:
+            break
+        time.sleep(1)
     ok("m3", "meranie pred behom a po nom: zaznamy b1:spustac (credits, device_app, 30.0, cas obnovy)",
        len(rows) >= 2 and all(r == ["30.0", e.reset, "device_app", "credits"] for r in rows))
     lines = [json.loads(x) for x in (e.work / "logs/launcher.log").read_text(errors="replace").splitlines()
