@@ -9,6 +9,7 @@ kopírovanie textov. Vlastník ho založí v karte botov: otvorí kartu, vyberie
 | Časť | Súbor | Úloha |
 |---|---|---|
 | Migrácia 0089 | `foundation/b1-grok-nexus.sql` | typ `grok-nexus`, profil bota s verziami, limity, fronta, účet `nexus-grok-nexus` |
+| Migrácia 0090 | `foundation/b1-grok-measure.sql` | procedúra `b1_grok_window`: spúšťač zapíše vlastné meranie Groka (len účet `nexus-grok-nexus`) |
 | Karta botov | `foundation/bot_connect.py`, `foundation/bot-connect.js` | založenie, odvolanie, obnova, podiel botov, pokyny, veta o limite |
 | Brána | `brana-botov/brana_boti.py` (+ kópia `foundation/grokbot-k7-brana_boti.py`) | vnútorné pripojenie s generáciou, socket `b1.sock`, granty |
 | Spúšťač | `foundation/grok_nexus_spustac.py`, `foundation/grokbot-grok-nexus.unit` (inštaluje ho install_grokbot.py ako redimo-nexus-grok-nexus.service) | budenie z DB fronty, prijatie limitu, beh bota pod UID držiteľa |
@@ -39,6 +40,13 @@ Podiel botov je predvolene 40 % týždenného čerpania (karta: 0–80 %), delen
 čerpania odpovedajú boti len na priame správy vlastníka, od 95 % sú zastavení. Bez čerstvého merania (najviac
 15 minút, jediné aktívne miesto Grok) sa bot nespustí a karta to povie. Spotreba sa meria v DB Nexusu
 (`seat_limit_window`) pred behom a po ňom. Platené čerpanie sa nikdy nezapína.
+
+Meranie robí spúšťač sám (migrácia 0090): pred prijatím bota, ak je posledné meranie staršie ako minúta, a po každom
+behu. Krátky beh toho istého programu pod UID držiteľa prečíta zahrnuté čerpanie predplatného (profil botov pod jeho
+zámkom, len požiadavka billing aplikácie Grok, žiadny ťah modelu) a zapíše ho procedúrou `b1_grok_window` (zdroj
+`device_app`, metóda `b1:spustac`). Meranie nikdy nebeží súčasne s behom bota. Do denníka ide len výsledok a čas
+(`grok_measured`, `grok_measure_failed`). Neúspešné čítanie nezapíše nič a opakuje sa o minútu. Natívna relácia Groka
+v konzole naďalej zapisuje svoje merania; manažér Groka cez spúšťač bridge žiadne nezapisuje.
 
 ## Samostatnosť
 
