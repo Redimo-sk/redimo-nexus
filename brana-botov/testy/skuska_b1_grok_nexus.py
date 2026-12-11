@@ -57,7 +57,12 @@ class Env:
 def session(work):
     ticket = subprocess.check_output([sys.executable, "-B", k7.__file__, "--ticket", str(work / "owner/owner.sock")],
                                      user="nobody", group="nogroup", extra_groups=[], timeout=10).decode().strip()
-    return {"X-Nexus-Key": api(OWNER[0], "/pair", {}, {"X-Nexus-Key": ticket})[1]["session"]}
+    auth = {"X-Nexus-Key": api(OWNER[0], "/pair", {}, {"X-Nexus-Key": ticket})[1]["session"]}
+    # the console answers the owner only after the risk consent (as skuska_bot_connect); accepted once per owner
+    _, notice, _ = api(OWNER[0], "/consent", headers=auth)
+    if not notice.get("accepted"):
+        api(OWNER[0], "/consent", {"version": notice["version"], "sequence": notice["sequence"], "decision": "accept"}, auth)
+    return auth
 
 
 OWNER = [""]
