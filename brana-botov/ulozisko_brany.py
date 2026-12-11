@@ -40,6 +40,10 @@ CREATE INDEX IF NOT EXISTS odoslane_vlakno ON odoslane (identita_id, projekt, vl
 -- odvolania, ktore jadro este nepotvrdilo: vznikaju v transakcii lokalneho odvolania, mazu sa az po overenom potvrdeni (N1)
 CREATE TABLE IF NOT EXISTS cakajuce_odvolania (pripojenie TEXT PRIMARY KEY, generacia INTEGER NOT NULL, zalozene REAL NOT NULL,
   pokusov INTEGER NOT NULL DEFAULT 0, posledny REAL, kod TEXT);
+-- B1 (boti grok-nexus): vnutorne pripojenia bez adresy a granty spustaca (len sha256, viazane na pripojenie a generaciu)
+CREATE TABLE IF NOT EXISTS b1_pripojenia (pripojenie TEXT PRIMARY KEY, identita_id TEXT NOT NULL, zalozene REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS b1_granty (pripojenie TEXT PRIMARY KEY, generacia INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  vydane REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, udalost TEXT NOT NULL,
   pripojenie TEXT, zaznam TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_pripojenie ON audit (pripojenie, id);
@@ -181,7 +185,7 @@ class Ulozisko:
             konce = [r["id"] for r in db.execute(
                 "SELECT id FROM pripojenia WHERE (stav = 'odvolane' AND odvolane < ?) OR (stav = 'nove' AND plati_do < ?)", (hranica, hranica))]
             for pid in konce:
-                for tab in ("klienti", "kody", "tokeny", "pouzite_rt"):
+                for tab in ("klienti", "kody", "tokeny", "pouzite_rt", "b1_granty", "b1_pripojenia"):
                     db.execute("DELETE FROM %s WHERE pripojenie = ?" % tab, (pid,))
                 db.execute("DELETE FROM pripojenia WHERE id = ?", (pid,))
             db.execute("DELETE FROM odoslane WHERE ts < ?", (t - self.odoslane_s,))

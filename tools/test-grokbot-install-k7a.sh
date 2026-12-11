@@ -12,7 +12,7 @@ active=$(readlink -e /opt/redimo-nexus/current)
 cmp "$active/SHA256SUMS" "$root/foundation/SHA256SUMS"
 (cd "$active" && sha256sum --strict --check --quiet SHA256SUMS)
 conf=/etc/redimo-nexus-brana-boti/brana.env
-app=/opt/nexus-grokbot/f46f452c
+app=/opt/nexus-grokbot/6723a7d6
 # This isolation check also prevents replacing an existing operator origin, connection or test state.
 [[ ! -e $app && ! -e $conf && ! -e /var/lib/redimo-nexus-brana-boti/brana.sqlite ]]
 python3 -B tools/test_grokbot_install.py
@@ -43,6 +43,11 @@ PY
 python3 -IB "$active/install_grokbot.py"
 [[ $(cat /etc/redimo-nexus/grokbot-preparation) = customer_https_origin_required ]]
 systemctl is-active --quiet redimo-nexus-most.service
+# B1: the launcher account (system, no shell) and its enabled unit; the gateway files of this release in the new bundle.
+[[ $(getent passwd nexus-grok-nexus | cut -d: -f7) = /usr/sbin/nologin ]]
+systemctl is-enabled --quiet redimo-nexus-grok-nexus.service
+cmp "$active/grokbot-grok-nexus.unit" /etc/systemd/system/redimo-nexus-grok-nexus.service
+cmp "$active/grokbot-k7-brana_boti.py" "$app/brana_boti.py"
 if systemctl is-active --quiet redimo-nexus-brana-boti.service; then
     echo "Gateway unexpectedly active before HTTPS origin" >&2
     exit 1
@@ -53,9 +58,11 @@ sed -i 's|^NEXUS_BRANA_URL=$|NEXUS_BRANA_URL=https://gateway.example.test|' "$co
 python3 -IB "$active/install_grokbot.py"
 [[ $(cat /etc/redimo-nexus/grokbot-preparation) = local_gateway_active ]]
 for u in redimo-nexus-most redimo-nexus-brana-boti; do systemctl is-active --quiet "$u"; done
+# B1 socket of the gateway exists (the launcher account existed when the gateway started)
+[[ -S /run/redimo-nexus-brana-boti/b1.sock ]]
 state=/var/lib/redimo-nexus-brana-boti/brana.sqlite
 [[ -f $state ]]
-procs(){ systemctl show redimo-nexus-most.service redimo-nexus-brana-boti.service -p MainPID --value; }
+procs(){ systemctl show redimo-nexus-most.service redimo-nexus-brana-boti.service redimo-nexus-grok-nexus.service -p MainPID --value; }
 before=$(procs)
 cfg=$(sha256sum "$conf")
 inode=$(stat -c '%d:%i:%U:%G:%a' "$state")

@@ -1,0 +1,912 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""B1 "Grok v Nexuse" (grok-nexus): fast unit tests without root, systemd, MariaDB or network.
+
+The real gateway code (brana_boti.py: control operations, internal connections, the B1 socket, grants, the real MCP
+tool functions) runs against a small in-memory core that stands in only at the bridge boundary (_poziadavka_mosta).
+The real console module (bot_connect.py) runs against a fake gateway socket and a fake store. The real launcher
+(grok_nexus_spustac.Launcher) and the real bot process (grok_nexus_bot.py, as a child process) run with the model
+replaced only at its boundary (grok_nexus_model.odpovedz). The full path with MariaDB, the bridge and the console is
+tools/test-b1-grok-nexus.sh (disposable QA only).
+
+Run: python3 -I tools/test_b1_grok_nexus.py --site <site-packages with mcp>   (memory capped at 2 GiB)
+"""
+import asyncio
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import resource
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+from types import SimpleNamespace
+from unittest import mock
+
+resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+ROOT = Path(__file__).resolve().parents[1]
+if "--site" in sys.argv:   # --site <site-packages with mcp> (the gateway's pinned wheels)
+    i = sys.argv.index("--site")
+    os.environ["B1_SITE"] = sys.argv[i + 1]
+    del sys.argv[i:i + 2]
+if os.environ.get("B1_SITE"):
+    sys.path.insert(0, os.environ["B1_SITE"])
+sys.path[:0] = [str(ROOT / "foundation"), str(ROOT / "brana-botov")]
+WORK = tempfile.TemporaryDirectory(prefix="b1-unit-")
+os.environ.update(NEXUS_BRANA_URL="", NEXUS_BRANA_BEZ_ADRESY="1", NEXUS_MOST_ULOZISKO="nexus",
+                  NEXUS_BRANA_KONZOLA_UID="65534", NEXUS_BRANA_B1_SPUSTAC_UID="4242", NEXUS_BRANA_STAV=WORK.name,
+                  NEXUS_BRANA_VLASTNIK_SOCK=WORK.name + "/vlastnik.sock", NEXUS_BRANA_B1_SOCK=WORK.name + "/b1.sock",
+                  NEXUS_BRANA_MOST_TOKEN_SUBOR=WORK.name + "/most.token")
+Path(WORK.name, "most.token").write_text("fixture-bridge-token-not-a-secret\n")
+
+import brana_boti as brana  # noqa: E402
+from ulozisko_brany import Ulozisko  # noqa: E402
+import bot_connect  # noqa: E402
+import grok_nexus_bot as runner  # noqa: E402
+import grok_nexus_spustac as spustac  # noqa: E402
+
+LEVEL = "lvl_00000000000000aa"
+KONZOLA = {"uid": 1000, "cez": "konzola", "sluzba_uid": 65534, "gid": 65534, "pid": 1}
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Core:
+    """In-memory stand-in for the Nexus core behind the bridge: identities, revocations, presence, messages, ACKs,
+    idempotency. It enforces what the gateway relies on (revoked generation refused, inbox per identity and live
+    connection, one answer per idempotency key)."""
+
+    def __init__(self):
+        self.ids, self.requests, self.revoked, self.presence = {}, {}, {}, {}
+        self.messages, self.acks, self.idem, self.calls = [], set(), {}, []
+
+    def post(self, to, text, sender="ceo"):
+        mid = "msg_" + str(uuid.uuid4())
+        self.messages.append({"id": mid, "agentId": sender, "sessionId": None, "projectId": "k7-skuska", "threadId": "k7-skuska",
+                              "type": "update", "subject": None, "text": text, "replyToMessageId": None, "to": list(to),
+                              "createdAt": "2026-12-09T12:%02d:00+00:00" % len(self.messages)})
+        return mid
+
+    def answers(self, mid):
+        return [m for m in self.messages if m.get("replyToMessageId") == mid]
+
+    async def __call__(self, metoda, cesta, hlavicky, telo=None, timeout=40):
+        self.calls.append((metoda, cesta))
+        if cesta == "/api/levels/authorize":
+            name = telo.get("identity") or ""
+            return {"allowed": True, "level": {"id": LEVEL, "name": "K7-skuska"}, "visible_level_ids": [LEVEL],
+                    "identity": {"id": self.ids.get(name, "idt_ffffffffffffffff"), "name": name}}
+        if cesta == "/api/bots/create":
+            key = telo["request_id"]
+            if key in self.requests:
+                if self.requests[key] != (telo["name"], telo["type"]):
+                    raise brana.MostOdmietol("request_conflict", 409)
+                replayed = True
+            else:
+                if telo["name"] in self.ids:
+                    raise brana.MostOdmietol("meno_obsadene", 409)
+                self.requests[key] = (telo["name"], telo["type"])
+                self.ids[telo["name"]] = "idt_%016x" % (len(self.ids) + 1)
+                replayed = False
+            return {"identity": {"id": self.ids[telo["name"]], "name": telo["name"]}, "level": {"id": LEVEL, "name": "K7-skuska"},
+                    "replayed": replayed}
+        if cesta == "/api/connections/revoke":
+            self.revoked[telo["connection"]] = max(self.revoked.get(telo["connection"], 0), telo["revoked_generation"])
+            return {"ok": True}
+        name, aid = hlavicky["X-Nexus-Identity"], hlavicky["X-Nexus-Identity-Id"]
+        cid, gen = hlavicky["X-Nexus-Pripojenie"], int(hlavicky["X-Nexus-Generacia"])
+        if self.revoked.get(cid, 0) >= gen:
+            raise brana.MostOdmietol("pripojenie_odvolane", 403)
+        current = self.presence.get(aid)
+        if current and current != (cid, gen) and self.revoked.get(current[0], 0) < current[1]:
+            raise brana.MostOdmietol("zle_pripojenie", 403)
+        if cesta == "/api/state":
+            self.presence[aid] = (cid, gen)
+            return {"agents": [], "projects": []}
+        if self.presence.get(aid) != (cid, gen):
+            raise brana.MostOdmietol("zle_pripojenie", 403)
+        if cesta.startswith("/api/agents/"):
+            mine = [m for m in self.messages if name in m["to"] and (name, m["id"]) not in self.acks]
+            return {"messages": mine, "nextCursor": None, "nextCheckSeconds": 60}
+        if cesta.endswith("/ack"):
+            mid = cesta.split("/")[3]
+            if not any(m["id"] == mid and name in m["to"] for m in self.messages):
+                raise brana.MostOdmietol("nie_je_prijemca", 404)
+            self.acks.add((name, mid))
+            return {"ok": True}
+        if metoda == "GET" and cesta.startswith("/api/messages/"):
+            mid = cesta.split("/")[3]
+            m = next((m for m in self.messages if m["id"] == mid and (name in m["to"] or m["agentId"] == name)), None)
+            if m is None:
+                raise brana.MostOdmietol("nenajdene", 404)
+            return {"message": m}
+        if metoda == "POST" and cesta == "/api/messages":
+            key = hlavicky.get("Idempotency-Key")
+            digest = hashlib.sha256(json.dumps(telo, sort_keys=True).encode()).hexdigest()
+            if key and (aid, key) in self.idem:
+                old, mid = self.idem[(aid, key)]
+                if old != digest:
+                    raise brana.MostOdmietol("konflikt_idempotencie", 409)
+                return {"ok": True, "messageId": mid, "replayed": True}
+            mid = self.post(telo["to"], telo["text"], sender=name)
+            self.messages[-1]["replyToMessageId"] = telo.get("replyToMessageId")
+            if key:
+                self.idem[(aid, key)] = (digest, mid)
+            return {"ok": True, "messageId": mid, "replayed": False}
+        raise brana.MostOdmietol("nenajdene", 404)
+
+
+class GatewayB1(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(prefix="b1-gw-")
+        brana.UL = Ulozisko(os.path.join(self.dir.name, "brana.sqlite"))
+        self.core = Core()
+        patcher = mock.patch.object(brana, "_poziadavka_mosta", self.core)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.dir.cleanup)
+
+    def create(self, name, typ="grok-nexus", rid=None):
+        return run(brana.riadenie_op({"op": "zaloz", "poziadavka": rid or str(uuid.uuid4()), "meno": name, "typ": typ,
+                                      "uroven_id": LEVEL, "texty": "sk"}, dict(KONZOLA)))
+
+    def op(self, **p):
+        return run(brana.b1_op(p, {"uid": 4242, "cez": "spustac-b1"}))
+
+    def tool(self, cid, gen, token, nazov, /, **args):
+        return self.op(op="nastroj", pripojenie=cid, generacia=gen, token=token, nazov=nazov, args=args)
+
+    def grant(self, cid, gen):
+        return self.op(op="grant", pripojenie=cid, generacia=gen)["token"]
+
+    def test_create_internal_connection_without_address(self):
+        a = self.create("iris")
+        self.assertTrue(a["ok"])
+        self.assertEqual((a["stav"], a["generacia"], a["vnutorne"], a["jadro"]), ("spojene", 1, True, "oznamene"))
+        self.assertNotIn("adresa", a)
+        self.assertNotIn("texty", a)
+        self.assertEqual(self.core.presence[a["identita_id"]], (a["pripojenie"], 1))
+        listing = self.op(op="zoznam")["pripojenia"]
+        self.assertEqual([(c["identita"], c["generacia"]) for c in listing], [("iris", 1)])
+        state = run(brana.riadenie_op({"op": "stav"}, dict(KONZOLA)))
+        self.assertEqual(state["verejna"], "")
+        self.assertEqual(state["pripojenia"][0]["stav"], "spojene")
+        self.assertTrue(state["pripojenia"][0]["vnutorne"])
+
+    def test_repeated_request_id_creates_one_bot(self):
+        rid = str(uuid.uuid4())
+        a, b = self.create("iris", rid=rid), self.create("iris", rid=rid)
+        self.assertTrue(b["uz_vydane"])
+        self.assertEqual(a["pripojenie"], b["pripojenie"])
+        self.assertEqual(len(self.op(op="zoznam")["pripojenia"]), 1)
+        self.assertEqual(self.create("iris", rid=str(uuid.uuid4()))["chyba"], "meno-obsadene")
+
+    def test_without_public_address_only_internal_bots(self):
+        self.assertEqual(self.create("vonku", typ="mcp")["chyba"], "bez-adresy")
+        self.assertEqual(self.create("vonku2", typ="grok-bot")["chyba"], "bez-adresy")
+
+    def test_tools_with_own_grant_and_one_answer_per_message(self):
+        a = self.create("iris")
+        token = self.grant(a["pripojenie"], 1)
+        self.assertTrue(self.tool(a["pripojenie"], 1, token, "bot_register", tag="nexus", name="Grok v Nexuse", dispatcher=True)["ok"])
+        mid = self.core.post(["iris"], "Ahoj Iris")
+        inbox = self.tool(a["pripojenie"], 1, token, "hub_inbox", limit=20, len_priame=True)["vysledok"]
+        self.assertEqual([m["id"] for m in inbox["spravy"]], [mid])
+        r = self.tool(a["pripojenie"], 1, token, "hub_reply", bot="nexus", message_id=mid, text="Ahoj", idempotency_key="b1-" + mid)
+        self.assertTrue(r["ok"] and r["vysledok"]["ack_povodnej"])
+        again = self.tool(a["pripojenie"], 1, token, "hub_reply", bot="nexus", message_id=mid, text="Ahoj", idempotency_key="b1-" + mid)
+        self.assertTrue(again["vysledok"]["opakovane"])
+        other = self.tool(a["pripojenie"], 1, token, "hub_reply", bot="nexus", message_id=mid, text="Iné", idempotency_key="b1-" + mid)
+        self.assertEqual(other["chyba"], "konflikt_idempotencie")
+        self.assertEqual(len(self.core.answers(mid)), 1)
+
+    def test_bot_cannot_use_grant_of_other_bot(self):
+        a, b = self.create("iris"), self.create("grok-bot-b")
+        ta, tb = self.grant(a["pripojenie"], 1), self.grant(b["pripojenie"], 1)
+        # B's grant presented for A's connection, A's grant for B's connection: both refused (the grant names its connection)
+        self.assertEqual(self.tool(a["pripojenie"], 1, tb, "hub_inbox")["chyba"], "cudzi-grant")
+        self.assertEqual(self.tool(b["pripojenie"], 1, ta, "hub_inbox")["chyba"], "cudzi-grant")
+        self.assertEqual(self.tool(a["pripojenie"], 1, "x" * 43, "hub_inbox")["chyba"], "cudzi-grant")
+        # A can name a message of B, but the core does not let A acknowledge it
+        mid = self.core.post(["grok-bot-b"], "Len pre B")
+        self.assertTrue(self.tool(a["pripojenie"], 1, ta, "bot_register", tag="nexus", name="x")["ok"])
+        self.assertFalse(self.tool(a["pripojenie"], 1, ta, "hub_ack", bot="nexus", message_id=mid)["ok"])
+        self.assertNotIn(("grok-bot-b", mid), self.core.acks)
+        # only tools of the role bot-zakladny
+        self.assertEqual(self.tool(a["pripojenie"], 1, ta, "task_create", bot="nexus")["chyba"], "nepovoleny-nastroj")
+        self.assertEqual(self.tool(a["pripojenie"], 1, ta, "hub_send", bot="nexus")["chyba"], "nepovoleny-nastroj")
+
+    def test_new_grant_replaces_old(self):
+        a = self.create("iris")
+        old, new = self.grant(a["pripojenie"], 1), self.grant(a["pripojenie"], 1)
+        self.assertEqual(self.tool(a["pripojenie"], 1, old, "hub_inbox")["chyba"], "cudzi-grant")
+        self.assertTrue(self.tool(a["pripojenie"], 1, new, "hub_inbox")["ok"])
+
+    def test_revoke_one_bot_others_live_also_after_restart(self):
+        a, b = self.create("iris"), self.create("grok-bot-b")
+        ta, tb = self.grant(a["pripojenie"], 1), self.grant(b["pripojenie"], 1)
+        down = run(brana.riadenie_op({"op": "odvolaj", "uroven": "K7-skuska", "identita": "iris", "pripojenie": a["pripojenie"],
+                                      "generacia": 1}, dict(KONZOLA)))
+        self.assertTrue(down["ok"])
+        self.assertEqual(down["jadro"], "oznamene")
+        self.assertEqual(self.tool(a["pripojenie"], 1, ta, "hub_inbox")["chyba"], "grant-neplati")
+        self.assertEqual(self.op(op="grant", pripojenie=a["pripojenie"], generacia=2)["chyba"], "grant-neplati")
+        mid = self.core.post(["grok-bot-b"], "Stále tu?")
+        self.assertTrue(self.tool(b["pripojenie"], 1, tb, "bot_register", tag="nexus", name="x")["ok"])
+        self.assertTrue(self.tool(b["pripojenie"], 1, tb, "hub_reply", bot="nexus", message_id=mid, text="Áno",
+                                  idempotency_key="b1-" + mid)["ok"])
+        # restart of the gateway: a new process opens the same state file
+        brana.UL = Ulozisko(brana.UL.subor)
+        self.assertEqual(self.tool(a["pripojenie"], 1, ta, "hub_inbox")["chyba"], "grant-neplati")
+        self.assertTrue(self.tool(b["pripojenie"], 1, tb, "hub_inbox")["ok"])
+        self.assertEqual([c["identita"] for c in self.op(op="zoznam")["pripojenia"]], ["grok-bot-b"])
+        # refresh of iris: a new internal connection, live at once, generation +1 from the revoked one
+        new = run(brana.riadenie_op({"op": "obnov", "uroven": "K7-skuska", "identita": "iris", "pripojenie": a["pripojenie"],
+                                     "generacia": 2, "typ": "grok-nexus", "texty": None}, dict(KONZOLA)))
+        self.assertTrue(new["ok"])
+        n = new["nove"][0]
+        self.assertEqual((n["generacia"], n["vnutorne"]), (3, True))
+        self.assertNotIn("adresa", n)
+        self.assertEqual(self.core.presence[a["identita_id"]], (n["pripojenie"], 3))
+        t3 = self.grant(n["pripojenie"], 3)
+        self.assertTrue(self.tool(n["pripojenie"], 3, t3, "hub_inbox")["ok"])
+        self.assertEqual(self.tool(a["pripojenie"], 2, ta, "hub_inbox")["chyba"], "grant-neplati")
+
+    def test_refresh_of_live_bot_needs_current_generation(self):
+        a = self.create("iris")
+        stale = run(brana.riadenie_op({"op": "obnov", "uroven": "K7-skuska", "identita": "iris", "pripojenie": a["pripojenie"],
+                                       "generacia": 7, "typ": "grok-nexus"}, dict(KONZOLA)))
+        self.assertEqual(stale["chyba"], "stara-generacia")
+        live = run(brana.riadenie_op({"op": "obnov", "uroven": "K7-skuska", "identita": "iris", "pripojenie": a["pripojenie"],
+                                      "generacia": 1, "typ": "grok-nexus"}, dict(KONZOLA)))
+        self.assertEqual(live["nove"][0]["generacia"], 3)
+
+    def test_socket_accepts_only_the_launcher_uid(self):
+        async def scenario(uid):
+            with mock.patch.object(brana, "B1_SPUSTAC_UID", uid):
+                server = await brana.b1_server()
+                try:
+                    reader, writer = await asyncio.open_unix_connection(brana.B1_SOCK)
+                    writer.write(b'{"op":"zoznam"}\n')
+                    await writer.drain()
+                    line = await reader.readline()
+                    writer.close()
+                    return json.loads(line), oct(os.stat(brana.B1_SOCK).st_mode & 0o777)
+                finally:
+                    server.close()
+        refused, mode = run(scenario(os.getuid() + 1))
+        self.assertEqual(refused, {"ok": False, "chyba": "nepovolene-uid"})
+        self.assertEqual(mode, "0o600")
+        accepted, _ = run(scenario(os.getuid()))
+        self.assertEqual(accepted, {"ok": True, "pripojenia": []})
+
+
+class FakeStore:
+    """Console store: the two console views, owner_b1_* procedures from a table of answers."""
+
+    class driver:
+        class MySQLError(Exception):
+            pass
+
+    def __init__(self, kinds, status_rows=None, signal=None):
+        self.kinds, self.status_rows, self.signal, self.calls = kinds, status_rows or [], signal, []
+
+    def cursor(self, **kw):
+        store = self
+
+        class Cur:
+            def __enter__(self):
+                self.rows = []
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, args=()):
+                store.calls.append((sql, args))
+                if "owner_console_threads" in sql:
+                    self.rows = [{"id": 1}]
+                elif "owner_console_bot_scope" in sql:
+                    self.rows = [{"level_id": LEVEL, "level_name": "K7-skuska"}]
+                elif "owner_console_bot_directory" in sql:
+                    self.rows = [{"name": n, "bot_type": t} for n, t in store.kinds.items()]
+                elif sql.startswith("CALL owner_b1_status"):
+                    self.rows = store.status_rows
+                elif sql.startswith("CALL owner_b1_") and store.signal:
+                    raise FakeStore.driver.MySQLError(1644, store.signal)
+                elif sql.startswith("CALL owner_b1_profile_set"):
+                    self.rows = [{"version": 2, "sha256": "0" * 64}]
+                else:
+                    self.rows = []
+
+            def fetchone(self):
+                return self.rows[0] if self.rows else None
+
+            def fetchall(self):
+                return self.rows
+
+            def nextset(self):
+                return None
+
+        return Cur()
+
+
+class FakeGateway:
+    """The gateway control socket, answering from a function."""
+
+    def __init__(self, answer):
+        self.answer, self.requests = answer, []
+        self.dir = tempfile.TemporaryDirectory(prefix="b1-cs-")
+        self.path = os.path.join(self.dir.name, "vlastnik.sock")
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.bind(self.path)
+        self.sock.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("rb") as stream:
+                request = json.loads(stream.readline())
+                self.requests.append(request)
+                conn.sendall(json.dumps(self.answer(request)).encode() + b"\n")
+
+    def close(self):
+        self.sock.close()
+        self.dir.cleanup()
+
+
+def row(name, stav="spojene", gen=1, cid="con_00000000000000a1"):
+    return {"pripojenie": cid, "identita": name, "uroven": "K7-skuska", "stav": stav, "generacia": gen,
+            "zalozene": "2026-12-09T12:00:00+00:00", "plati_do": None, "spojene": "2026-12-09T12:00:00+00:00",
+            "posledne_volanie": None, "nahradene_cim": None}
+
+
+class ConsoleB1(unittest.TestCase):
+    def gateway(self, answer):
+        gw = FakeGateway(answer)
+        self.addCleanup(gw.close)
+        patcher = mock.patch.object(bot_connect, "SOCKET", gw.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return gw
+
+    def test_types_list_three_languages_and_no_public_address_needed(self):
+        for lang, label in (("sk", "Grok v Nexuse"), ("cs", "Grok v Nexusu"), ("en", "Grok in Nexus")):
+            item = bot_connect.TYPES[lang][-1]
+            self.assertEqual(item, {"id": "grok-nexus", "label": label, "needs_texts": False, "needs_public_address": False})
+        self.assertEqual(set(bot_connect.B1_LIMIT), {"sk", "cs", "en"})
+        for lang in ("sk", "cs", "en"):
+            self.assertEqual(set(bot_connect.B1_LIMIT[lang]), set(bot_connect.B1_LIMIT["sk"]))
+
+    def test_create_grok_nexus_without_public_address(self):
+        def answer(r):
+            if r["op"] == "stav":
+                return {"ok": True, "verejna": "", "pripojenia": []}
+            self.assertEqual((r["op"], r["typ"], r["texty"]), ("zaloz", "grok-nexus", None))
+            return {"ok": True, "identita": r["meno"], "pripojenie": "con_00000000000000a1", "generacia": 1, "stav": "spojene",
+                    "vnutorne": True, "plati_do": None}
+        gw = self.gateway(answer)
+        store = FakeStore({})
+        status, body = bot_connect.post(store, 1000, {"action": "create", "request_id": str(uuid.uuid4()), "type": "grok-nexus",
+                                                      "name": "iris", "level_id": LEVEL})
+        self.assertEqual(status, 201)
+        self.assertEqual(body, {"connection_id": "con_00000000000000a1", "generation": 1, "name": "iris", "type": "grok-nexus",
+                                "state": "connected"})
+        self.assertEqual([r["op"] for r in gw.requests], ["zaloz"])   # no public address check for a bot in Nexus
+        status, body = bot_connect.post(store, 1000, {"action": "create", "request_id": str(uuid.uuid4()), "type": "mcp",
+                                                      "name": "vonku", "level_id": LEVEL})
+        self.assertEqual((status, body), (409, {"error": "no_public_address"}))
+
+    def test_replay_returns_same_bot_without_texts_flag(self):
+        self.gateway(lambda r: {"ok": True, "uz_vydane": True, "identita": "iris", "pripojenie": "con_00000000000000a1",
+                                "generacia": 1, "stav": "spojene", "plati_do": None})
+        status, body = bot_connect.post(FakeStore({}), 1000, {"action": "create", "request_id": str(uuid.uuid4()),
+                                                              "type": "grok-nexus", "name": "iris", "level_id": LEVEL})
+        self.assertEqual((status, body["state"]), (200, "connected"))
+        self.assertNotIn("texts_already_issued", body)
+
+    def test_refresh_and_disconnect_without_public_address(self):
+        def answer(r):
+            if r["op"] == "stav":
+                return {"ok": True, "verejna": "", "pripojenia": [row("iris", "odvolane", 2)]}
+            if r["op"] == "obnov":
+                self.assertIsNone(r["texty"])
+                return {"ok": True, "nove": [{"pripojenie": "con_00000000000000b2", "generacia": 3, "vnutorne": True}]}
+            return {"ok": True, "jadro": "oznamene"}
+        self.gateway(answer)
+        store = FakeStore({"iris": "grok-nexus"})
+        status, body = bot_connect.post(store, 1000, {"action": "refresh", "request_id": str(uuid.uuid4()),
+                                                      "connection_id": "con_00000000000000a1", "generation": 2})
+        self.assertEqual((status, body["generation"], body["state"], body["replaces"]), (201, 3, "connected", "con_00000000000000a1"))
+        self.assertNotIn("texts", body)
+
+    def test_stale_generation_maps_to_409(self):
+        self.gateway(lambda r: {"ok": True, "verejna": "", "pripojenia": [row("iris")]} if r["op"] == "stav"
+                     else {"ok": False, "chyba": "stara-generacia"})
+        status, body = bot_connect.post(FakeStore({"iris": "grok-nexus"}), 1000,
+                                        {"action": "disconnect", "request_id": str(uuid.uuid4()),
+                                         "connection_id": "con_00000000000000a1", "generation": 5})
+        self.assertEqual((status, body), (409, {"error": "stale_generation"}))
+
+    def test_card_shows_limit_sentence_reset_and_step(self):
+        from datetime import datetime
+        reset = datetime(2026, 12, 14, 8, 0)
+        rows = [dict(name="iris", allowed=0, direct_only=0, code="strop_bota", bot_used=20.0, bot_cap=20.0, weight=1,
+                     profile_version=2, profile_sha256="b" * 64, loaded_version=1, loaded_sha256="a" * 64, share_pct=40,
+                     split_mode="equal", used_pct=50.0, resets_at=reset, measured_at=reset, bots_used=30.0),
+                dict(name=None, allowed=None, direct_only=None, code=None, bot_used=None, bot_cap=None, weight=None,
+                     profile_version=None, profile_sha256=None, loaded_version=None, loaded_sha256=None, share_pct=40,
+                     split_mode="equal", used_pct=50.0, resets_at=reset, measured_at=reset, bots_used=30.0)]
+        self.gateway(lambda r: {"ok": True, "verejna": "", "pripojenia": [row("iris")]})
+        status, body = bot_connect.get(FakeStore({"iris": "grok-nexus"}, rows), 1000, "lang=sk")
+        self.assertEqual(status, 200)
+        bot = body["bots"][0]
+        self.assertEqual(bot["state"], "connected")
+        self.assertEqual(bot["limit"]["code"], "strop_bota")
+        self.assertIn("14. 12. 2026 08:00 UTC", bot["limit"]["message"])
+        self.assertTrue(bot["limit"]["step"])
+        self.assertIn("verzie 1", bot["profile"]["message"])
+        self.assertEqual(body["b1"]["share_pct"], 40)
+        self.assertEqual([t["id"] for t in body["types"]], ["grok-bot", "mcp", "grok-nexus"])
+
+    def test_card_status_with_driver_decimals_is_json(self):
+        # MariaDB types the UNION columns of owner_b1_status: the driver may return DECIMAL (QA R6a3e, 11. 12.)
+        from datetime import datetime
+        from decimal import Decimal
+        reset = datetime(2026, 12, 14, 8, 0)
+        rows = [dict(name="iris", allowed=1, direct_only=0, code="ok", bot_used=Decimal("2.5"), bot_cap=Decimal("20.0"),
+                     weight=Decimal("3"), profile_version=Decimal("2"), profile_sha256="b" * 64, loaded_version=Decimal("2"),
+                     loaded_sha256="b" * 64, share_pct=Decimal("40"), split_mode="weight", used_pct=Decimal("12.5"),
+                     resets_at=reset, measured_at=reset, bots_used=Decimal("2.5")),
+                dict(name=None, allowed=None, direct_only=None, code=None, bot_used=None, bot_cap=None, weight=None,
+                     profile_version=None, profile_sha256=None, loaded_version=None, loaded_sha256=None,
+                     share_pct=Decimal("40"), split_mode="weight", used_pct=Decimal("12.5"), resets_at=reset,
+                     measured_at=reset, bots_used=Decimal("2.5"))]
+        self.gateway(lambda r: {"ok": True, "verejna": "", "pripojenia": [row("iris")]})
+        status, body = bot_connect.get(FakeStore({"iris": "grok-nexus"}, rows), 1000, "lang=sk")
+        self.assertEqual(status, 200)
+        out = json.loads(json.dumps(body))
+        self.assertEqual(out["bots"][0]["profile"], {"version": 2, "loaded_version": 2, "weight": 3})
+        self.assertEqual((out["b1"]["share_pct"], out["b1"]["used_pct"], out["b1"]["bots_used_pct"]), (40, 12.5, 2.5))
+
+    def test_card_blocks_when_limit_state_unavailable(self):
+        self.gateway(lambda r: {"ok": True, "verejna": "", "pripojenia": [row("iris")]})
+        store = FakeStore({"iris": "grok-nexus"}, signal="b1_nedostupne")
+        store.status_rows = None
+        with mock.patch.object(bot_connect, "_b1_call", side_effect=bot_connect._B1Error("b1_nedostupne")):
+            status, body = bot_connect.get(store, 1000, "lang=en")
+        self.assertEqual(body["bots"][0]["limit"]["code"], "nedostupne")
+        self.assertFalse(body["bots"][0]["limit"]["allowed"])
+
+    def test_owner_limit_and_profile_actions(self):
+        store = FakeStore({"iris": "grok-nexus", "vonku": "mcp"})
+        rid = str(uuid.uuid4())
+        self.assertEqual(bot_connect.post(store, 1000, {"action": "limits", "request_id": rid, "share_pct": 81, "split_mode": "equal"}),
+                         (422, {"error": "invalid_limit"}))
+        self.assertEqual(bot_connect.post(store, 1000, {"action": "limits", "request_id": rid, "share_pct": True, "split_mode": "equal"}),
+                         (422, {"error": "invalid_limit"}))
+        self.assertEqual(bot_connect.post(store, 1000, {"action": "limits", "request_id": rid, "share_pct": 30, "split_mode": "weight"}),
+                         (200, {"share_pct": 30, "split_mode": "weight"}))
+        self.assertIn(("CALL owner_b1_set_limit(%s,%s,%s)", (1000, 30, "weight")), store.calls)
+        self.assertEqual(bot_connect.post(store, 1000, {"action": "profile", "request_id": rid, "name": "vonku", "version": 1,
+                                                        "role": "r", "instructions": ""})[0], 422)
+        status, body = bot_connect.post(store, 1000, {"action": "profile", "request_id": rid, "name": "iris", "version": 1,
+                                                      "role": "Asistent", "instructions": "Odpovedaj stručne."})
+        self.assertEqual((status, body["version"]), (200, 2))
+        stale = FakeStore({"iris": "grok-nexus"}, signal="stara_verzia")
+        self.assertEqual(bot_connect.post(stale, 1000, {"action": "profile", "request_id": rid, "name": "iris", "version": 1,
+                                                        "role": "Asistent", "instructions": ""}), (409, {"error": "stale_version"}))
+        foreign = FakeStore({"iris": "grok-nexus"}, signal="nepovolene_uid")
+        self.assertEqual(bot_connect.post(foreign, 1, {"action": "limits", "request_id": rid, "share_pct": 10, "split_mode": "equal"}),
+                         (403, {}))
+
+    def test_only_profile_may_use_the_larger_body(self):
+        def handler(body):
+            raw = json.dumps(body).encode()
+            headers = mock.MagicMock()
+            headers.get_all.return_value = [str(len(raw))]
+            headers.get_content_type.return_value = "application/json"
+            headers.__contains__ = lambda self, k: False
+            return SimpleNamespace(headers=headers, rfile=io.BytesIO(raw))
+        big = "x" * 5000
+        with self.assertRaises(ValueError):
+            bot_connect._read(handler({"action": "limits", "pad": big}))
+        self.assertEqual(bot_connect._read(handler({"action": "profile", "instructions": big[:3900] + "é" * 90}))["action"], "profile")
+
+
+PROFILE = {"version": 1, "role": "bot-zakladny", "instructions": "",
+           "sha256": hashlib.sha256(b"bot-zakladny\n").hexdigest()}
+
+
+class FakeLink:
+    def __init__(self, setup, inbox, fail_reply=None):
+        self.setup, self.inbox, self.fail_reply, self.calls = setup, inbox, fail_reply, []
+
+    def line(self):
+        return self.setup
+
+    def write(self, value):
+        self.calls.append(("write", value))
+
+    def call(self, nazov, /, **args):
+        self.calls.append((nazov, args))
+        if nazov == "hub_inbox":
+            return {"spravy": self.inbox}
+        if nazov == "hub_reply" and self.fail_reply:
+            raise runner.ToolError(self.fail_reply)
+        if nazov == "hub_reply":
+            return {"odoslane": "msg_x", "ack_povodnej": True}
+        return {"ok": True}
+
+
+class BotProcess(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(runner.model, "odpovedz", lambda setup, prompt: "Odpoveď na: " + prompt.splitlines()[-3])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_profile_hash_must_match_db_formula(self):
+        # SHA2(CONCAT_WS(CHAR(10),role,instructions),256) in b1-grok-nexus.sql
+        self.assertTrue(runner.profile_ok(PROFILE))
+        self.assertFalse(runner.profile_ok(dict(PROFILE, instructions="zmena")))
+        self.assertEqual(runner.serve(FakeLink({"profil": dict(PROFILE, sha256="0" * 64)}, [])), (0, "profil_neplatny"))
+
+    def test_answers_each_message_once_with_idempotency_key(self):
+        link = FakeLink({"profil": PROFILE, "len_priame": False}, [{"id": "msg_a", "od": "ceo", "text": "Ahoj"},
+                                                                    {"id": "msg_b", "od": "eunomia", "text": "Čau"}])
+        self.assertEqual(runner.serve(link), (2, "ok"))
+        replies = [args for name, args in link.calls if name == "hub_reply"]
+        self.assertEqual([r["idempotency_key"] for r in replies], ["b1-msg_a", "b1-msg_b"])
+        self.assertNotIn("hub_ack", [n for n, _ in link.calls])   # hub_reply acknowledged both
+
+    def test_direct_only_from_80_percent(self):
+        link = FakeLink({"profil": PROFILE, "len_priame": True}, [{"id": "msg_a", "od": "eunomia", "text": "Čau"},
+                                                                   {"id": "msg_b", "od": "ceo", "text": "Ahoj"}])
+        self.assertEqual(runner.serve(link), (1, "ok"))
+        self.assertEqual([a["message_id"] for n, a in link.calls if n == "hub_reply"], ["msg_b"])
+
+    def test_already_answered_message_is_only_acknowledged(self):
+        link = FakeLink({"profil": PROFILE}, [{"id": "msg_a", "od": "ceo", "text": "Ahoj"}], fail_reply="konflikt_idempotencie")
+        self.assertEqual(runner.serve(link), (0, "ok"))
+        self.assertIn(("hub_ack", {"bot": "nexus", "message_id": "msg_a"}), link.calls)
+
+    def test_model_failure_leaves_message_unacknowledged(self):
+        def fail(setup, prompt):
+            raise runner.model.Failure("grok_zlyhal")
+        with mock.patch.object(runner.model, "odpovedz", fail):
+            link = FakeLink({"profil": PROFILE}, [{"id": "msg_a", "od": "ceo", "text": "Ahoj"}])
+            self.assertEqual(runner.serve(link), (0, "grok_zlyhal"))
+        self.assertEqual([n for n, _ in link.calls], ["bot_register", "hub_inbox"])
+
+
+class FakeDb:
+    def __init__(self, queue, admission):
+        self.queue, self.admission, self.calls = queue, admission, []
+
+    def call(self, sql, args=()):
+        self.calls.append((sql, args))
+        if sql.startswith("CALL b1_bot_queue"):
+            return self.queue
+        if sql.startswith("CALL b1_bot_admission"):
+            return [self.admission[args[0]]]
+        return []
+
+
+def queue_row(aid, name, cid, head=1, head_owner=1):
+    return {"identity_id": aid, "agent_key": name, "connection_id": cid, "generation": 1, "head_any": head,
+            "head_owner": head_owner, "profile_version": 1, "profile_sha256": PROFILE["sha256"], "role_text": "bot-zakladny",
+            "instructions": ""}
+
+
+def admitted(allowed=True, direct=False, code="ok"):
+    from datetime import datetime
+    return {"allowed": allowed, "direct_only": direct, "code": code, "used_pct": 10.0, "resets_at": datetime(2026, 12, 14),
+            "measured_at": datetime(2026, 12, 9)}
+
+
+STUB = ("import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.dirname(script))\n"
+        "import grok_nexus_model as m\nm.odpovedz=lambda setup,prompt:'Odpoveď '+setup['identita']\n"
+        "runpy.run_path(script,run_name='__main__')")
+
+
+class LauncherB1(unittest.TestCase):
+    """The real Launcher and the real bot process (child, same uid here); the model is the stub above."""
+
+    def make(self, queue, admission, gateway_answer):
+        self.requests = []
+
+        def fake_gateway(request, path=None, timeout=60):
+            self.requests.append(request)
+            answer = gateway_answer(request)
+            if not answer.get("ok"):
+                raise spustac.GatewayError(answer.get("chyba"))
+            return answer
+
+        def fake_spawn(entry, argv, env):
+            # The bot refuses root (grok_nexus_bot_identity). As root (QA container) the child gets an unprivileged
+            # uid as the real launcher gives it the holder's uid; stderr is a pipe as in launcher.spawn.
+            drop = dict(user=65534, group=65534, extra_groups=[]) if os.getuid() == 0 else {}
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     env=dict(env, PATH="/usr/bin:/bin"), bufsize=0, cwd="/", **drop)
+            return child
+
+        for name, value in (("gateway", fake_gateway),):
+            patcher = mock.patch.object(spustac, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name, value in (("spawn", fake_spawn), ("stop", lambda child: (child.wait(10), child.stdin.close(), child.stdout.close(), child.stderr.close()))):
+            patcher = mock.patch.object(spustac.launcher, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        entry = SimpleNamespace(pw_dir="/nonexistent", pw_name="holder", pw_uid=os.getuid(), pw_gid=os.getgid())
+        runner_argv = [sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--",
+                       sys.executable, "-I", "-B", "-c", STUB, str(ROOT / "foundation/grok_nexus_bot.py")]
+        self.db = FakeDb(queue, admission)
+        return spustac.Launcher(entry, {"account": 1, "owner_state": "/nonexistent"}, self.db, runner=runner_argv)
+
+    def test_each_bot_calls_tools_only_with_its_own_grant(self):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"},
+                {"pripojenie": "con_00000000000000b1", "generacia": 1, "identita": "grok-bot", "identita_id": "idt_b"}]
+        inbox = {"con_00000000000000a1": [{"id": "msg_a", "od": "ceo", "text": "Pre Iris"}],
+                 "con_00000000000000b1": [{"id": "msg_b", "od": "ceo", "text": "Pre Grok-bot"}]}
+        tokens = {}
+
+        def answer(r):
+            if r["op"] == "zoznam":
+                return {"ok": True, "pripojenia": live}
+            if r["op"] == "grant":
+                tokens[r["pripojenie"]] = "t-" + r["pripojenie"]
+                return {"ok": True, "token": tokens[r["pripojenie"]]}
+            if r["op"] == "nastroj":
+                self.assertEqual(r["token"], tokens[r["pripojenie"]])
+                if r["nazov"] == "hub_inbox":
+                    return {"ok": True, "vysledok": {"spravy": inbox[r["pripojenie"]]}}
+                if r["nazov"] == "hub_reply":
+                    return {"ok": True, "vysledok": {"ack_povodnej": True}}
+                return {"ok": True, "vysledok": {}}
+            return {"ok": True}
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1"), queue_row("idt_b", "grok-bot", "con_00000000000000b1")],
+                         {"idt_a": admitted(), "idt_b": admitted()}, answer)
+        self.assertTrue(work.cycle())
+        self.assertTrue(work.cycle())
+        replies = [(r["pripojenie"], r["args"]["message_id"], r["args"]["text"]) for r in self.requests
+                   if r.get("op") == "nastroj" and r["nazov"] == "hub_reply"]
+        self.assertEqual(sorted(replies), [("con_00000000000000a1", "msg_a", "Odpoveď iris"),
+                                           ("con_00000000000000b1", "msg_b", "Odpoveď grok-bot")])
+        usage = [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_usage_record")]
+        self.assertEqual(sorted(a[0] for a in usage), ["idt_a", "idt_b"])
+        self.assertTrue(all(a[4] == 1 for a in usage))
+        loaded = [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_profile_loaded")]
+        self.assertEqual(sorted((a[0], a[1], a[2]) for a in loaded), [("idt_a", 1, PROFILE["sha256"]), ("idt_b", 1, PROFILE["sha256"])])
+
+    def test_early_bot_end_keeps_the_reason_as_code(self):
+        """Doplnok 3: a bot that ends before its first line leaves a code from its stderr, never its text."""
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        cases = (("import sys\nsys.stderr.write('grok_nexus_bot_identity\\n')\nsys.exit(75)", "grok_nexus_bot_identity"),
+                 ("import modul_ktory_neexistuje_b1", "bot_exc_ModuleNotFoundError"),
+                 ("import os\nos._exit(3)", "bot_exit_3"))
+        for code, expected in cases:
+            with self.subTest(expected=expected):
+                work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                                 lambda r: {"ok": True, "pripojenia": live} if r["op"] == "zoznam" else {"ok": True, "token": "t"})
+                work.runner = [sys.executable, "-I", "-B", "-c", code]
+                out = io.StringIO()
+                with mock.patch("sys.stdout", out):
+                    self.assertTrue(work.cycle())
+                finished = [json.loads(x) for x in out.getvalue().splitlines() if '"bot_finished"' in x]
+                self.assertEqual([f["code"] for f in finished], [expected])
+                self.assertNotIn("Traceback", out.getvalue())
+
+    def test_bot_without_unix_socket_filter_does_not_run(self):
+        """Doplnok 2: started without grok_nexus_seccomp.py the bot refuses to run (fail closed)."""
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                         lambda r: {"ok": True, "pripojenia": live} if r["op"] == "zoznam" else {"ok": True, "token": "t"})
+        work.runner = [sys.executable, "-I", "-B", "-c", STUB, str(ROOT / "foundation/grok_nexus_bot.py")]
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertTrue(work.cycle())
+        finished = [json.loads(x) for x in out.getvalue().splitlines() if '"bot_finished"' in x]
+        self.assertEqual([(f["code"], f["answers"]) for f in finished], [("grok_nexus_bot_unix_socket", 0)])
+        self.assertFalse(any(r.get("op") == "nastroj" for r in self.requests))
+
+    def variant_run(self, variant):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                         lambda r: {"ok": True, "pripojenia": live} if r["op"] == "zoznam" else {"ok": True, "token": "t"})
+        out = io.StringIO()
+        with mock.patch.object(spustac, "BINDING_VARIANT", variant), mock.patch("sys.stdout", out):
+            ran = work.cycle()
+        return ran, [json.loads(x) for x in out.getvalue().splitlines()]
+
+    def test_variant_a_default_runs_without_binding_row(self):
+        self.assertEqual(spustac.BINDING_VARIANT, "A")
+        self.assertIsNone(spustac.binding_key("nx-holder", "iris"))
+        ran, events = self.variant_run("A")
+        self.assertTrue(ran)
+        self.assertIn("bot_started", [e["event"] for e in events])
+        self.assertIn({"op": "grant", "pripojenie": "con_00000000000000a1", "generacia": 1}, self.requests)
+
+    def test_variant_b_fails_closed_until_own_view(self):
+        ran, events = self.variant_run("B")
+        self.assertFalse(ran)
+        self.assertEqual(events, [{"event": "bot_waits", "agent": "iris", "code": "variant_b_bez_pohladu"}])
+        self.assertFalse(any(r.get("op") in ("grant", "nastroj") for r in self.requests))
+        self.assertFalse(any(sql.startswith("CALL b1_bot_admission") for sql, _ in self.db.calls))
+        with self.assertRaises(spustac.VariantError) as unknown:
+            spustac.binding_key("nx-holder", "iris", "C")
+        self.assertEqual(unknown.exception.code, "variant_neznamy")
+
+    def test_limit_refusal_starts_no_bot(self):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
+                         {"idt_a": admitted(False, code="strop_bota")}, lambda r: {"ok": True, "pripojenia": live})
+        self.assertFalse(work.cycle())
+        self.assertFalse(any(r.get("op") == "grant" for r in self.requests))
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1", head_owner=None)],
+                         {"idt_a": admitted(True, True, "len_priame")}, lambda r: {"ok": True, "pripojenia": live})
+        self.assertFalse(work.cycle())
+        self.assertFalse(any(r.get("op") == "grant" for r in self.requests))
+
+    def test_unknown_connection_is_announced_not_run(self):
+        live = [{"pripojenie": "con_00000000000000c3", "generacia": 3, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                         lambda r: {"ok": True, "pripojenia": live})
+        self.assertFalse(work.cycle())
+        self.assertEqual([r["op"] for r in self.requests], ["zoznam", "zverejni"])
+
+    def test_revoked_grant_stops_and_backs_off(self):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+
+        def answer(r):
+            if r["op"] == "zoznam":
+                return {"ok": True, "pripojenia": live}
+            if r["op"] == "grant":
+                return {"ok": True, "token": "t"}
+            return {"ok": False, "chyba": "grant-neplati"}
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()}, answer)
+        self.assertTrue(work.cycle())
+        self.assertIn("idt_a", work.backoff)
+        self.assertFalse(work.cycle())   # not woken again at once
+
+
+PROBE = r"""
+import errno, json, socket, sys
+out = {}
+for name in sys.argv[1:]:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(name)
+        out[name] = "connected"
+    except OSError as e:
+        out[name] = errno.errorcode.get(e.errno, str(e.errno))
+for kind, label in ((socket.SOCK_STREAM, "pair_stream"), (socket.SOCK_DGRAM, "pair_dgram")):
+    try:
+        a, b = socket.socketpair(socket.AF_UNIX, kind); a.close(); b.close(); out[label] = "ok"
+    except OSError as e:
+        out[label] = errno.errorcode.get(e.errno, str(e.errno))
+try:
+    socket.socket(socket.AF_INET, socket.SOCK_STREAM).close(); out["inet"] = "ok"
+except OSError as e:
+    out["inet"] = errno.errorcode.get(e.errno, str(e.errno))
+try:
+    out["dns"] = "ok" if socket.getaddrinfo("localhost", 443, type=socket.SOCK_STREAM) else "empty"
+except OSError as e:
+    out["dns"] = type(e).__name__
+print(json.dumps(out, sort_keys=True))
+"""
+
+
+class IsolationB1(unittest.TestCase):
+    """Doplnok 2: the bot process (here the same uid as the listening sockets) reaches no unix socket."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="b1-izolacia-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        # paths shaped like the real ones: MariaDB and the holder's MCP socket (synthetic, in a temporary dir)
+        self.paths = [root / "run/mysqld/mysqld.sock", root / ("run/user/%d/redimo-nexus-mcp.sock" % os.getuid())]
+        for path in self.paths:
+            path.parent.mkdir(parents=True)
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(path))
+            listener.listen(8)
+            self.addCleanup(listener.close)
+
+    def probe(self, filtered):
+        wrap = [sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--"] if filtered else []
+        # as root (QA container) the probe runs unprivileged, as the bot does under the holder's uid
+        drop = dict(user=65534, group=65534, extra_groups=[]) if os.getuid() == 0 else {}
+        if drop:
+            for path in self.paths:
+                os.chmod(path, 0o777)
+                for folder in (path.parent, *path.parent.parents):
+                    if str(folder).startswith(tempfile.gettempdir() + "/b1-izolacia-"):
+                        os.chmod(folder, 0o755)
+        done = subprocess.run(wrap + [sys.executable, "-I", "-B", "-c", PROBE] + [str(p) for p in self.paths],
+                              capture_output=True, timeout=30, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                              cwd="/", **drop)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        return json.loads(done.stdout)
+
+    def test_without_filter_the_test_sockets_are_reachable(self):
+        seen = self.probe(False)
+        self.assertEqual([seen[str(p)] for p in self.paths], ["connected", "connected"])
+
+    def test_filter_refuses_db_and_mcp_sockets_and_keeps_network(self):
+        seen = self.probe(True)
+        self.assertEqual([seen[str(p)] for p in self.paths], ["EACCES", "EACCES"])
+        self.assertEqual((seen["pair_stream"], seen["pair_dgram"]), ("ok", "EACCES"))
+        self.assertEqual((seen["inet"], seen["dns"]), ("ok", "ok"))
+
+    def test_filter_program_and_wrapper_usage(self):
+        import grok_nexus_seccomp as sc
+        raw = sc.program()
+        self.assertEqual(len(raw) % 8, 0)
+        self.assertLess(len(raw) // 8, 64)
+        done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--", "relative"],
+                              capture_output=True, timeout=30)
+        self.assertEqual((done.returncode, done.stderr.strip()), (64, b"grok_nexus_seccomp_usage"))
+        self.assertEqual(spustac.RUNNER[:len(spustac.SECCOMP)], spustac.SECCOMP)
+        self.assertEqual(spustac.SECCOMP[3], str(ROOT / "foundation/grok_nexus_seccomp.py"))
+
+
+class Static(unittest.TestCase):
+    def test_migration_appended_and_existing_units_unchanged(self):
+        manifest = json.loads((ROOT / "foundation/schema-migrations.json").read_text())
+        units = manifest["units"]
+        self.assertEqual(units[-1]["id"], "0089")
+        self.assertEqual(units[-1]["file"], "b1-grok-nexus.sql")
+        for unit in units:
+            data = (ROOT / "foundation" / unit["file"]).read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), unit["sha256"], unit["file"])
+        self.assertEqual(len({u["id"] for u in units}), len(units))
+
+    def test_no_redimo_dependency_and_no_manager_login(self):
+        for name in ("foundation/b1-grok-nexus.sql", "foundation/grok_nexus_spustac.py", "foundation/grok_nexus_bot.py",
+                     "foundation/grok_nexus_model.py", "foundation/grokbot-grok-nexus.unit"):
+            # statements only: comments and docstrings may name what B1 deliberately does not use
+            text = "\n".join(line for line in (ROOT / name).read_text().splitlines()
+                             if not line.lstrip().startswith(("--", "#")))
+            if name.endswith(".py"):
+                import ast
+                tree = ast.parse(text)
+                docs = [ast.get_docstring(node, clean=False) for node in ast.walk(tree)
+                        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef))]
+                for doc in filter(None, docs):
+                    text = text.replace(doc, "")
+            for forbidden in ("192.168.", "x-hub", "X-Hub", ".230", "task_agent_binding", "-grok'", "api.x.ai", "XAI_API_KEY="):
+                self.assertNotIn(forbidden, text, (name, forbidden))
+
+    def test_copies_of_gateway_in_release_match(self):
+        for name in ("brana_boti.py", "most.py", "texty.py", "ulozisko_brany.py"):
+            self.assertEqual((ROOT / "brana-botov" / name).read_bytes(), (ROOT / "foundation" / ("grokbot-k7-" + name)).read_bytes(), name)
+
+    def test_unit_hardening(self):
+        unit = (ROOT / "foundation/grokbot-grok-nexus.unit").read_text()
+        for line in ("NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP",
+                     "SecureBits=noroot noroot-locked", "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP XAI_API_KEY",
+                     "RestrictSUIDSGID=yes", "PrivateTmp=yes", "User=nexus-grok-nexus"):
+            self.assertIn(line, unit)
+        hidden = " ".join(x.split("=", 1)[1] for x in unit.splitlines() if x.startswith("InaccessiblePaths="))
+        self.assertIn("-/usr/bin/sh", hidden.split())
+        self.assertIn("-/var/lib/mysql", hidden.split())   # doplnok 2: no database files
+        for line in ("RestrictNamespaces=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"):
+            self.assertIn(line, unit)   # the seccomp filter adds to the unit, it weakens nothing
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

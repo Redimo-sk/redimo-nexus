@@ -1,0 +1,45 @@
+# Grok v Nexuse (B1, typ bota `grok-nexus`)
+
+Bot beží priamo v Nexuse na predplatnom Groka držiteľa. Nepotrebuje verejnú adresu, tunel, konektor na grok.com ani
+kopírovanie textov. Vlastník ho založí v karte botov: otvorí kartu, vyberie typ „Grok v Nexuse“ a meno, potvrdí
+(pri inej úrovni ešte vyberie úroveň).
+
+## Časti
+
+| Časť | Súbor | Úloha |
+|---|---|---|
+| Migrácia 0089 | `foundation/b1-grok-nexus.sql` | typ `grok-nexus`, profil bota s verziami, limity, fronta, účet `nexus-grok-nexus` |
+| Karta botov | `foundation/bot_connect.py`, `foundation/bot-connect.js` | založenie, odvolanie, obnova, podiel botov, pokyny, veta o limite |
+| Brána | `brana-botov/brana_boti.py` (+ kópia `foundation/grokbot-k7-brana_boti.py`) | vnútorné pripojenie s generáciou, socket `b1.sock`, granty |
+| Spúšťač | `foundation/grok_nexus_spustac.py`, `foundation/grokbot-grok-nexus.unit` (inštaluje ho install_grokbot.py ako redimo-nexus-grok-nexus.service) | budenie z DB fronty, prijatie limitu, beh bota pod UID držiteľa |
+| Proces bota | `foundation/grok_nexus_bot.py` | hub_inbox, hub_reply (kľúč idempotencie), hub_ack |
+| Izolácia bota | `foundation/grok_nexus_seccomp.py` | filter seccomp pred spustením bota: žiadny nový soket AF_UNIX (mysqld.sock, MCP a bridge sokety sú nedostupné), bot bez filtra odmietne bežať |
+| Hranica modelu | `foundation/grok_nexus_model.py` | jedna odpoveď Groka cez existujúci adaptér, bez nástrojov |
+
+## Totožnosť a grant
+
+- Každý bot má vlastnú identitu v jadre (`owner_create_bot`, rola `bot-zakladny`), vlastné pripojenie `con_…`
+  s generáciou v bráne a vlastnú reláciu Groka (UUID odvodené z identity). Riadok v `task_agent_binding` nemá
+  (variant A) a nikdy nepoužije login `<holder>-grok` manažéra.
+- Grant pripojenia vydáva brána len spúšťaču (`b1.sock`, SO_PEERCRED = účet `nexus-grok-nexus`, socket 0600 + ACL).
+  Grant je viazaný na pripojenie a generáciu, v stave brány je len sha256 a nový grant zruší starý.
+- Proces bota grant nikdy nedostane. Nástroje volá cez vlastnú rúru spúšťača a spúšťač k volaniu pridá grant
+  práve tohto bota. Bot A preto nemôže použiť grant bota B ani pod tým istým UID; brána navyše odmietne grant
+  cudzieho pripojenia (`cudzi-grant`) a jadro odmietne cudziu správu.
+
+## Odvolanie, obnova, reštart
+
+`disconnect` odvolá len dané pripojenie (generácia +1, jadro dostane odvolanie). Spoločné prihlásenie Groka v domove
+držiteľa (A1) sa nemení. `refresh` vytvorí nové vnútorné pripojenie, hneď spojené. Stav brány aj jadra je trvalý,
+reštart služieb ho nemení; spúšťač si po reštarte vezme nové granty.
+
+## Limity
+
+Podiel botov je predvolene 40 % týždenného čerpania (karta: 0–80 %), delený rovnomerne alebo váhou. Od 80 % celkového
+čerpania odpovedajú boti len na priame správy vlastníka, od 95 % sú zastavení. Bez čerstvého merania (najviac
+15 minút, jediné aktívne miesto Grok) sa bot nespustí a karta to povie. Spotreba sa meria v DB Nexusu
+(`seat_limit_window`) pred behom a po ňom. Platené čerpanie sa nikdy nezapína.
+
+## Samostatnosť
+
+Žiadna väzba na systémy Redima; inštancia funguje sama (pravidlo 132).

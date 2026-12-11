@@ -6,7 +6,7 @@ from pathlib import Path
 import stat
 import subprocess
 
-APP=Path("/opt/nexus-grokbot/f46f452c")
+APP=Path("/opt/nexus-grokbot/6723a7d6")
 SOURCE=Path(__file__).resolve().parent
 BRIDGE="grokbot-local-bridge"
 GATEWAY="grokbot-local-gateway"
@@ -26,7 +26,7 @@ def installed_result():
     try:
         _owned(RECEIPT)
         value=RECEIPT.read_bytes()
-        return value.decode("ascii").strip() if value in (b"customer_https_origin_required\n",b"failed\n",b"local_gateway_active\n",b"manual_gateway_kept\n") else None
+        return value.decode("ascii").strip() if value in (b"customer_https_origin_required\n",b"failed\n",b"local_gateway_active\n",b"local_gateway_internal\n",b"manual_gateway_kept\n") else None
     except (OSError,ValueError):
         return False
 def procs(unit):

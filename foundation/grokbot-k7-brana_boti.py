@@ -37,8 +37,13 @@ def _cele(meno, predvolene, od, do):
 
 PORT = _cele("NEXUS_BRANA_PORT", 8766, 1, 65535)
 VEREJNA = os.environ.get("NEXUS_BRANA_URL", "").strip().rstrip("/")
-if not VEREJNA:
+# B1 (boti grok-nexus v Nexuse) verejnu adresu nepotrebuju. S NEXUS_BRANA_BEZ_ADRESY=1 brana bezi bez verejneho HTTP
+# (len riadiaci socket a socket B1); botov grok-bot a mcp vtedy nezalozi ani neobnovi (bez-adresy).
+BEZ_ADRESY = not VEREJNA and os.environ.get("NEXUS_BRANA_BEZ_ADRESY") == "1"
+if not VEREJNA and not BEZ_ADRESY:
     sys.exit("NEXUS_BRANA_URL (verejna adresa brany) je povinna.")
+if BEZ_ADRESY:
+    VEREJNA = "https://brana-bez-adresy.invalid"   # len vnutorne (SDK); von sa nikdy nehlasi ani nepocuva
 try:
     VEREJNA = str(AnyHttpUrl(VEREJNA)).rstrip("/")
 except Exception:
@@ -79,6 +84,26 @@ if _konzola and (not re.fullmatch(r"[0-9]{1,10}", _konzola) or not 0 < int(_konz
     sys.exit("NEXUS_BRANA_KONZOLA_UID: UID sluzby konzoly (cele cislo, nie 0) alebo off.")
 KONZOLA_UID = int(_konzola) if _konzola else None
 MOST_TOKEN_SUBOR = os.environ.get("NEXUS_BRANA_MOST_TOKEN_SUBOR", "/run/redimo-nexus-brana-boti/most.token")
+# B1: spustac botov grok-nexus (ucet nexus-grok-nexus). Len on sa pripoji na socket B1 (SO_PEERCRED); grant bota drzi on
+# a brana, proces bota ho nikdy nedostane. "off" = vypnute; predvolene v rezime jadra ucet nexus-grok-nexus, ak existuje.
+TYP_B1 = "grok-nexus"
+B1_SOCK = os.environ.get("NEXUS_BRANA_B1_SOCK", "/run/redimo-nexus-brana-boti/b1.sock")
+_spustac = os.environ.get("NEXUS_BRANA_B1_SPUSTAC_UID", "").strip()
+if not _spustac and JADRO_NEXUS:
+    import pwd
+    try:
+        _spustac = str(pwd.getpwnam("nexus-grok-nexus").pw_uid)
+    except KeyError:
+        _spustac = ""
+if _spustac == "off":
+    _spustac = ""
+if _spustac and (not re.fullmatch(r"[0-9]{1,10}", _spustac) or not 0 < int(_spustac) < 2 ** 32
+                 or int(_spustac) == os.getuid() or int(_spustac) == KONZOLA_UID):
+    sys.exit("NEXUS_BRANA_B1_SPUSTAC_UID: UID spustaca B1 (cele cislo, nie 0, nie brana ani konzola) alebo off.")
+B1_SPUSTAC_UID = int(_spustac) if _spustac else None
+# nastroje, ktore smie bot grok-nexus volat (rola bot-zakladny: spravy citat, pisat, potvrdit; vlastna znacka)
+B1_NASTROJE = ("hub_inbox", "hub_reply", "hub_ack", "bot_register", "brana_navod")
+B1_MAX_RIADOK = 256 * 1024
 # adresa klienta: z hlavicky LEN ak priame spojenie prislo od doveryhodnej proxy (zoznam IP/sieti) a hlavicka je nastavena
 ADRESA_HLAVICKA = os.environ.get("NEXUS_BRANA_ADRESA_HLAVICKA", "").strip().lower()
 try:
@@ -168,6 +193,8 @@ class MostOdmietol(ValueError):
 PRIPOJENIE = contextvars.ContextVar("nexus_pripojenie", default=None)
 FORMULAR = contextvars.ContextVar("nexus_formular", default=None)
 OPERACIA = contextvars.ContextVar("nexus_operacia", default="")
+# B1: overeny kontext vnutorneho pripojenia (nastroj cez socket B1 od spustaca); inak kontext dava token OAuth
+VNUTORNY = contextvars.ContextVar("nexus_b1", default=None)
 UL = None   # Ulozisko (vytvori sa pri spusteni)
 
 
@@ -182,8 +209,10 @@ def _token():
 
 def kontext():
     """Overeny kontext volajuceho z tokenu: pripojenie, generacia, identita a uroven (mena aj stabilne id)."""
-    t = _token()
-    c = (t.claims or {}) if t else {}
+    c = VNUTORNY.get()
+    if c is None:
+        t = _token()
+        c = (t.claims or {}) if t else {}
     if not c.get("pripojenie") or not povolena(c.get("identita")):
         raise ChybaBrany("bez_pripojenia")
     return c
@@ -911,7 +940,7 @@ OPERACIE_RIADENIA = ("stav", "pripoj", "odvolaj", "obnov", "zaloz")
 OPERACIE_KONZOLY = ("stav", "zaloz", "odvolaj", "obnov")
 POZIADAVKA_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 UROVEN_ID_RE = re.compile(r"^lvl_[0-9a-f]{16}$")
-TYPY_BOTA = ("grok-bot", "mcp")
+TYPY_BOTA = ("grok-bot", "mcp", TYP_B1)
 # chyba mosta pri zalozeni bota -> stabilny kod riadenia
 MOST_ZALOZ = {"request_conflict": "ina-poziadavka", "meno_obsadene": "meno-obsadene", "zle_meno": "zle-meno",
               "zly_typ": "zly-typ", "neznama_uroven": "neznama-uroven", "nepovolene_uid": "nepovolene-uid",
@@ -948,7 +977,11 @@ async def riadenie_op(p, subjekt):
         return {"ok": False, "chyba": kod}
 
     async def zaloz_pripojenie(ur, identita, platnost, jazyk, typ):
-        """Nove pripojenie identity pod urovnou (jadro autorizuje connect). Adresa a texty idu len do odpovede."""
+        """Nove pripojenie identity pod urovnou (jadro autorizuje connect). Adresa a texty idu len do odpovede.
+        Typ grok-nexus (B1): vnutorne pripojenie bez adresy, hned spojene; grant dostane len spustac B1."""
+        vnutorne = typ == TYP_B1
+        if BEZ_ADRESY and not vnutorne:
+            return zle("bez-adresy")
         d = await jadro_autorizuj(subjekt, "connect", ur, identita)
         if not d["allowed"]:
             return zle(str(d.get("code") or "cudzia-uroven"))
@@ -956,14 +989,25 @@ async def riadenie_op(p, subjekt):
         pid, t = nove_id("con_"), time.time()
         with UL.transakcia() as db:
             db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
-                       "zdroj_hash) VALUES (?, ?, ?, ?, ?, ?, 'nove', 1, ?, ?, ?, ?)",
-                       (pid, _sha(kod), d["identity"]["name"], d["identity"]["id"], d["level"]["name"], d["level"]["id"], t + platnost, t,
-                        json.dumps(dict(subjekt, uroven=d["level"]["name"])), _sha(kanon(kod))))
-            cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True else None
+                       "zdroj_hash, spojene, klient) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                       (pid, _sha(kod), d["identity"]["name"], d["identity"]["id"], d["level"]["name"], d["level"]["id"],
+                        "spojene" if vnutorne else "nove", t + platnost, t,
+                        json.dumps(dict(subjekt, uroven=d["level"]["name"])), _sha(kanon(kod)), t if vnutorne else None,
+                        "nexus-b1" if vnutorne else None))
+            cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True and not vnutorne else None
             if cid:
                 db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
+            if vnutorne:
+                db.execute("INSERT INTO b1_pripojenia (pripojenie, identita_id, zalozene) VALUES (?, ?, ?)", (pid, d["identity"]["id"], t))
             UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, generacia=1, uroven_id=d["level"]["id"], identita_id=d["identity"]["id"],
-                                            platnost_s=platnost, verejny_klient=cid), pid)
+                                            platnost_s=platnost, verejny_klient=cid, vnutorne=vnutorne), pid)
+        if vnutorne:
+            with UL.citaj() as db:
+                r = db.execute("SELECT * FROM pripojenia WHERE id = ?", (pid,)).fetchone()
+            zverejnene = await b1_zverejni(r)
+            return {"ok": True, "identita": d["identity"]["name"], "uroven": d["level"]["name"], "pripojenie": pid,
+                    "identita_id": d["identity"]["id"], "uroven_id": d["level"]["id"], "generacia": 1, "stav": "spojene",
+                    "plati_do": None, "vnutorne": True, "jadro": "oznamene" if zverejnene else "neoznamene"}
         vys = {"ok": True, "adresa": kanon(kod), "identita": d["identity"]["name"], "uroven": d["level"]["name"], "pripojenie": pid,
                "identita_id": d["identity"]["id"], "uroven_id": d["level"]["id"], "generacia": 1,
                "plati_do": _iso(t + platnost), "platnost_s": platnost}
@@ -994,6 +1038,10 @@ async def riadenie_op(p, subjekt):
             if not isinstance(uroven_id, str) or not UROVEN_ID_RE.match(uroven_id):
                 return zle("neznama-uroven")
             jazyk, platnost = _jazyk(p.get("texty")), _platnost(p.get("platnost"))
+            if typ == TYP_B1:
+                jazyk = None   # bot v Nexuse nedostava ziadne texty ani adresu
+            elif BEZ_ADRESY:
+                return zle("bez-adresy")
             try:
                 b = await _poziadavka_mosta("POST", "/api/bots/create",
                                             {"X-Nexus-Most-Token": token_mosta(), "Content-Type": "application/json"},
@@ -1015,7 +1063,7 @@ async def riadenie_op(p, subjekt):
                     UL.audit("riadenie", dict(z, ok=True, opakovanie=True, identita_id=i["id"], pripojenie=r["id"]))
                     return {"ok": True, "uz_vydane": True, "identita": meno, "identita_id": i["id"], "uroven": u["name"],
                             "uroven_id": u["id"], "pripojenie": r["id"], "generacia": r["generacia"], "stav": stav_riadku(r),
-                            "plati_do": _iso(r["plati_do"])}
+                            "plati_do": None if typ == TYP_B1 else _iso(r["plati_do"])}
             return await zaloz_pripojenie(u["name"], meno, platnost, jazyk, typ)
 
         if not isinstance(ur, str) or (ur and not UROVEN_RE.match(ur)) or (op != "stav" and not ur):
@@ -1031,13 +1079,23 @@ async def riadenie_op(p, subjekt):
             with UL.citaj() as db:
                 riadky = [r for r in db.execute("SELECT * FROM pripojenia ORDER BY uroven, identita, zalozene") if r["uroven_id"] in vidno]
             UL.audit("riadenie", dict(z, ok=True, uroven_id=d["level"]["id"], pocet=len(riadky)))
-            return {"ok": True, "verejna": VEREJNA, "pripojenia": [_verejny_vypis(r, t, posl) for r in riadky]}
+            with UL.citaj() as db:
+                vnutorne = {x["pripojenie"] for x in db.execute("SELECT pripojenie FROM b1_pripojenia")}
+            vypis = []
+            for r in riadky:
+                v = _verejny_vypis(r, t, posl)
+                if r["id"] in vnutorne:
+                    v.update(vnutorne=True, plati_do=None)
+                vypis.append(v)
+            return {"ok": True, "verejna": "" if BEZ_ADRESY else VEREJNA, "pripojenia": vypis}
 
         if op == "pripoj":
             platnost = _platnost(p.get("platnost"))
             if not povolena(identita):
                 return zle("neznama-identita")
-            return await zaloz_pripojenie(ur, identita, platnost, _jazyk(p.get("texty")), p.get("typ") if p.get("typ") in TYPY_BOTA else "grok-bot")
+            # vnutorne pripojenie B1 vznika len pri zalozeni bota z konzoly a pri obnove, nie cez pripoj
+            return await zaloz_pripojenie(ur, identita, platnost, _jazyk(p.get("texty")),
+                                          p.get("typ") if p.get("typ") in ("grok-bot", "mcp") else "grok-bot")
 
         # odvolaj / obnov: kazde pripojenie autorizuje jadro zvlast (overeny subjekt, uroven, stabilne id a generacia pripojenia)
         platnost = _platnost(p.get("platnost")) if op == "obnov" else None
@@ -1089,12 +1147,17 @@ async def riadenie_op(p, subjekt):
             UL.audit("riadenie", dict(z, ok=True, jadro=jadro, pripojenia=[pid for pid, _ in odvolane]))
             return {"ok": True, "identita": identita, "pripojeni": len(odvolane), "zneplatnenych": n,
                     "jadro": "oznamene" if all(j == "oznamene" for j in jadro) else "neoznamene"}
-        nove, odvolane = [], []
+        nove, odvolane, nove_b1, bez_adresy = [], [], [], False
         typ = p.get("typ") if p.get("typ") in TYPY_BOTA else "grok-bot"
         with UL.transakcia() as db:
             for r, d in povolene:
                 x = db.execute("SELECT stav, generacia, nahradene_cim FROM pripojenia WHERE id = ?", (r["id"],)).fetchone()
                 if not x or x["generacia"] != r["generacia"] or x["nahradene_cim"]:
+                    continue
+                # vnutorne (B1) je pripojenie podla zaznamu brany, nie podla typu od volajuceho
+                b1 = db.execute("SELECT 1 FROM b1_pripojenia WHERE pripojenie = ?", (r["id"],)).fetchone() is not None
+                if BEZ_ADRESY and not b1:
+                    bez_adresy = True
                     continue
                 if x["stav"] in ("nove", "spojene"):
                     # cakajuce, vyprsane alebo spojene pripojenie: odvolanie a nahrada v jednej transakcii
@@ -1107,25 +1170,38 @@ async def riadenie_op(p, subjekt):
                     continue
                 kod, pid, t = secrets.token_urlsafe(32), nove_id("con_"), time.time()
                 db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
-                           "nahrada_za, zdroj_hash) VALUES (?, ?, ?, ?, ?, ?, 'nove', ?, ?, ?, ?, ?, ?)",
-                           (pid, _sha(kod), r["identita"], r["identita_id"], r["uroven"], r["uroven_id"], gen_nova, t + platnost, t,
-                            json.dumps(dict(subjekt, uroven=d["level"]["name"])), r["id"], _sha(kanon(kod))))
+                           "nahrada_za, zdroj_hash, spojene, klient) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (pid, _sha(kod), r["identita"], r["identita_id"], r["uroven"], r["uroven_id"], "spojene" if b1 else "nove",
+                            gen_nova, t + platnost, t, json.dumps(dict(subjekt, uroven=d["level"]["name"])), r["id"], _sha(kanon(kod)),
+                            t if b1 else None, "nexus-b1" if b1 else None))
                 db.execute("UPDATE pripojenia SET nahradene_cim = ? WHERE id = ?", (pid, r["id"]))
-                cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True else None
+                cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True and not b1 else None
                 if cid:
                     db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
+                if b1:
+                    db.execute("INSERT INTO b1_pripojenia (pripojenie, identita_id, zalozene) VALUES (?, ?, ?)", (pid, r["identita_id"], t))
+                    nove_b1.append(pid)
                 UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, nahrada_za=r["id"], generacia=gen_nova, uroven_id=d["level"]["id"],
                                                 zalozila_uroven_id=r["uroven_id"], identita_id=r["identita_id"], platnost_s=platnost,
-                                                odvolane_pred_obnovou=x["stav"] in ("nove", "spojene")), pid)
+                                                odvolane_pred_obnovou=x["stav"] in ("nove", "spojene"), vnutorne=b1), pid)
+                if b1:
+                    nove.append({"pripojenie": pid, "nahrada_za": r["id"], "generacia": gen_nova, "plati_do": None, "client_id": None,
+                                 "vnutorne": True})
+                    continue
                 n = {"adresa": kanon(kod), "pripojenie": pid, "nahrada_za": r["id"], "generacia": gen_nova, "plati_do": _iso(t + platnost),
                      "client_id": cid}
                 if jazyk:
                     n["texty"] = texty_pre_bota(jazyk, typ, kanon(kod), r["identita"], cid)
                 nove.append(n)
         if not nove:
-            return zle("zmenene-pripojenie")
+            return zle("bez-adresy" if bez_adresy else "zmenene-pripojenie")
         if odvolane:
             await dorucuj_odvolania(set(odvolane))
+        for pid in nove_b1:
+            # az po oznameni odvolania predchodcu: jadro prijme novu generaciu len za odvolanou starou
+            with UL.citaj() as db:
+                riadok = db.execute("SELECT * FROM pripojenia WHERE id = ?", (pid,)).fetchone()
+            await b1_zverejni(riadok)
         return {"ok": True, "identita": identita, "pripojeni": len(nove), "platnost_s": platnost, "nove": nove}
     except ChybaBrany as e:
         return zle(e.kod)
@@ -1139,6 +1215,7 @@ def _odvolaj_v(db, r, d, subjekt):
     db.execute("UPDATE pripojenia SET stav = 'odvolane', generacia = generacia + 1, odvolane = ?, odvolal = ? WHERE id = ?",
                (time.time(), json.dumps(dict(subjekt, uroven=d["level"]["name"], uroven_id=d["level"]["id"])), r["id"]))
     n = self_zahod(db, r["id"])
+    db.execute("DELETE FROM b1_granty WHERE pripojenie = ?", (r["id"],))   # grant bota B1 konci s pripojenim
     # oznamenie jadru je v tej istej transakcii ako lokalne odvolanie: po pade sa dorucuje znova (N1)
     db.execute("INSERT INTO cakajuce_odvolania (pripojenie, generacia, zalozene) VALUES (?, ?, ?) ON CONFLICT(pripojenie) "
                "DO UPDATE SET generacia = MAX(cakajuce_odvolania.generacia, excluded.generacia)",
@@ -1216,6 +1293,170 @@ async def vlastnik_server():
         os.umask(stara)
     os.chmod(VLASTNIK_SOCK, 0o660)
     return await asyncio.start_unix_server(vlastnik_spojenie, sock=s)
+
+
+# ---------- B1: socket spustaca botov grok-nexus ----------
+# Bot grok-nexus nema verejnu adresu ani token OAuth. Jeho vnutorne pripojenie (con_, generacia) zaklada a obnovuje
+# konzola cez riadiaci socket; grant na pripojenie vydava brana len spustacu B1 (SO_PEERCRED) a drzi ho len spustac.
+# Proces bota grant nikdy nedostane: jeho volania nastrojov idu cez vlastnu ruru spustaca, ktory k nim prida grant
+# prave toho bota. Grant je viazany na pripojenie aj generaciu (v stave len sha256); odvolanie alebo obnova ho zrusi.
+def _b1_riadok(db, pid):
+    """Vnutorne pripojenie B1 (riadok pripojenia) alebo None."""
+    return db.execute("SELECT p.* FROM pripojenia p JOIN b1_pripojenia b ON b.pripojenie = p.id WHERE p.id = ?", (pid,)).fetchone()
+
+
+def _b1_kontext(r):
+    return {"pripojenie": r["id"], "generacia": r["generacia"], "identita": r["identita"], "identita_id": r["identita_id"],
+            "uroven": r["uroven"], "uroven_id": r["uroven_id"], "seria": "b1", "klient": "nexus-b1"}
+
+
+async def b1_zverejni(r):
+    """Oznami jadru zive vnutorne pripojenie (k7_bot_context presence), aby mu vlastnik mohol pisat. True = jadro prijalo."""
+    if r is None or r["stav"] != "spojene":
+        return False
+    k = {key: r[key] for key in ("identita", "identita_id", "uroven", "uroven_id", "generacia")}
+    k["pripojenie"] = r["id"]
+    try:
+        await _poziadavka_mosta("GET", "/api/state", _hlavicky_mosta(k), timeout=5)
+        return True
+    except (MostOdmietol, ChybaBrany):
+        return False
+
+
+def _b1_nastroje():
+    return {"hub_inbox": hub_inbox, "hub_reply": hub_reply, "hub_ack": hub_ack, "bot_register": bot_register,
+            "brana_navod": brana_navod}
+
+
+async def b1_op(p, subjekt):
+    """Operacie spustaca B1. zoznam: zive vnutorne pripojenia. zverejni: oznamit jadru. grant: novy grant pripojenia
+    (viazany na pripojenie a generaciu, v stave len sha256; predosly grant toho pripojenia prestane platit).
+    nastroj: jedno volanie nastroja botom; grant musi patrit presne tomuto pripojeniu a jeho aktualnej generacii."""
+    op = p.get("op")
+    z = {"op": OPERACIA.get(), "operacia": op if op in ("zoznam", "zverejni", "grant", "nastroj") else "?", "subjekt": subjekt}
+
+    def zle(kod, pid=None, **kw):
+        UL.audit("b1", dict(z, ok=False, kod=kod, **kw), pid)
+        return {"ok": False, "chyba": kod}
+
+    if op == "zoznam":
+        with UL.citaj() as db:
+            riadky = list(db.execute("SELECT p.* FROM pripojenia p JOIN b1_pripojenia b ON b.pripojenie = p.id "
+                                     "WHERE p.stav = 'spojene' AND p.nahradene_cim IS NULL ORDER BY p.identita"))
+        return {"ok": True, "pripojenia": [{"pripojenie": r["id"], "generacia": r["generacia"], "identita": r["identita"],
+                                            "identita_id": r["identita_id"]} for r in riadky]}
+    if op not in ("zverejni", "grant", "nastroj"):
+        return zle("neznama-operacia")
+    pid = p.get("pripojenie")
+    if not isinstance(pid, str) or not re.fullmatch(r"con_[0-9a-f]{16}", pid):
+        return zle("zle-pripojenie")
+    try:
+        gen = _generacia(p.get("generacia"))
+    except ChybaBrany:
+        return zle("zla-generacia", pid)
+    with UL.citaj() as db:
+        r = _b1_riadok(db, pid)
+    if r is None or r["stav"] != "spojene" or r["nahradene_cim"] or (gen is not None and r["generacia"] != gen):
+        return zle("grant-neplati", pid)
+    if op == "zverejni":
+        return {"ok": await b1_zverejni(r)}
+    if op == "grant":
+        if gen is None:
+            return zle("zla-generacia", pid)
+        token = secrets.token_urlsafe(32)
+        with UL.transakcia() as db:
+            x = _b1_riadok(db, pid)
+            platne = x is not None and x["stav"] == "spojene" and x["generacia"] == gen and not x["nahradene_cim"]
+            if platne:
+                db.execute("INSERT OR REPLACE INTO b1_granty (pripojenie, generacia, token_hash, vydane) VALUES (?, ?, ?, ?)",
+                           (pid, gen, _sha(token), time.time()))
+                UL.audit_v(db, "b1", dict(z, ok=True, pripojenie=pid, generacia=gen, identita_id=x["identita_id"]), pid)
+        if not platne:
+            return zle("grant-neplati", pid)
+        return {"ok": True, "token": token}
+    token, nazov, args = p.get("token"), p.get("nazov"), p.get("args")
+    if not isinstance(token, str) or not 20 <= len(token) <= 200:
+        return zle("cudzi-grant", pid)
+    with UL.citaj() as db:
+        g = db.execute("SELECT * FROM b1_granty WHERE token_hash = ?", (_sha(token),)).fetchone()
+    # grant patri presne tomuto pripojeniu a jeho aktualnej generacii; cudzi alebo stary grant nikdy neplati
+    if g is None or g["pripojenie"] != pid:
+        return zle("cudzi-grant", pid)
+    if g["generacia"] != r["generacia"]:
+        return zle("grant-neplati", pid)
+    if nazov not in B1_NASTROJE:
+        return zle("nepovoleny-nastroj", pid, nastroj=nazov if isinstance(nazov, str) and len(nazov) <= 40 else None)
+    if not isinstance(args, dict) or not all(isinstance(k, str) and re.fullmatch(r"[a-z_]{1,40}", k) for k in args):
+        return zle("zle-argumenty", pid)
+    tk, tp = VNUTORNY.set(_b1_kontext(r)), PRIPOJENIE.set({"id": r["id"], "ip": "b1", "kanon": None})
+    try:
+        vysledok = await _b1_nastroje()[nazov](**args)
+        return {"ok": True, "vysledok": vysledok}
+    except (ChybaBrany, MostOdmietol) as e:
+        return {"ok": False, "chyba": e.kod}
+    except TypeError:
+        return zle("zle-argumenty", pid)
+    finally:
+        VNUTORNY.reset(tk)
+        PRIPOJENIE.reset(tp)
+
+
+async def b1_spojenie(reader, writer):
+    """Socket B1: len spustac (SO_PEERCRED uid == B1_SPUSTAC_UID); jeden riadok JSON poziadavka, jeden riadok odpoved."""
+    znacka = OPERACIA.set(str(uuid.uuid4()))
+    try:
+        try:
+            s = writer.get_extra_info("socket")
+            pid, uid, gid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        except Exception:
+            pid = uid = gid = None
+        subjekt = {"uid": uid, "gid": gid, "pid": pid, "cez": "spustac-b1"}
+        if uid is None or B1_SPUSTAC_UID is None or uid != B1_SPUSTAC_UID:
+            UL.audit("b1", {"op": OPERACIA.get(), "ok": False, "kod": "nepovolene-uid", "subjekt": subjekt})
+            odp = {"ok": False, "chyba": "nepovolene-uid"}
+        else:
+            try:
+                riadok = await asyncio.wait_for(reader.readline(), 10)
+                if len(riadok) > B1_MAX_RIADOK or not riadok.endswith(b"\n"):
+                    raise ValueError
+                p = json.loads(riadok.decode("utf-8"))
+                if not isinstance(p, dict):
+                    raise ValueError
+            except Exception:
+                odp = {"ok": False, "chyba": "zla-poziadavka"}
+            else:
+                try:
+                    odp = await b1_op(p, subjekt)
+                except Exception as e:
+                    UL.audit("b1", {"op": OPERACIA.get(), "ok": False, "kod": "vnutorna-chyba", "trieda": e.__class__.__name__,
+                                    "subjekt": subjekt})
+                    odp = {"ok": False, "chyba": "vnutorna-chyba"}
+        writer.write(json.dumps(u8(odp), ensure_ascii=False).encode("utf-8") + b"\n")
+        await writer.drain()
+    except Exception:
+        pass
+    finally:
+        OPERACIA.reset(znacka)
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def b1_server():
+    try:
+        os.unlink(B1_SOCK)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stara = os.umask(0o177)
+    try:
+        s.bind(B1_SOCK)
+    finally:
+        os.umask(stara)
+    # 0600: spustac dostane pristup len cez ACL (grokbot-console-socket.py); nikto iny, ani UID drzitela
+    os.chmod(B1_SOCK, 0o600)
+    return await asyncio.start_unix_server(b1_spojenie, sock=s, limit=B1_MAX_RIADOK + 1)
 
 
 # ---------- nastroje ----------
@@ -1895,6 +2136,7 @@ async def hlavna():
     except Exception:
         pass
     vlastnik = await vlastnik_server()
+    b1 = await b1_server() if JADRO_NEXUS and B1_SPUSTAC_UID is not None else None
 
     async def cistic():
         # kazdych 30 s dorucovanie cakajucich odvolani jadru (aj tych spred restartu), kazdych 300 s cistenie
@@ -1921,14 +2163,20 @@ async def hlavna():
     server = uvicorn.Server(uvicorn.Config(Straz(mcp.streamable_http_app()), host="127.0.0.1", port=PORT, log_level="warning",
                                            access_log=False, proxy_headers=False, server_header=False))
     try:
-        await server.serve()
+        if BEZ_ADRESY:
+            await asyncio.Event().wait()   # bez verejnej adresy: len sockety (riadiaci a B1), ziadne HTTP
+        else:
+            await server.serve()
     finally:
         uloha.cancel()
         vlastnik.close()
-        try:
-            os.unlink(VLASTNIK_SOCK)
-        except OSError:
-            pass
+        if b1 is not None:
+            b1.close()
+        for cesta in (VLASTNIK_SOCK,) + ((B1_SOCK,) if b1 is not None else ()):
+            try:
+                os.unlink(cesta)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

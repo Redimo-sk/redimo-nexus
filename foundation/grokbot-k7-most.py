@@ -274,7 +274,7 @@ class UloziskoNexus(Ulozisko):
             raise Odmietnute("zle_telo", "zle id poziadavky")
         if not (isinstance(meno, str) and IDENTITA_RE.fullmatch(meno)):
             raise Odmietnute("zle_meno", "neplatna poziadavka", 422)
-        if typ not in ("grok-bot", "mcp"):
+        if typ not in ("grok-bot", "mcp", "grok-nexus"):
             raise Odmietnute("zly_typ", "neplatna poziadavka", 422)
         if not (isinstance(uroven_id, str) and STABILNE_ID_RE.fullmatch(uroven_id) and uroven_id.startswith("lvl_")):
             raise Odmietnute("neznama_uroven", "neznama uroven", 403)

@@ -31,10 +31,15 @@ class Services:
         (stage/"venv/pyvenv.cfg").write_bytes(b"fixture")
         with tempfile.TemporaryDirectory() as dest: g.wheels(source,Path(dest))
     def imports(self,*args,**kwargs): pass
-    def activate(self,changes,public):
+    def b1_account(self):
+        created=not getattr(self,"b1_user",False)
+        self.b1_user=True
+        return created
+    def activate(self,changes,public,inside=False):
         self.changes.append(changes.copy())
         self.active.add(g.UNITS[0][1])
-        if public: self.active.add(g.UNITS[1][1])
+        if public or inside: self.active.add(g.UNITS[1][1])
+        self.b1_enabled=True
 class Install(unittest.TestCase):
     def setUp(self):
         td=tempfile.TemporaryDirectory();self.addCleanup(td.cleanup)
@@ -94,6 +99,62 @@ class Install(unittest.TestCase):
         unit=self.root/"etc/systemd/system"/g.UNITS[0][1];unit.write_bytes(b"# owned by someone else\n")
         with self.assertRaises(g.InstallError): self.install()
         self.assertEqual(unit.read_bytes(),b"# owned by someone else\n")
+    def test_b1_launcher_installed_with_account_and_unit(self):
+        sysd=self.root/"etc/systemd/system"
+        self.assertEqual(self.install(),"customer_https_origin_required")
+        self.assertEqual((sysd/g.B1_UNIT).read_bytes(),(g.SOURCE/g.B1_SOURCE).read_bytes())
+        self.assertTrue(self.ops.b1_user and self.ops.b1_enabled)
+        self.assertTrue(self.ops.changes[-1]["b1"])
+        # the default configuration keeps the gateway off without an HTTPS origin (unchanged K7a contract)
+        self.assertNotIn(g.UNITS[1][1],self.ops.active)
+        self.assertEqual(self.install(),"customer_https_origin_required")
+        self.assertFalse(self.ops.changes[-1]["b1"])
+        (sysd/g.B1_UNIT).write_bytes(b"# changed by someone else\n")
+        with self.assertRaises(g.InstallError): self.install()
+        self.assertEqual((sysd/g.B1_UNIT).read_bytes(),b"# changed by someone else\n")
+    def test_new_launcher_account_restarts_the_gateway(self):
+        self.conf.parent.mkdir()
+        self.conf.write_bytes(g.CONFIG.replace(b"NEXUS_BRANA_URL=\n",b"NEXUS_BRANA_URL=https://qa.example.test\n"))
+        self.ops.b1_user=True
+        self.assertEqual(self.install(),"local_gateway_active")
+        self.ops.b1_user=False   # the account disappeared and is created again: b1.sock needs a gateway restart
+        self.assertEqual(self.install(),"local_gateway_active")
+        self.assertEqual({k:v for k,v in self.ops.changes[-1].items()},{"most":False,"gateway":True,"b1":False})
+    def test_update_from_r5_installs_current_gateway_files(self):
+        import subprocess
+        self.conf.parent.mkdir()
+        conf=g.CONFIG.replace(b"NEXUS_BRANA_URL=\n",b"NEXUS_BRANA_URL=https://r5.example.test\n")
+        self.conf.write_bytes(conf)
+        old=self.root/"opt/nexus-grokbot/f46f452c";old.mkdir(parents=True)
+        for dest,src in g.FILES.items():
+            (old/dest).write_bytes(subprocess.check_output(["git","-C",str(ROOT),"show","b7bbaf38:foundation/"+src]))
+        r5={}
+        for key,name,_ in g.UNITS:
+            data=subprocess.check_output(["git","-C",str(ROOT),"show","b7bbaf38:foundation/grokbot-"+key+".unit"])
+            self.assertIn(g.digest(data),g.PREVIOUS[key])
+            (self.root/"etc/systemd/system"/name).write_bytes(data);r5[name]=data
+        before={p.name:p.read_bytes() for p in old.iterdir()}
+        self.assertEqual(self.install(),"local_gateway_active")
+        app=self.root/g.APP.as_posix().lstrip("/")
+        for dest,src in g.FILES.items():
+            self.assertEqual((app/dest).read_bytes(),(g.SOURCE/src).read_bytes())
+        self.assertEqual(before,{p.name:p.read_bytes() for p in old.iterdir()})   # No-Delete: R5 bundle untouched
+        for key,name,_ in g.UNITS:
+            self.assertEqual((self.root/"etc/systemd/system"/name).read_bytes(),(g.SOURCE/("grokbot-"+key+".unit")).read_bytes())
+        self.assertTrue(all(self.ops.changes[-1].values()))
+        self.assertTrue((self.root/"etc/systemd/system"/g.B1_UNIT).exists())
+        self.assertEqual(self.conf.read_bytes(),conf)
+    def test_internal_gateway_only_with_explicit_setting(self):
+        self.conf.parent.mkdir()
+        self.conf.write_bytes(g.CONFIG+b"NEXUS_BRANA_BEZ_ADRESY=1\n")
+        self.assertEqual(self.install(),"local_gateway_internal")
+        self.assertIn(g.UNITS[1][1],self.ops.active)
+        self.assertEqual(self.install(),"local_gateway_internal")
+        for bad in (b"NEXUS_BRANA_BEZ_ADRESY=yes\n",):
+            self.conf.write_bytes(g.CONFIG+bad)
+            with self.assertRaises(g.InstallError): self.install()
+        self.assertFalse(g.internal(g.CONFIG))
+        self.assertFalse(g.internal(g.CONFIG.replace(b"NEXUS_BRANA_URL=\n",b"NEXUS_BRANA_URL=https://qa.example.test\n")+b"NEXUS_BRANA_BEZ_ADRESY=1\n"))
     def test_manual_directory_without_units(self):
         # The hand-installed code directory alone (units removed or renamed) keeps preparation off it as well.
         manual=self.root/g.MANUAL.lstrip("/");manual.mkdir(parents=True)
@@ -117,11 +178,20 @@ class Install(unittest.TestCase):
         with self.assertRaises(g.InstallError): g.configuration(g.CONFIG+b"NEXUS_BRANA_MOST=https://other.example.test\n")
         self.assertEqual(g.origin("https://QA.example.test:443/"),"https://qa.example.test")
     def test_payload_and_prepare_entry(self):
-        pins={"brana_boti.py":"35f8b0a85daa4f4489b711352bc00776d54c763d0801fd62a8ee688d8f1707ca",
-              "most.py":"34fb12628f5d7a3ef8e9bcbd192c9b9c825a1a9546133280f8eed72192011f79",
+        # B1 (kolo 2): the gateway files of this release, installed into bundle 6723a7d6 (not R5's f46f452c)
+        pins={"brana_boti.py":"48c66a5895432e156c95f3269fd2b985f196ec1b7604d858ac60aea6a394f5f0",
+              "most.py":"c48d3f42f4614df597e89f0d0677df80a67fc1b3f586e11dfe1443dd4350c196",
               "texty.py":"86a5228920fb952e7ab02d16114249556ef939fcdbe18d36909bb7954cece239",
-              "ulozisko_brany.py":"bb8aa70e1536ef38ddbbf8b14489c3ca5569c665889a708aab9ae6c1d2f5d36c"}
+              "ulozisko_brany.py":"80cfded43a37bb1835c03913a6a2ca280f46bdbe1f3127401515aa833ab5ee9e",
+              "console-socket.py":"c90d7cf9f82c695488f2671f916810693d10c0420f1ee8b9016fc2bf17c1510c"}
         for k,v in pins.items(): self.assertEqual(g.digest((g.SOURCE/g.FILES[k]).read_bytes()),v)
+        lines="".join("%s %s\n"%(k,pins[k]) for k in sorted(g.FILES))
+        self.assertEqual(g.BUNDLE,g.digest(lines.encode())[:8])
+        self.assertEqual(probe.APP,g.APP)
+        for unit in ("grokbot-most.unit","grokbot-gateway.unit"):
+            text=(g.SOURCE/unit).read_text("utf-8")
+            self.assertIn("/opt/nexus-grokbot/"+g.BUNDLE+"/",text)
+            self.assertNotIn("f46f452c",text)
         sh=(g.SOURCE/"provider-preparation.sh").read_text("utf-8")
         self.assertIn('if [[ $1 = prepare ]]',sh)
         self.assertIn('/usr/bin/python3 -IB "$target/install_grokbot.py"',sh)

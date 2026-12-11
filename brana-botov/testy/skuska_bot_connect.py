@@ -152,7 +152,7 @@ def check(owner, bridge, gw, work, dump):
     status, listing, headers = api(owner, "/bot-connect", headers=auth)
     ok("l1", "GET: 200, verejna adresa, uroven rozhovoru botov, typy, ziadny bot bez pripojenia",
        status == 200 and listing["version"] == 1 and listing["gateway"] == {"public": True}
-       and [t["id"] for t in listing["types"]] == ["grok-bot", "mcp"] and len(listing["levels"]) == 1
+       and [t["id"] for t in listing["types"]] == ["grok-bot", "mcp", "grok-nexus"] and len(listing["levels"]) == 1
        and listing["levels"][0]["default"] is True and listing["bots"] == [])
     ok("l2", "odpoved no-store a nosniff", headers.get("Cache-Control") == "no-store"
        and headers.get("X-Content-Type-Options") == "nosniff")

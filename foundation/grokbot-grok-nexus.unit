@@ -1,0 +1,50 @@
+[Unit]
+Description=Redimo Nexus B1 - spúšťač botov Grok v Nexuse (grok-nexus)
+Documentation=file:///opt/redimo-nexus/current/docs/sk/grok-v-nexuse.md
+Requires=mariadb.service
+After=mariadb.service network.target redimo-nexus-brana-boti.service
+# The Grok holder is the owner's installation decision for the Grok manager (setup-ubuntu.sh --with-bridge-launcher).
+ConditionPathExists=/etc/redimo-nexus/bridge-launcher.json
+
+[Service]
+Type=simple
+User=nexus-grok-nexus
+Group=nexus-grok-nexus
+ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/grok_nexus_spustac.py
+Environment=LANG=C.UTF-8
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP XAI_API_KEY
+# CAP_SETPCAP only lets setpriv empty the bounding set of each bot process (CapBnd 0); it grants no capability.
+# bridge_launcher_seccomp allows identity changes only to the Grok holder.
+AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_SETPCAP
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+SecureBits=noroot noroot-locked
+UMask=0077
+ProtectSystem=strict
+# The holder's Grok profile (A1) lives in the holder's home; nothing else is writable.
+ReadWritePaths=/home
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# Grok reaches xAI over the network; the gateway and MariaDB are unix sockets.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+# Database files are never needed (the launcher uses only its own unix_socket account). Every bot process and the
+# Grok CLI additionally run under grok_nexus_seccomp.py: no new AF_UNIX socket, so no mysqld.sock, MCP or bridge socket.
+InaccessiblePaths=-/var/lib/mysql
+# No shell inside this unit: the bot process and Grok run without one (the model has no tools at all).
+InaccessiblePaths=-/usr/bin/bash -/usr/bin/sh -/usr/bin/dash -/usr/bin/rbash -/bin/bash -/bin/sh -/bin/dash -/bin/rbash
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

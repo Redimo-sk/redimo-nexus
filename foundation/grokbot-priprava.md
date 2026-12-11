@@ -12,6 +12,8 @@ sudo bash /opt/redimo-nexus/current/provider-preparation.sh prepare
 
 Stav `customer_https_origin_required` označuje tento krok. Stav `local_gateway_active` znamená, že miestne služby bežia. Dostupnosť verejného certifikátu a smerovania overí správca. Používateľ potom pridá svojho bota v konzole a vykoná párovanie v prihlásenom prehliadači. Príprava nevytvára botov, nepristupuje k osobnému účtu a nespúšťa platené volanie.
 
+Inštancia, ktorá chce len botov „Grok v Nexuse“ (typ `grok-nexus`), môže bránu spustiť aj bez verejnej adresy: vlastník doplní do `brana.env` riadok `NEXUS_BRANA_BEZ_ADRESY=1` a zopakuje prípravu. Stav je potom `local_gateway_internal`. Brána nemá verejný vstup a boti zvonku dostanú `no_public_address`. Príprava zároveň vždy vytvorí systémový účet `nexus-grok-nexus` a zapne jednotku `redimo-nexus-grok-nexus.service`. Spúšťač sa rozbehne, keď existuje `/etc/redimo-nexus/bridge-launcher.json` s držiteľom Groka.
+
 ## Aktualizácia
 
 Po podporovanom prepnutí na nové vydanie sa použije rovnaký príkaz prípravy. Režim `check` iba číta stav. Inštalátor nemení konfiguráciu, vlastníctvo existujúcich súborov, tabuľky pripojení ani osobné profily. Opakovaná príprava rovnakého vydania so správnymi jednotkami nereštartuje bežiace služby. Pri zmene prijatých jednotiek môže v schválenom okne krátko reštartovať most a bránu. Zachová existujúce väzby. Pri obsadenom porte, vlastnej upravenej jednotke alebo inom úložisku treba najprv vyriešiť konflikt so správcom. Zmenu už použitej verejnej adresy treba riešiť osobitne, keďže je súčasťou identity spojenia.

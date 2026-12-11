@@ -16,7 +16,9 @@ from urllib.parse import urlsplit
 
 SOURCE = Path(__file__).resolve().parent
 USER = "redimo-nexus-brana"
-BUNDLE = "f46f452c"
+# Bundle id = first 8 hex of sha256 over the sorted lines "<file> <sha256>" of FILES (test_grokbot_install checks it).
+# B1 changed the gateway files, so this release installs them into a new directory; R5's f46f452c stays untouched.
+BUNDLE = "6723a7d6"
 APP = Path("/opt/nexus-grokbot") / BUNDLE
 CONF = Path("/etc/redimo-nexus-brana-boti/brana.env")
 WHEELS = "94c0de56f01c8cf0372452ce979f94b59910fb45f134c007f62b89b7abbfa5e6"
@@ -24,6 +26,16 @@ UNITS = (
     ("most", "redimo-nexus-most.service", "ec54d80f1b575e7e35570c4c2c26e5e84f724fcf963de4d61fb337498f04076d"),
     ("gateway", "redimo-nexus-brana-boti.service", "c12c003448f44037f4fd7f2baf2a9e699ce5eb9857e9a63707c95ae47da5c417"),
 )
+# Units of the previous release (R5, bundle f46f452c): replaced by this release's units like any managed update.
+PREVIOUS = {"most": ("291f5ce51079826b0534bbd7de0abb090e0922c4e907325c90065fa83339dfba",),
+            "gateway": ("97adc28ae61647a0a1a3a428334b94fb550316b55f9aa4c34a63edbdcbd1713b",)}
+# B1 "Grok v Nexuse": the launcher runs from the active release (/opt/redimo-nexus/current) under its own account.
+B1_USER = "nexus-grok-nexus"
+B1_UNIT = "redimo-nexus-grok-nexus.service"
+# Source of the B1 unit in the release; like grokbot-most.unit and grokbot-gateway.unit it is not a system file
+# of the release (nexus_upgrade release_class): only this installer owns it and installs it as B1_UNIT.
+B1_SOURCE = "grokbot-grok-nexus.unit"
+B1_HOLDER = Path("/etc/redimo-nexus/bridge-launcher.json")
 FILES = {n: "grokbot-k7-"+n for n in ("brana_boti.py","most.py","texty.py","ulozisko_brany.py")}
 FILES["console-socket.py"] = "grokbot-console-socket.py"
 CONFIG = b"# Instance-owned. Set the public HTTPS origin of this installation after configuring its reverse proxy.\nNEXUS_BRANA_URL=\nNEXUS_MOST_ULOZISKO=nexus\nNEXUS_BRANA_RESOURCE_POVINNY=1\n"
@@ -32,6 +44,8 @@ MANUAL = "/opt/redimo-nexus-brana-boti"
 STEP_KEPT = ("Brána botov nainštalovaná pred týmto vydaním beží ďalej bez zmeny. Prevod na bránu vydania je samostatný "
              "krok správcu: po kontrole vytvorí /etc/redimo-nexus-brana-boti/"+CONVERT+" a zopakuje prípravu poskytovateľov.")
 STEP = "Správca nastaví vlastný HTTPS vstup na miestnu bránu 127.0.0.1:8766, doplní NEXUS_BRANA_URL do /etc/redimo-nexus-brana-boti/brana.env a zopakuje prípravu poskytovateľov."
+STEP_INTERNAL = ("Brána beží bez verejnej adresy (NEXUS_BRANA_BEZ_ADRESY=1): len boti Grok v Nexuse. Boti zvonku potrebujú "
+                 "vlastný HTTPS vstup a NEXUS_BRANA_URL.")
 PINNED = {"NEXUS_MOST_ULOZISKO":"nexus","NEXUS_BRANA_MOST":"http://127.0.0.1:8770","NEXUS_MOST_PORT":"8770",
           "NEXUS_BRANA_PORT":"8766","NEXUS_MOST_MARIADB_SOCKET":"/run/mysqld/mysqld.sock",
           "NEXUS_BRANA_VLASTNIK_SOCK":"/run/redimo-nexus-brana-boti/vlastnik.sock",
@@ -62,7 +76,7 @@ def origin(raw):
     need(port is None or 0 < port < 65536, "Neplatný port HTTPS.")
     return "https://"+u.hostname.lower()+(":"+str(port) if port not in (443,None) else "")
 
-def configuration(b):
+def settings(b):
     need(len(b) <= 32768, "Konfigurácia potrebuje kontrolu správcu.")
     config = {}
     for line in b.decode("utf-8").splitlines():
@@ -77,7 +91,18 @@ def configuration(b):
     for k,v in PINNED.items():
         need(k not in config or config[k] == v, "Neštandardná lokálna trasa vyžaduje kontrolu vlastníka.")
     need(not config.get("NEXUS_BRANA_KONZOLA_UID"), "Pevné UID konzoly vyžaduje overenie vlastníka.")
-    return origin(config.get("NEXUS_BRANA_URL",""))
+    need(config.get("NEXUS_BRANA_BEZ_ADRESY","") in ("","0","1"), "Neštandardná konfigurácia potrebuje kontrolu vlastníka a zostala zachovaná.")
+    return config
+
+def configuration(b):
+    return origin(settings(b).get("NEXUS_BRANA_URL",""))
+
+def internal(b):
+    """NEXUS_BRANA_BEZ_ADRESY=1 without a public origin: the gateway runs only for B1 bots inside Nexus (no public
+    HTTP, external bots refused with no_public_address). Only the owner sets it; the default configuration keeps
+    the gateway off until a public HTTPS origin exists."""
+    config=settings(b)
+    return not origin(config.get("NEXUS_BRANA_URL","")) and config.get("NEXUS_BRANA_BEZ_ADRESY")=="1"
 
 def checked(path, directory=False):
     st=path.lstat()
@@ -157,6 +182,22 @@ class Linux:
         need(0<p.pw_uid<1000 and grp.getgrgid(p.pw_gid).gr_name==USER and p.pw_shell in ("/usr/sbin/nologin","/bin/false"),
              "Nekompatibilný miestny účet brány.")
         pwd.getpwnam("nexus-console")
+    def b1_account(self):
+        """The B1 launcher's system account (no home, no shell). True when it was created now."""
+        import grp, pwd
+        created=False
+        try:
+            p=pwd.getpwnam(B1_USER)
+        except KeyError:
+            try: grp.getgrnam(B1_USER)
+            except KeyError: pass
+            else: raise InstallError("Obsadená skupina spúšťača B1.")
+            self.run("/usr/sbin/useradd","--system","--user-group","--no-create-home","--home-dir","/nonexistent","--comment","Nexus B1 Grok v Nexuse launcher","--shell","/usr/sbin/nologin",B1_USER)
+            p=pwd.getpwnam(B1_USER)
+            created=True
+        need(0<p.pw_uid<1000 and grp.getgrgid(p.pw_gid).gr_name==B1_USER and p.pw_shell in ("/usr/sbin/nologin","/bin/false"),
+             "Nekompatibilný miestny účet spúšťača B1.")
+        return created
     def dependencies(self,stage,source):
         with tempfile.TemporaryDirectory(dir=stage) as tmp:
             tmp=Path(tmp)
@@ -168,11 +209,11 @@ class Linux:
     def imports(self,app,installed=False):
         prefix=("/usr/sbin/runuser","-u","nobody","--") if installed else ()
         self.run(*prefix,app/"venv/bin/python","-IBc","import mcp,httpx,pymysql,starlette,uvicorn")
-    def activate(self,changes,public):
+    def activate(self,changes,public,inside=False):
         if any(changes.values()):
             self.run("/usr/bin/systemctl","daemon-reload")
         for key,name,_ in UNITS:
-            if key=="gateway" and not public:
+            if key=="gateway" and not public and not inside:
                 need(self.run("/usr/bin/systemctl","is-active","--quiet",name,ok=False).returncode!=0,
                      "Aktívna brána bez vlastného HTTPS vyžaduje kontrolu správcu.")
                 continue
@@ -183,6 +224,11 @@ class Linux:
                 self.run("/usr/bin/curl","--noproxy","*","--fail","--silent","--retry","6","--retry-connrefused","--retry-max-time","12","--max-time","2","http://127.0.0.1:8770/zdravie")
             else:
                 self.run("/usr/sbin/runuser","-u","nexus-console","--","/usr/bin/test","-w","/run/redimo-nexus-brana-boti/vlastnik.sock")
+        # B1 launcher: enabled always; it runs once the owner chose the Grok holder (ConditionPathExists in the unit).
+        self.run("/usr/bin/systemctl","enable",B1_UNIT)
+        self.run("/usr/bin/systemctl","restart" if changes.get("b1") else "start",B1_UNIT)
+        if B1_HOLDER.exists():
+            self.run("/usr/bin/systemctl","is-active","--quiet",B1_UNIT)
 
 def install(root,source,ops,validate=checked):
     def p(path): return root/Path(path).as_posix().lstrip("/")
@@ -211,11 +257,12 @@ def install(root,source,ops,validate=checked):
     oldconf=present(conf)
     if oldconf: validate(conf)
     public=configuration(conf.read_bytes() if oldconf else CONFIG)
+    inside=internal(conf.read_bytes() if oldconf else CONFIG)
     marker=conf.parent/"grokbot-origin.sha256"
     if present(marker):
         validate(marker)
         need(public and marker.read_text("ascii").strip()==digest(public.encode()),"Zmena pôvodu vyžaduje samostatný postup vlastníka. Väzby zostali zachované.")
-    elif not public and ops.run("/usr/bin/systemctl","is-active","--quiet",UNITS[1][1],ok=False).returncode==0:
+    elif not public and not inside and ops.run("/usr/bin/systemctl","is-active","--quiet",UNITS[1][1],ok=False).returncode==0:
         raise InstallError("Aktívna brána bez vlastného HTTPS vyžaduje kontrolu správcu.")
     changed={}
     known=[]
@@ -227,10 +274,18 @@ def install(root,source,ops,validate=checked):
         if exists:
             validate(path)
             prev=path.read_bytes()
-            need(prev==data or digest(prev)==oldhash,"Existujúca jednotka sa líši. Použite riadenú aktualizáciu.")
+            need(prev==data or digest(prev)==oldhash or digest(prev) in PREVIOUS[key],"Existujúca jednotka sa líši. Použite riadenú aktualizáciu.")
             known.append(name)
         ops.port(8770 if key=="most" else 8766,exists and ops.run("/usr/bin/systemctl","is-active","--quiet",name,ok=False).returncode==0)
         changed[key]=not exists or prev!=data
+    b1unit=sysd/B1_UNIT
+    b1data=(source/B1_SOURCE).read_bytes()
+    b1exists=present(b1unit)
+    ops.guard(B1_UNIT,b1exists)
+    if b1exists:
+        validate(b1unit)
+        need(b1unit.read_bytes()==b1data,"Existujúca jednotka spúšťača B1 sa líši. Použite riadenú aktualizáciu.")
+    changed["b1"]=not b1exists
     contract={dest:(source/src).read_bytes() for dest,src in FILES.items()}
     managed=present(app)
     if managed:
@@ -242,6 +297,9 @@ def install(root,source,ops,validate=checked):
         validate(app/"venv/pyvenv.cfg")
         ops.imports(app,installed=True)
     ops.account(bool(known))
+    # The gateway opens b1.sock only for an existing launcher account (read at its start): a new account restarts it.
+    if ops.b1_account():
+        changed["gateway"]=True
     if not managed:
         app.parent.mkdir(mode=0o755,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=app.parent,prefix=".stage-") as work:
@@ -264,11 +322,13 @@ def install(root,source,ops,validate=checked):
     for key,name,_ in UNITS:
         if changed[key]:
             put(sysd/name,(source/("grokbot-"+key+".unit")).read_bytes())
-    ops.activate(changed,public)
+    if changed["b1"]:
+        put(b1unit,b1data)
+    ops.activate(changed,public,inside)
     if public and not present(marker):
         put(marker,(digest(public.encode())+"\n").encode(),0o600)
     pending.unlink(missing_ok=True)
-    return "local_gateway_active" if public else "customer_https_origin_required"
+    return "local_gateway_active" if public else "local_gateway_internal" if inside else "customer_https_origin_required"
 
 def main():
     need(os.geteuid()==0 and platform.machine()=="x86_64" and sys.version_info[:2]==(3,12),"Vyžaduje Ubuntu 24.04 x86-64 a Python 3.12.")
@@ -279,6 +339,7 @@ def main():
     put(Path("/etc/redimo-nexus/grokbot-preparation"),(result+"\n").encode())
     print("GrokBot",result)
     if result=="customer_https_origin_required": print(STEP)
+    if result=="local_gateway_internal": print(STEP_INTERNAL)
     if result=="manual_gateway_kept": print(STEP_KEPT)
 
 if __name__=="__main__":
