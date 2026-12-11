@@ -171,6 +171,14 @@ def _b1_time(value, lang):
     return value.strftime("%Y-%m-%d %H:%M UTC") if lang == "en" else value.strftime("%-d. %-m. %Y %H:%M UTC")
 
 
+def _b1_num(value):
+    """DECIMAL from the driver (MariaDB types the UNION columns of owner_b1_status) as a JSON number."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    number = float(value)
+    return int(number) if number.is_integer() else number
+
+
 def b1_status(store, uid, lang):
     """{name: {limit, profile}} and the setting for grok-nexus bots; an unavailable state blocks every bot (safe side)."""
     try:
@@ -191,13 +199,14 @@ def b1_status(store, uid, lang):
             limit["resets_at"] = _utc(r["resets_at"].isoformat() + "+00:00") if hasattr(r["resets_at"], "isoformat") else None
         if code in B1_LIMIT[lang]:
             text, step = B1_LIMIT[lang][code]
-            limit["message"] = text.format(reset=_b1_time(r.get("resets_at"), lang), share=setting.get("share_pct", ""))
+            limit["message"] = text.format(reset=_b1_time(r.get("resets_at"), lang), share=_b1_num(setting.get("share_pct")) if setting.get("share_pct") is not None else "")
             limit["step"] = step
-        profile = {"version": r.get("profile_version"), "loaded_version": r.get("loaded_version"), "weight": r.get("weight")}
+        profile = {"version": _b1_num(r.get("profile_version")), "loaded_version": _b1_num(r.get("loaded_version")),
+                   "weight": _b1_num(r.get("weight"))}
         if r.get("loaded_version") is not None and r.get("loaded_sha256") != r.get("profile_sha256"):
             profile["message"] = B1_LIMIT[lang]["stara_verzia"][0].format(loaded=r["loaded_version"], version=r["profile_version"])
         out[r["name"]] = {"limit": limit, "profile": profile}
-    b1 = {"share_pct": setting.get("share_pct"), "split_mode": setting.get("split_mode"),
+    b1 = {"share_pct": _b1_num(setting.get("share_pct")), "split_mode": setting.get("split_mode"),
           "used_pct": float(setting["used_pct"]) if setting.get("used_pct") is not None else None,
           "bots_used_pct": float(setting["bots_used"]) if setting.get("bots_used") is not None else None}
     return b1, out

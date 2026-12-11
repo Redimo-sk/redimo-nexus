@@ -88,6 +88,25 @@ if runuser -u nobody -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" nex
         -e 'SELECT * FROM b1_bot_usage' >"$D/console-grant" 2>&1; then
     echo 'Console account can read the B1 usage table' >&2; exit 1
 fi
+# R-053 (qms 7134): VM 119 has the K7 trial identities iris and eunomia. tools/vm119/k7-r053-vm119.sh retires both by
+# id and renames iris; then the card must create a new bot "iris". The same script text, with this database ids.
+db nexus < tools/fixtures/k7-disposable-bots.sql
+k7_iris=$(db -Ns nexus -e "SELECT id FROM k7_bot_identity WHERE agent_key='iris'")
+k7_eunomia=$(db -Ns nexus -e "SELECT id FROM k7_bot_identity WHERE agent_key='eunomia'")
+sed -e "s/idt_c2a923cd1c874fb1/$k7_iris/;s/idt_96e75108a1214cba/$k7_eunomia/" tools/vm119/k7-r053-vm119.sh > "$D/r053.sh"
+[[ $(grep -c -e "$k7_iris" -e "$k7_eunomia" "$D/r053.sh") = 2 ]]
+r053() { K7_R053_SOCKET="$D/db.sock" K7_R053_MARIADB="$B/bin/mariadb" bash "$D/r053.sh" "$1"; }
+r053 suchy > "$D/r053-suchy.log" || { cat "$D/r053-suchy.log"; exit 1; }
+grep -q "VYSLEDOK PASS (suchy, ROLLBACK)" "$D/r053-suchy.log"
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_identity i JOIN bot b ON b.id=i.bot_id WHERE i.agent_key IN ('iris','eunomia') AND b.is_active=1") = 2 ]]
+r053 ostro > "$D/r053-ostro.log" || { cat "$D/r053-ostro.log"; exit 1; }
+grep -q "VYSLEDOK PASS (ostro, COMMIT)" "$D/r053-ostro.log"
+[[ $(db -Ns nexus -e "SELECT agent_key FROM k7_bot_identity WHERE id='$k7_iris'") = k7-skuska-iris ]]
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM bot b JOIN k7_bot_identity i ON i.bot_id=b.id WHERE i.id IN ('$k7_iris','$k7_eunomia') AND b.is_active=0 AND b.status='retired'") = 2 ]]
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_active_scope") = 1 ]]
+if r053 ostro > "$D/r053-znova.log" 2>&1; then echo "R-053 repeated run must refuse" >&2; exit 1; fi
+grep -q r053_identity_nesedia "$D/r053-znova.log"
+echo "PASS r053 suchy beh bez zmeny, ostry beh: 2 vyradene, iris -> k7-skuska-iris, rozsah aktivny, opakovanie odmietnute"
 holder_before=$(sha256sum "$D/holder/state/providers/grok/1/subscription/.grok/auth.json")
 "$PY" -B brana-botov/testy/skuska_b1_grok_nexus.py "$D/db.sock" "$B/bin/mariadb" "$D/holder/state"
 [[ $(sha256sum "$D/holder/state/providers/grok/1/subscription/.grok/auth.json") = "$holder_before" ]]
@@ -96,4 +115,8 @@ holder_before=$(sha256sum "$D/holder/state/providers/grok/1/subscription/.grok/a
 [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM b1_bot_profile WHERE valid_to IS NOT NULL") -ge 1 ]]
 # Variant A: B1 bots have no task_agent_binding row (and never the manager's <holder>-grok login).
 [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM task_agent_binding WHERE login_name LIKE '%grok%'") = 0 ]]
+# the new card bot "iris" is another identity than the renamed K7 trial identity (No-Delete: that one stays)
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_identity WHERE agent_key='iris' AND id<>'$k7_iris'") = 1 ]]
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_identity WHERE id='$k7_iris' AND agent_key='k7-skuska-iris'") = 1 ]]
+echo "PASS r053 novy iris z karty ma ine id nez premenovana skusobna identita K7"
 echo "PASS b1-grok-nexus (synthetic Grok holder unchanged, no task_agent_binding row, No-Delete rows kept)"

@@ -461,6 +461,26 @@ class ConsoleB1(unittest.TestCase):
         self.assertEqual(body["b1"]["share_pct"], 40)
         self.assertEqual([t["id"] for t in body["types"]], ["grok-bot", "mcp", "grok-nexus"])
 
+    def test_card_status_with_driver_decimals_is_json(self):
+        # MariaDB types the UNION columns of owner_b1_status: the driver may return DECIMAL (QA R6a3e, 11. 12.)
+        from datetime import datetime
+        from decimal import Decimal
+        reset = datetime(2026, 12, 14, 8, 0)
+        rows = [dict(name="iris", allowed=1, direct_only=0, code="ok", bot_used=Decimal("2.5"), bot_cap=Decimal("20.0"),
+                     weight=Decimal("3"), profile_version=Decimal("2"), profile_sha256="b" * 64, loaded_version=Decimal("2"),
+                     loaded_sha256="b" * 64, share_pct=Decimal("40"), split_mode="weight", used_pct=Decimal("12.5"),
+                     resets_at=reset, measured_at=reset, bots_used=Decimal("2.5")),
+                dict(name=None, allowed=None, direct_only=None, code=None, bot_used=None, bot_cap=None, weight=None,
+                     profile_version=None, profile_sha256=None, loaded_version=None, loaded_sha256=None,
+                     share_pct=Decimal("40"), split_mode="weight", used_pct=Decimal("12.5"), resets_at=reset,
+                     measured_at=reset, bots_used=Decimal("2.5"))]
+        self.gateway(lambda r: {"ok": True, "verejna": "", "pripojenia": [row("iris")]})
+        status, body = bot_connect.get(FakeStore({"iris": "grok-nexus"}, rows), 1000, "lang=sk")
+        self.assertEqual(status, 200)
+        out = json.loads(json.dumps(body))
+        self.assertEqual(out["bots"][0]["profile"], {"version": 2, "loaded_version": 2, "weight": 3})
+        self.assertEqual((out["b1"]["share_pct"], out["b1"]["used_pct"], out["b1"]["bots_used_pct"]), (40, 12.5, 2.5))
+
     def test_card_blocks_when_limit_state_unavailable(self):
         self.gateway(lambda r: {"ok": True, "verejna": "", "pripojenia": [row("iris")]})
         store = FakeStore({"iris": "grok-nexus"}, signal="b1_nedostupne")
