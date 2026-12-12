@@ -183,10 +183,10 @@ CLAUDE_PURPOSES = ("claude_manager", "claude_subscription")
 MANAGER_FILES={
     "nexus_mcp.py":"c0beadabeb9015b263a417c876e801a1382a699327f1dedd6998ab22643a3840",
     "manager_mcp_config.py":"2fd9bba198a427f8c09c9136742d768d7de4adbbf09bdc2d6dd01a0c4d7ae528",
-    "claude_connection.py":"b8e0bd1627a9613b6b79b3849f6fccaa714f0d89d1de78fa5282d430ae82677f",
+    "claude_connection.py":"f5a53b874a41d1a9be1e02f69b1687cf70f665ede0e5dda674bd9d1b1056cefc",
     "claude_manager_scope.py":"26a586ada15023623296e27793962bc66ef73bbfde75206479698c6945017dd8",
     "claude-manager.sh":"eebba7e463c119e63a7748fe2d4b41736817dd74486ca22f04bfc8ee402e64e6",
-    "claude_manager.py":"40554b546ca98304a657eee3e27bab528b7a556da29419d8f404f123dfb4725c",
+    "claude_manager.py":"3db7b775e2a1e902296c6dba4af8ce7ed717b55a3fe93a993b7ac458d1deeb09",
 }
 def manager_launcher():
     releases=Path("/opt/redimo-nexus/releases")
