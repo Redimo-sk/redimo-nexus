@@ -497,6 +497,7 @@ k9-adapter-deepseek_vault_api.py
 k9-adapter-qwen_vault_api.py
 k9-adapter-gemini_vault_api.py
 antigravity-personal-enrollment.sql
+antigravity-provider-catalog.sql
 antigravity-personal.md
 antigravity-private-bus.conf
 antigravity_control.py
