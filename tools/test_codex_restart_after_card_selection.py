@@ -12,7 +12,9 @@ readiness-selection-change.sql; the console account is created exactly as init-o
 - the card's login: Onboarding.invoke({action:'login', provider:'codex', mode:'subscription',
   access_method:'chatgpt_device'}) -> codex_select -> readiness_selection_change(expected NULL);
 - a fresh AgentDispatch (a new process) and restart().
-Control case: the same selection created by another DB account with the same role; restart() of the console.
+Control case: the same selection created by another DB account with the same role; restart() of the console
+(2001060): owner_codex_readiness may not suspend it (changed=0), so the restart drops the selection like any other
+provider's and the console starts; a second restart has nothing left to do.
 No network, no credentials, no native application (codex_adapter is replaced by AssertionError).
 Run as an ordinary (non-root) user: python3 -B tools/test_codex_restart_after_card_selection.py [--mariadb-prefix /usr]"""
 import argparse
@@ -277,16 +279,18 @@ def run(prefix):
                     error, calls = restart_once(OwnerStore(str(sock)))
                     print("EVIDENCE control restart() -> %r (cause %r); owner_codex_readiness calls=%r"
                           % (error, getattr(error, "__cause__", None), calls), flush=True)
-                    check(isinstance(error, RuntimeError) and str(error) == "codex_readiness_invalidation_unavailable"
-                          and str(error.__cause__) == "codex_readiness_identity_unverified",
-                          "control: restart() refuses (codex_readiness_invalidation_unavailable <- identity_unverified)",
-                          repr(error))
+                    check(error is None, "control: restart() starts the console (2001060)", repr(error))
                     check(calls == [(("suspend", fcid), {"changed": 0})],
                           "control: owner_codex_readiness('suspend') returned changed=0", calls)
                     fafter = effects(fcid, flease)
-                    print("EVIDENCE control after restart report|lease|app=" + fafter, flush=True)
-                    check(fafter == fbefore and selected() == fsel,
-                          "control: nothing invalidated (lease still issued, selection kept)", (fbefore, fafter))
+                    print("EVIDENCE control after restart report|lease|app=%s selected=%s" % (fafter, selected()),
+                          flush=True)
+                    check(fsel != "-" and selected() == "-",
+                          "control: the foreign selection is dropped (no lease or bridge accepts its CID any more)",
+                          (fsel, selected()))
+                    check(fafter.endswith("|unknown:-"), "control: the app sign-in of that connection is cleared", fafter)
+                    error2, calls2 = restart_once(OwnerStore(str(sock)))
+                    check(error2 is None and calls2 == [], "control: a second restart has nothing to do", (error2, calls2))
             finally:
                 server.terminate()
                 server.wait(30)

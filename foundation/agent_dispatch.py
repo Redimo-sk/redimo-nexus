@@ -154,9 +154,13 @@ class AgentDispatch:
                     cur.execute("CALL owner_codex_readiness(%s,%s)", ("suspend" if on_restart else "revoke", generation))
                     result = cur.fetchone()
                     if not result or result["changed"] != 1:
-                        if on_restart:
-                            raise RuntimeError("codex_readiness_identity_unverified")
-                        return False
+                        if not on_restart:
+                            return False
+                        # 2001060: the selection was reported by another DB account (reporter <> USER(): another
+                        # service account, a manual CALL), so owner_codex_readiness may not suspend it. A restart
+                        # must still not keep it: drop it like any other provider's, so the console starts and the
+                        # card asks for a new login under this console's account. Nothing else is touched.
+                        agent_readiness.transition(cur, provider, mode, method, None)
                 elif on_restart and (provider, mode, method) == ("claude", "subscription", "claude_manager_terminal"):
                     try:
                         # The CLI belongs to the Ubuntu user. Revoke its work lease and require a fresh account check.
