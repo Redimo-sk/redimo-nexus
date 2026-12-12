@@ -13,7 +13,7 @@ import subprocess
 import tarfile
 
 from studio_library import verify_studio_library
-from check_distribution import INVENTORY, distribution_bytes, verify_archive
+from check_distribution import INVENTORY, distribution_bytes, executable_names, verify_archive
 from check_public import load_deny
 
 
@@ -34,6 +34,20 @@ def build(revision, deny=()):
             if not item.isfile() or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", item.name):
                 raise ValueError(f"Unexpected installer entry: {item.name}")
             files[item.name] = archive.extractfile(item).read()
+    # A release that carries EXECUTABLES must list exactly the files git records as 100755 in this commit,
+    # so the archive modes cannot drift from the committed tree in either direction.
+    if "EXECUTABLES" in files:
+        committed = set()
+        for record in git("ls-tree", "-z", commit + ":foundation").split(b"\0"):
+            if record:
+                meta, name = record.split(b"\t", 1)
+                mode = meta.split()[0]
+                if mode not in (b"100644", b"100755"):
+                    raise ValueError(f"Unexpected installer mode: {name.decode()}")
+                if mode == b"100755":
+                    committed.add(name.decode())
+        if executable_names(files) != committed:
+            raise ValueError("EXECUTABLES differs from the committed file modes")
     manifest = files["SHA256SUMS"].decode("ascii").splitlines()
     actual = {name: hashlib.sha256(data).hexdigest() for name, data in files.items() if name != "SHA256SUMS"}
     expected = {}
