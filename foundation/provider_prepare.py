@@ -24,7 +24,7 @@ APPS = {
     "grok": ("install-grok.sh", "/opt/redimo-nexus/providers/grok-1.0.98", "grok_native", "available"),
     "kimi": ("install-kimi.sh", "/opt/redimo-nexus-kimi/kimi", "kimi_native", "available"),
     "deepseek": ("install-deepseek.sh", "/opt/redimo-nexus/providers/deepseek-harness-0.2.2-rc.5", "deepseek_native", "available"),
-    "cerebras": ("install-cerebras.sh", "/opt/redimo-nexus/providers/cerebras-sdk-2.0.0", "cerebras_sdk", "available"),
+    "cerebras": ("install-cerebras.sh", "/opt/redimo-nexus/providers/cerebras-sdk-2.0.0", "cerebras_sdk", "installation_ready"),
     "groq": ("install-groq.sh", "/opt/redimo-nexus-groq/1.0.2", "groq_native", "installed"),
     "groq-chat": ("install-groq-chat.sh", "/opt/redimo-nexus-groq-chat/34da4ef1f97c362eff5f02d297cee3aece112fb0", "groq_chat", "available"),
     "mistral-chat": ("install-mistral-chat.sh", "/opt/redimo-nexus/providers/mistral-agents-1.1.3", "mistral_chat", "available"),
@@ -39,6 +39,7 @@ def packaged(name):
     script, _, module, _ = APPS[name]
     supporting = {
         "dictation-sk": ("speech-requirements.lock","speech-model.sha256","transcription.py","speech_worker.py"),
+        "cerebras": (module + ".py", "install_cerebras.py", "cerebras-sdk-lock.json"),
         "groq-chat": (module + ".py", "install_groq_chat.py", "groq-chat-lock.json"),
         "mistral-chat": (module + ".py", "mistral-chat-requirements.lock"),
         "antigravity": (module + ".py", "antigravity-package.json"),
