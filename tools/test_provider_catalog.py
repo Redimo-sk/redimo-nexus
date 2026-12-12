@@ -77,7 +77,8 @@ def check_provider_updates(service):
         assert "not verified in the provider documentation as of 2026-12-08" in kimi["note_en"]
         qwen = service.invoke(dict(provider="qwen", action="access"))["access"]
         assert {m["id"] for m in qwen["methods"]} == {
-            "qwen_account", "qwen_cloud_intl_standard", "qwen_cloud_cn_standard", "qwen_cloud_intl_token", "qwen_vault_api",
+            "qwen_account", "qwen_cloud_intl_standard", "qwen_cloud_cn_standard", "qwen_qianwen_cn_standard",
+            "qwen_cloud_intl_token", "qwen_vault_api",
         }
         for provider, method in (("kimi", "kimi_membership_key"), ("qwen", "qwen_cloud_cn_token")):
             assert not service.ready(provider, "subscription", method)

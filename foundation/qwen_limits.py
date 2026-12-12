@@ -11,7 +11,8 @@ from uuid import UUID
 SERVICES = {
     'qwen_account': ('subscription', 'Qwen Plus/Pro'),
     'qwen_cloud_intl_standard': ('api', 'QwenCloud Standard API · International'),
-    'qwen_cloud_cn_standard': ('api', 'QwenCloud Standard API · China'),
+    'qwen_cloud_cn_standard': ('api', 'QwenCloud Standard API · Beijing'),
+    'qwen_qianwen_cn_standard': ('api', 'Qianwen (千问AI平台) · Standard API'),
     'qwen_cloud_intl_token': ('subscription', 'QwenCloud Token Plan · International'),
     'qwen_vault_api': ('api', 'QwenCloud Standard API · Singapore · Nexus vault'),
 }
