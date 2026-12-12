@@ -3,11 +3,14 @@
 """Child of an authenticated Nexus offline dictation request. No audio files."""
 import ctypes
 import errno
+import fcntl
 import io
 import json
 import os
 from pathlib import Path
 import select
+import signal
+import stat
 import struct
 import sys
 import wave
@@ -16,8 +19,10 @@ import wave
 # P8 R6c (12. 12. 2026): the worker never pushes the machine into the out-of-memory killer. It loads the model only
 # with room for the model and one recognition (8. 12.: 1704 MiB after start, 2147 MiB at the peak of a recognition),
 # and recognizes only with room for that peak. Otherwise it answers {"error":"low_memory"}.
+# R7 P8 round 1: a recognition needs 1024 MiB (measured growth 447 MiB, VM 119 peak 2203 MiB), both in the machine and
+# in the ceiling of redimo-nexus-speech.slice; an unknown amount of memory counts as too little.
 LOAD_MIB = 2560
-DECODE_MIB = 640
+DECODE_MIB = 1024
 
 
 def available_mib():
@@ -31,13 +36,64 @@ def available_mib():
     return None
 
 
+def cgroup_room_mib():
+    """Smallest room (memory.max - memory.current) in this process's cgroup and its parents; None if none has a
+    ceiling; 0 if a ceiling exists but cannot be read."""
+    top = Path(os.environ.get("NEXUS_SPEECH_CGROUP_ROOT", "/sys/fs/cgroup"))
+    try:
+        with open(os.environ.get("NEXUS_SPEECH_PROC_CGROUP", "/proc/self/cgroup")) as own:
+            path = next((line[3:].strip() for line in own if line.startswith("0::")), None)
+    except OSError:
+        return None
+    if path is None:
+        return None
+    node, room = top / path.lstrip("/"), None
+    while True:
+        try:
+            limit = (node / "memory.max").read_text().strip()
+        except FileNotFoundError:
+            limit = "max"
+        except OSError:
+            return 0
+        if limit != "max":
+            try:
+                left = (int(limit) - int((node / "memory.current").read_text())) // 1048576
+            except (OSError, ValueError):
+                return 0
+            room = left if room is None else min(room, left)
+        if node == top or top not in node.parents:
+            return room
+        node = node.parent
+
+
 def low_memory(need):
-    free = available_mib()
-    if free is not None and free < need:
+    free, room = available_mib(), cgroup_room_mib()
+    if free is None or free < need or (room is not None and room < need):
         # stderr goes to the journal; stdout is the connection to the service.
-        print("speech_worker: low_memory available=%d MiB need=%d MiB" % (free, need), file=sys.stderr, flush=True)
+        print("speech_worker: low_memory available=%s MiB cgroup_room=%s MiB need=%d MiB" % (free, room, need),
+              file=sys.stderr, flush=True)
         return True
     return False
+
+
+def end_on_hangup(on):
+    # R7 P8 round 1: while the worker loads or recognizes it does not read its connection. When the console closes it
+    # (restart, timeout, stop), the kernel sends SIGIO, whose default action ends the worker at once, also inside the
+    # recognizer's native code. A new worker therefore never loads a second model next to a busy one (MaxConnections=1
+    # lets it in only after this one ended). Off while waiting for a request: then a closed connection is a plain end.
+    fd = sys.stdin.fileno()
+    if not stat.S_ISSOCK(os.fstat(fd).st_mode):
+        return
+    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    if not on:
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags & ~os.O_ASYNC)
+        return
+    signal.signal(signal.SIGIO, signal.SIG_DFL)
+    fcntl.fcntl(fd, fcntl.F_SETOWN, os.getpid())
+    fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_ASYNC)
+    # The console sends nothing until it has the reply: anything readable now is a hang-up that came before O_ASYNC.
+    if select.select([fd], [], [], 0)[0]:
+        os._exit(0)
 
 
 def disable_network():
@@ -110,6 +166,7 @@ def serve(model):
     # 0 (default, owner's request of 8. 12.): the model stays loaded. A positive number ends the worker after that many
     # seconds without a request; the service starts a new one, which loads the model again, for the next recording.
     idle = int(os.environ.get("NEXUS_SPEECH_IDLE_SECONDS", "0") or 0)
+    end_on_hangup(False)
     print(json.dumps({"ready": True}), flush=True)
     while True:
         if idle > 0 and not select.select([source], [], [], idle)[0]:
@@ -127,11 +184,50 @@ def serve(model):
             reply = {"error": "invalid_audio"}
         else:
             # A failure of the recognizer itself ends the worker; the service starts a new one.
+            end_on_hangup(True)
             reply = {"error": "low_memory"} if low_memory(DECODE_MIB) else transcribe(model, audio)
+            # Off before the reply: the console sends the next request only after reading it.
+            end_on_hangup(False)
         print(json.dumps(reply, ensure_ascii=True), flush=True)
 
 
+def check(path):
+    """Installer's check through the exact system unit, run as nexus-console: a cold start of a worker and two
+    recognitions of a second of silence over one connection. Busy (the console holds the only connection): retried."""
+    import socket
+    import time
+    body = io.BytesIO()
+    with wave.open(body, "wb") as out:
+        out.setnchannels(1); out.setsampwidth(2); out.setframerate(16000); out.writeframes(bytes(32000))
+    frame = len(body.getvalue()).to_bytes(4, "big") + body.getvalue()
+    end = time.monotonic() + 240
+    while True:
+        opened = time.monotonic()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(180)
+            connection.connect(path)
+            stream = connection.makefile("rwb")
+            line = stream.readline()
+            if not line and time.monotonic() - opened < 2 and time.monotonic() < end:
+                time.sleep(1)
+                continue
+            ready = json.loads(line or b"null")
+            if ready != {"ready": True}:
+                return {"ready": False, "reply": ready}
+            for _ in range(2):
+                stream.write(frame); stream.flush()
+                reply = json.loads(stream.readline() or b"null")
+                if not isinstance(reply, dict) or not isinstance(reply.get("text"), str):
+                    return {"ready": False, "reply": reply}
+            return {"ready": True, "recognitions": 2, "seconds": round(time.monotonic() - opened, 1)}
+
+
 def run():
+    if sys.argv[1:2] == ["check"]:
+        return check(sys.argv[2])
+    if sys.argv[1:2] == ["serve"]:
+        # A console that gave up while the model loads ends this worker too.
+        end_on_hangup(True)
     disable_network()
     from faster_whisper import WhisperModel
     mode, directory = sys.argv[1:]

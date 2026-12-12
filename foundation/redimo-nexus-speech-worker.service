@@ -1,5 +1,7 @@
 [Unit]
 Description=Redimo Nexus Slovak dictation worker (one connection)
+# One instance per connection (Accept=yes): an ended or failed instance is not kept.
+CollectMode=inactive-or-failed
 
 [Service]
 # P8 R6c (12. 12. 2026): its own temporary account without supplementary groups, an empty capability bounding set and
@@ -9,6 +11,8 @@ ExecStart=/bin/sh /opt/redimo-nexus/current/nexus-speech-worker
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
+# Ended by SIGIO when the console closed the connection during loading or recognition: an expected end.
+SuccessExitStatus=SIGIO
 DynamicUser=yes
 CapabilityBoundingSet=
 AmbientCapabilities=

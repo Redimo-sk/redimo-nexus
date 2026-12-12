@@ -4,12 +4,14 @@ Description=Redimo Nexus Slovak dictation worker socket
 [Socket]
 # P8 R6c (12. 12. 2026): the recognizer is no longer a child of the console. systemd starts one worker with minimal
 # rights per connection; the console keeps one connection open, so the model is loaded once and stays loaded.
+# R7 P8 round 1: one worker at a time, so never two models in the 3 GiB slice. A worker ends as soon as its
+# connection is closed; until then systemd closes a further connection and the console tries again.
 ListenStream=/run/redimo-nexus-speech.sock
 SocketUser=nexus-console
 SocketGroup=root
 SocketMode=0600
 Accept=yes
-MaxConnections=2
+MaxConnections=1
 Backlog=4
 RemoveOnStop=yes
 

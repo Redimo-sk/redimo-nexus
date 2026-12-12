@@ -39,6 +39,9 @@ if [ -z "$root" ]; then
         runuser -u nobody -- test -r "$model/model/model.bin" || stop "model not readable for other users"
         runuser -u nobody -- env -i "$model/venv/bin/python" -I -c "import faster_whisper" ||
             stop "recognizer runtime not usable for other users"
+        # R7 P8 round 1: every directory r-x and every file readable for everyone, through links (venv Python).
+        closed=$(find -L "$model" \( \( -type d ! -perm -0005 \) -o \( ! -type d ! -perm -0004 \) \) -print 2>&1 | head -5)
+        [ -z "$closed" ] || stop "not readable for the dynamic user: $closed"
     fi
 fi
 unit=$root/etc/systemd/system
@@ -60,3 +63,6 @@ systemctl is-active redimo-nexus-speech.socket
     stop "/run/redimo-nexus-speech.sock is not nexus-console 600"
 [ "$dictation" = 1 ] || echo "dictation is not installed here: units installed, socket ready for a later install-dictation.sh"
 echo "speech unit installed; next: nexus_upgrade.py apply --system-installed --fenced"
+# The worker of the exact unit runs the launcher of /opt/redimo-nexus/current, which is the previous release until
+# apply: its check through the unit is tools/vm119/overenie-speech-p8-po-apply.sh right after apply.
+[ "$dictation" = 0 ] || echo "after apply: sh overenie-speech-p8-po-apply.sh"
