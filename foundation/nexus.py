@@ -20,6 +20,7 @@ import l0_decisions
 import re
 import argparse
 from distribution_archive import installed_distribution
+from console_assets import ASSET_LINK, public_assets, versioned_html
 import datetime
 import hashlib
 import json
@@ -56,16 +57,6 @@ def console_csp(terminal_origin=None):
 # never rewritten; only the HTML documents get the ?v= links. Everything else stays no-store.
 ASSET_IMMUTABLE = "public, max-age=31536000, immutable"
 ASSET_REVALIDATE = "no-cache"
-ASSET_LINK = re.compile(rb'''((?:src|href)=(["']))(/?)([A-Za-z0-9._-]+)(\2)''')
-
-def versioned_html(body, digests):
-    """Return the HTML with links to known assets carrying ?v=<first 12 hex of the digest>."""
-    def link(match):
-        digest = digests.get("/" + match[4].decode("ascii"))
-        if digest is None:
-            return match[0]
-        return match[1] + match[3] + match[4] + b"?v=" + digest[:12].encode("ascii") + match[5]
-    return ASSET_LINK.sub(link, body)
 
 def etag_matches(header, etag):
     if not header:
@@ -270,22 +261,7 @@ def main():
     first_device = FirstDevice(store,browser_sessions) if store else None
     local_principal = None if store else risk_consent.local_actor()
     key = secrets.token_urlsafe(32)
-    # Expose only shipped UI resources. Source archive contents use their separate route.
-    asset_types = {".js":"text/javascript", ".css":"text/css", ".webp":"image/webp",
-                   ".svg":"image/svg+xml", ".woff2":"font/woff2", ".png":"image/png", ".wav":"audio/wav", ".mp3":"audio/mpeg"}
-    files = {"/":("index.html","text/html"), "/start":("START.html","text/html"), "/start.md":("START.md","text/plain")}
-    for guide in ("START.html", "START-PC.html", "START-VM.html", "KLUCE.html", "VECTOR.html", "VAULT.html"):
-        files["/" + guide] = (guide, "text/html")
-    asset_digests = {}
-    for line in (SOURCE/"SHA256SUMS").read_text(encoding="ascii").splitlines():
-        digest, name = line.split("  ",1)
-        mime = asset_types.get(Path(name).suffix)
-        if name in ("harfa-banka-v1.json","klavir-banka-v1.json") or re.fullmatch(r"console-[a-z]{2,8}\.json", name):
-            mime = "application/json"
-        if mime and re.fullmatch(r"[a-zA-Z0-9._-]+",name):
-            files["/"+name] = (name,mime)
-            if re.fullmatch(r"[0-9a-f]{64}", digest):
-                asset_digests["/"+name] = digest
+    files, asset_digests = public_assets((SOURCE / "SHA256SUMS").read_bytes())
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):
             pass

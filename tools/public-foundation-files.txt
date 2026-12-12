@@ -155,6 +155,7 @@ console-locales.json
 console-pl.json
 console-ru.json
 console-zh.json
+console_assets.py
 data-class.sql
 deepseek-package-lock.json
 deepseek_native.py

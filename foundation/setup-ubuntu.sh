@@ -247,14 +247,26 @@ systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }
 # Verify the actual first page before announcing the installation to the owner.
 console_url=http://127.0.0.1:18745
-for asset in index.html risk-screen.js; do
-    route="/$asset"
-    if [[ $asset = index.html ]]; then route=/; fi
-    if ! curl --noproxy '*' --fail --silent --show-error --max-time 8 "$console_url$route" | cmp -s - "$target/$asset"; then
-        echo "Úvodná obrazovka nezodpovedá nainštalovanému vydaniu. Skontroluj službu redimo-nexus." >&2
-        exit 1
-    fi
-done
+verify_first_page() (
+    local check_dir route expected expected_size status risk_sha
+    check_dir=$(mktemp -d /run/nexus-console-check.XXXXXXXX) || return 1
+    trap 'rm -f -- "$check_dir/index.html" "$check_dir/body"; rmdir -- "$check_dir"' EXIT
+    /usr/bin/python3 -IB "$target/console_assets.py" "$revision" >"$check_dir/index.html" || return 1
+    risk_sha=$(sha256sum -- "$target/risk-screen.js") || return 1
+    for route in / /risk-screen.js "/risk-screen.js?v=${risk_sha:0:12}"; do
+        expected="$target/risk-screen.js"
+        if [[ $route = / ]]; then expected="$check_dir/index.html"; fi
+        expected_size=$(stat -c %s -- "$expected") || return 1
+        [[ $expected_size -gt 0 ]] || return 1
+        status=$(curl -q --noproxy '*' --fail --silent --show-error --max-time 8 \
+                      --max-filesize "$expected_size" --output "$check_dir/body" --write-out '%{http_code}' "$console_url$route") || return 1
+        [[ $status = 200 ]] && cmp -s -- "$check_dir/body" "$expected" || return 1
+    done
+)
+if ! verify_first_page; then
+    echo "Úvodná obrazovka nezodpovedá nainštalovanému vydaniu. Skontroluj službu redimo-nexus." >&2
+    exit 1
+fi
 status=$(curl --noproxy '*' --silent --show-error --max-time 8 --output /dev/null --write-out '%{http_code}' "$console_url/consent")
 [[ $status = 403 ]] || { echo "Súkromný vstup vlastníka neprešiel kontrolou." >&2; exit 1; }
 # Use the same native package socket as the wizard. No account is created here.
