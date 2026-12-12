@@ -16,6 +16,9 @@ stdout carries at most these JSON lines and nothing else:
          Codex: {"windows": [{"window_key", "used_percent", "window_minutes", "resets_at"}], "observed_at": int s},
          read through a short app-server of the same profile (account/rateLimits/read) under the profile lock.
 kvota_plan may add only an allowlisted Grok Build plan name.
+kvota_detail (2001247, Grok only) adds "detail" only after authenticated billing (a "config" object): the keys of
+grok_billing.billing_details (DETAIL_KEYS) and, from _x.ai/auth/info of the same ACP process, "registration":
+{"subject", "email"} when grok_billing._registration accepts it. A failed identity read never costs the window.
 The measurement reads only _x.ai/billing of the holder's profile under the profile lock, so it never runs beside the
 holder's own CLI turn or login; it never writes the profile. No tier, account ID or raw billing leaves this process.
 The CLI output stays in this process: at most 8 KiB or 18 s are searched for the challenge, the rest is dropped.
@@ -38,6 +41,9 @@ from provider_application import (Connection, ProviderApplication, ProviderFailu
 MAX_SETUP = 1024
 STATE_SECONDS = 30
 BUSY_RETRY_SECONDS = 5
+DETAIL_KEYS = frozenset(("plan", "start_ms", "end_ms", "cycle", "prepaidBalance", "onDemandCap", "onDemandUsed",
+                         "monthlyLimit", "used", "unified", "on_demand_enabled"))
+QUOTA_OPS = ("kvota", "kvota_plan", "kvota_detail")
 QUOTA_SECONDS = 12  # inside the launcher's 20 s deadline, with the lock wait of at most BUSY_RETRY_SECONDS
 
 
@@ -54,8 +60,8 @@ def application(setup):
     from provider_bridge_catalog import PROVIDERS
     if (not isinstance(setup, dict) or set(setup) - {"provider"} != {"op", "connection", "account", "owner_state"}
             or setup.get("provider", "grok") not in ("grok", "codex")
-            or setup["op"] not in ("login", "stav", "kvota", "kvota_plan") or not isinstance(setup["owner_state"], str)
-            or (setup["op"] == "kvota_plan" and setup.get("provider", "grok") != "grok")):
+            or setup["op"] not in ("login", "stav", *QUOTA_OPS) or not isinstance(setup["owner_state"], str)
+            or (setup["op"] in ("kvota_plan", "kvota_detail") and setup.get("provider", "grok") != "grok")):
         raise Stop("poziadavka")
     provider = setup.get("provider", "grok")
     owner_state = Path(setup["owner_state"])
@@ -98,7 +104,7 @@ def state(app):
     return {"stav": "OVERENE" if verified else "NEOVERENE", "dovod": reason}
 
 
-def quota(app, *, include_plan=False):
+def quota(app, *, include_plan=False, detail=False):
     """R6a3c: the included window of the holder's own Grok profile, measured live through _x.ai/billing."""
     import grok_billing
     end = time.monotonic() + BUSY_RETRY_SECONDS
@@ -106,7 +112,7 @@ def quota(app, *, include_plan=False):
         try:
             with app.locked_profile(blocking=False):
                 return _codex_windows(app) if app.provider.key == "codex" else _billing(
-                    app, grok_billing, include_plan=include_plan)
+                    app, grok_billing, include_plan=include_plan, detail=detail)
         except ProviderFailure as failure:
             if str(failure) != "provider_profile_busy":
                 raise Stop("zlyhanie") from None
@@ -115,7 +121,7 @@ def quota(app, *, include_plan=False):
             time.sleep(0.5)
 
 
-def _billing(app, grok_billing, *, include_plan=False):
+def _billing(app, grok_billing, *, include_plan=False, detail=False):
     deadline = time.monotonic() + QUOTA_SECONDS
     with subprocess.Popen([str(app.provider.binary), "agent", "--no-leader", "stdio"], cwd=app.profile,
                           env=app._environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -129,6 +135,16 @@ def _billing(app, grok_billing, *, include_plan=False):
             if type(hello.get("protocolVersion")) is not int or hello["protocolVersion"] != 1:
                 raise Stop("zlyhanie")
             result = grok_billing._request(process, buffer, 2, "_x.ai/billing", {}, deadline)
+            registration = None
+            if detail and isinstance(result.get("config"), dict):
+                # auth/info may expose a cached or expired profile by itself: read it only after the same ACP
+                # process returned authenticated billing; an optional identity read never costs the window.
+                try:
+                    info = grok_billing._request(process, buffer, 3, "_x.ai/auth/info", {},
+                                                 min(deadline, time.monotonic() + 1.0))
+                    registration = grok_billing._registration(info) if isinstance(info, dict) else None
+                except (TimeoutError, EOFError, OSError, ValueError):
+                    registration = None
         except TimeoutError:
             raise Stop("vyprsalo") from None
         except (EOFError, OSError, ValueError):
@@ -148,6 +164,10 @@ def _billing(app, grok_billing, *, include_plan=False):
                 "end_ms": details.get("end_ms")}
     if include_plan and isinstance(result.get("config"), dict) and "plan" in details:
         response["plan"] = details["plan"]
+    if detail and isinstance(result.get("config"), dict):
+        response["detail"] = {key: value for key, value in details.items() if key in DETAIL_KEYS}
+        if registration is not None:
+            response["detail"]["registration"] = {"subject": registration[0], "email": registration[1]}
     return response
 
 
@@ -247,8 +267,8 @@ def serve(source, sink):
     app = application(setup)
     if setup["op"] == "stav":
         emit(sink, state(app))
-    elif setup["op"] in ("kvota", "kvota_plan"):
-        emit(sink, quota(app, include_plan=setup["op"] == "kvota_plan"))
+    elif setup["op"] in QUOTA_OPS:
+        emit(sink, quota(app, include_plan=setup["op"] == "kvota_plan", detail=setup["op"] == "kvota_detail"))
     else:
         login(app, sink)
     return 0
