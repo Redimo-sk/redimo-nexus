@@ -641,8 +641,8 @@
     "antigravity": {
       "application": "Antigravity CLI",
       "app_status": "verified_app",
-      "note_sk": "Každé pripojenie má vlastný osobný profil. Prihlásenie nepotvrdzuje identitu účtu ani priradenie manažéra do chatu.",
-      "note_en": "Each connection has a separate personal profile. Sign-in confirms neither an account identity nor a manager assignment.",
+      "note_sk": "Každé pripojenie má vlastný osobný profil. Nexus nevie overiť, ktorý účet Google je prihlásený. Prihlásenie samo nepovolí použitie profilu v chate.",
+      "note_en": "Each connection has its own personal profile. Nexus cannot verify which Google account is signed in. Signing in alone does not allow the profile to be used in chat.",
       "sources": [
         "https://antigravity.google/docs/install/?tab=cli#remote-ssh-oauth-flow",
         "https://antigravity.google/docs/cli/acp/"
@@ -656,8 +656,8 @@
           "label_sk": "Osobný profil Google v Antigravity",
           "label_en": "Personal Google profile in Antigravity",
           "guide_url": "https://antigravity.google/docs/install/?tab=cli#remote-ssh-oauth-flow",
-          "guide_sk": "V súkromnom termináli otvor odkaz Google a vyber účet. Prípadný kód zadaj len do pôvodného terminálu. Potom sa vráť do sprievodcu a obnov stav profilu.",
-          "guide_en": "Open the Google link in the private terminal and choose an account. Enter any code only in that terminal. Then return to this wizard and refresh the profile status."
+          "guide_sk": "V súkromnom termináli otvor odkaz Google a vyber účet. Prípadný kód zadaj len do tohto terminálu. Potom sa vráť sem a stlač Overiť stav profilu.",
+          "guide_en": "Open the Google link in the private terminal and choose an account. Enter any code only in this terminal. Then come back here and press Check profile status."
         }
       ]
     }
