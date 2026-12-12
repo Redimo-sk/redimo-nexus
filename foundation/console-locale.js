@@ -18,7 +18,11 @@ const templates = [
     'Na stránke poskytovateľa potvrď kód {code}.', ['code']],
   [/^Odoslať zobrazené zadanie agentovi ([A-Za-z0-9][A-Za-z0-9 .+_-]{0,80})$/,
     'Odoslať zobrazené zadanie agentovi {provider}', ['provider']],
-  [/^([0-9T: .-]+) UTC · pokus (\d+)$/, '{time} UTC · pokus {number}', ['time','number']]
+  [/^([0-9T: .-]+) UTC · pokus (\d+)$/, '{time} UTC · pokus {number}', ['time','number']],
+  [/^Skúška prihlásenia s ([1-5])\. adresou neprešla, nič sa neuložilo\. Skontroluj túto adresu, najlepšie podľa aplikácie bota, a skús znova\.$/,
+    'Skúška prihlásenia s {index}. adresou neprešla, nič sa neuložilo. Skontroluj túto adresu, najlepšie podľa aplikácie bota, a skús znova.', ['index']],
+  [/^Adresa ([1-5])\. je v zozname dvakrát\. Jeden výskyt odstráň a ulož znova\.$/,
+    'Adresa {index}. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.', ['index']]
 ];
 function translate(text) {
   const key=text.trim();

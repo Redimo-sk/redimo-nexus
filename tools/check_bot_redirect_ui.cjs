@@ -10,7 +10,11 @@
 // the list; the node configuration's address has no remove button; removal asks twice; stale revision, a lost
 // answer (504) and a success without the test are said and the list is read again; 403 hides the wizard; the AX
 // tree names the field and buttons; every new sentence is in the cs and en catalogs; dark and forced colours
-// >= 4.5:1. Mutants: http accepted, non-canonical sent, silent rewrite, saved without the test, 409 hiding the bots, remove without confirmation.
+// >= 4.5:1. 2001344: the gateway's navrh of a refused address is only offered (and only a valid address other than
+// the sent one), without it the general sentence; a failed test names the position; a repeated address is refused
+// before sending; a stale revision keeps the field; another definitive refusal says nothing changed.
+// Mutants: http accepted, non-canonical sent, silent rewrite, saved without the test, 409 hiding the bots, remove
+// without confirmation, navrh ignored, navrh unchecked, repeated address sent, test position missing, refusal unnamed.
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
@@ -20,26 +24,32 @@ const GOOD='https://bot.example.net/oauth/callback';
 const ENV='https://www.cursor.com/agents/mcp/oauth/callback';
 const clone=v=>JSON.parse(JSON.stringify(v));
 const T={missing:'Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu návratu, ktorú ti dal poskytovateľ bota.',
-  invalid:'Adresa musí začínať https:// a musí sa presne zhodovať s adresou od poskytovateľa bota.',
-  failed:'Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.',passed:'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
+  invalid:'Túto adresu brána neprijme. Adresa musí začínať https:// a nesmie obsahovať meno a heslo, znaky # a *, ani medzery. Oprav ju a skús znova.',
+  failed:'Skúška prihlásenia s 2. adresou neprešla, nič sa neuložilo. Skontroluj túto adresu, najlepšie podľa aplikácie bota, a skús znova.',
+  duplicate:'Adresa 2. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.',
+  nexus:'Adresy sa nepodarilo uložiť pre chybu v Nexuse. Nič sa nezmenilo. Skús uložiť znova. Ak sa chyba opakuje, skopíruj si adresy a až potom obnov stránku.',
+  passed:'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
   owner:'Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.',
-  removed:'Adresa návratu je odstránená.',stale:'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
+  removed:'Adresa návratu je odstránená.',stale:'Adresy návratu medzitým zmenil niekto iný, preto sa tvoja úprava neuložila. Nižšie je aktuálny zoznam a tvoja úprava ostala v poli. Porovnaj ich a ulož znova.',
   unknown:'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
   canonical:'Brána si adresu ukladá v jednotnom zápise, napríklad s lomkou na konci. Bot sa prihlási, len ak pošle adresu presne takto. Ak je to tá istá adresa, akú ti dal poskytovateľ bota, môžeš ju vložiť v tomto tvare:'};
 
 // Fake console API with the wizard's state; srv.next forces one answer to the next redirect POST.
 function fake(run,{env=[],wizard=[],failing=[]}={}){
-  const state={env:[...env],wizard:[...wizard],rev:1,next:null};
+  const state={env:[...env],wizard:[...wizard],rev:1,next:null,dupe:false};
   const redirect=()=>{const m=new Map(state.wizard.map(u=>[u,'wizard']));for(const u of state.env)m.set(u,'env');
-    return {entries:[...m].sort().map(([uri,source])=>({uri,source})),revision:String(state.rev).padStart(16,'0')};};
+    const entries=[...m].sort().map(([uri,source])=>({uri,source}));
+    // dupe: a broken state with the first wizard address twice (the wizard must not send or drop it silently)
+    if(state.dupe && entries.length)entries.push({...entries[0]});
+    return {entries,revision:String(state.rev).padStart(16,'0')};};
   const base=clone(H.F.get_200);
   Object.defineProperty(run.srv,'get',{configurable:true,get:()=>({status:200,body:{...clone(base.body),redirect:redirect()}})});
   run.srv.post=(body)=>{
     if(body.action==='redirect'){
       if(state.next){const n=state.next;state.next=null;return n;}
       if(body.revision!==redirect().revision)return {status:409,body:{error:'stale_revision'}};
-      const fresh=body.uris.find(u=>!state.wizard.includes(u) && failing.includes(u));
-      if(fresh)return {status:422,body:{error:'redirect_test_failed'}};
+      const fresh=body.uris.findIndex(u=>!state.wizard.includes(u) && failing.includes(u));
+      if(fresh>=0)return {status:422,body:{error:'redirect_test_failed',index:fresh}};
       state.wizard=[...body.uris];state.rev++;
       return {status:200,body:{redirect:redirect(),test:'passed'}};
     }
@@ -123,7 +133,7 @@ async function runFlow(browser,width,failures,mutate=null){
     check(await hint.isHidden(),'hint kept with an address');
     // a failed test keeps the list.
     const other='https://bot.example.net/oauth/callback/';
-    state.next={status:422,body:{error:'redirect_test_failed'}};
+    state.next={status:422,body:{error:'redirect_test_failed',index:1}};
     await field(p).fill(other);
     await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
     await p.locator('#nx-bot-connect-redirect-error',{hasText:T.failed}).waitFor({timeout:4000}).catch(()=>{});
@@ -148,12 +158,43 @@ async function runFlow(browser,width,failures,mutate=null){
     await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
     check(await waitStatus(page,T.owner),'owner missing not said: '+await H.statusText(page));
     check(await form.isVisible() && await form.locator('li').count()===1,'owner missing hid the wizard or changed the list');
-    // stale revision.
+    // stale revision: the list is read again and the edit stays in the field.
     state.next={status:409,body:{error:'stale_revision'}};
     await field(p).fill(other);
     await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
     check(await waitStatus(page,T.stale),'stale revision not said');
+    check(await field(p).inputValue()===other,'stale revision dropped the edit: '+await field(p).inputValue());
     check(!(await p.locator('section',{hasText:'Pripojenia botov'}).isHidden()),'stale revision hid the bot list');
+    // 2001344: the gateway refuses the address (zly-redirect, index 1 of [GOOD, other]).
+    const errorText=()=>p.locator('#nx-bot-connect-redirect-error').textContent();
+    const NAVRH='https://bot.example.net/oauth/callback/x';
+    state.next={status:400,body:{error:'invalid_redirect',index:1,navrh:NAVRH}};
+    await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+    await proposal.waitFor({timeout:4000}).catch(()=>{});
+    check(await errorText()===T.canonical,'gateway navrh: sentence '+await errorText());
+    check(await proposal.isVisible() && await proposal.textContent()===NAVRH,'gateway navrh not offered: '+await proposal.textContent());
+    check(await p.locator('#nx-bot-connect-redirect-proposal').evaluate(e=>e.tagName==='BDI' && e.hasAttribute('data-user-content') && e.getAttribute('translate')==='no'),
+      'offer not marked as user content');
+    check(await field(p).inputValue()===other,'gateway navrh rewrote the field');
+    check(await page.evaluate(()=>document.activeElement?.textContent)==='Vložiť túto adresu','focus not on the offer');
+    await run.click(use);
+    await settle(page);
+    check(await field(p).inputValue()===NAVRH && posts(run).at(-1).uris[1]===other,'offer not inserted only on click');
+    // without navrh, with navrh equal to the sent address or with an invalid navrh: the general sentence, no offer.
+    for(const body of [{error:'invalid_redirect',index:1},{error:'invalid_redirect',index:1,navrh:other},
+                       {error:'invalid_redirect',index:1,navrh:'http://bot.example.net/'}]){
+      state.next={status:400,body};
+      await field(p).fill(other);
+      await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+      await p.locator('#nx-bot-connect-redirect-error',{hasText:T.invalid}).waitFor({timeout:4000}).catch(()=>{});
+      check(await errorText()===T.invalid,'no usable navrh '+JSON.stringify(body)+': '+await errorText());
+      check(await proposal.isHidden(),'offer shown without a usable navrh '+JSON.stringify(body));
+    }
+    // another definitive refusal (zla-poziadavka -> 400 without a code): nothing changed, said in the status.
+    state.next={status:400,body:{}};
+    await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+    check(await waitStatus(page,T.nexus),'definitive refusal not said: '+await H.statusText(page));
+    check(await form.locator('li').count()===1,'definitive refusal changed the list');
     // removal asks twice.
     await settle(page,600);
     const remove=form.getByRole('button',{name:'Odstrániť'});
@@ -167,6 +208,17 @@ async function runFlow(browser,width,failures,mutate=null){
     await run.click(form.getByRole('button',{name:'Naozaj odstrániť'}));
     check(await waitStatus(page,T.removed),'removal not said');
     check(state.wizard.length===0,'address not removed');
+    // a repeated address in the state: refused before sending, nothing dropped.
+    state.wizard=[GOOD];state.dupe=true;state.rev++;
+    await settle(page,5200);
+    await form.locator('li').nth(1).waitFor({timeout:4000}).catch(()=>{});
+    const sent=posts(run).length;
+    await field(p).fill('https://bot.example.net/oauth/third');
+    await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+    await settle(page);
+    check(posts(run).length===sent,'repeated address sent');
+    check(await errorText()===T.duplicate,'repeated address not said: '+await errorText());
+    check(state.wizard.length===1 && await form.locator('li').count()===2,'repeated address dropped');
     const overflow=await p.evaluate(d=>d.scrollWidth-d.clientWidth);check(overflow<=0,'horizontal overflow '+overflow);
     check(run.errors.length===0,'page errors '+run.errors.join('; '));
   }finally{await run.ctx.close();}
@@ -189,6 +241,32 @@ async function runSources(browser,width,failures){
     await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
     await form.waitFor({state:'hidden',timeout:4000}).catch(()=>{});
     check(await form.isHidden(),'403 kept the wizard');
+  }finally{await run.ctx.close();}
+}
+
+// console-locale.js translates the numbered sentences as templates (2001344).
+async function runLocale(browser,failures){
+  const check=(ok,msg)=>{if(!ok)failures.push('locale en: '+msg);};
+  const run=await H.open(browser,1440);const {page}=run;
+  try{
+    const state=fake(run,{wizard:[GOOD]});
+    await H.openPanel(run);
+    const p=H.panel(page);
+    const form=p.locator('form',{has:page.locator('#nx-bot-connect-redirect-title')});
+    await form.locator('li').first().waitFor({timeout:4000});
+    await page.evaluate(()=>document.querySelector('a[data-page-language="en"]').click());
+    await p.getByRole('heading',{name:'OAuth return address'}).waitFor({timeout:4000}).catch(()=>{});
+    const error=p.locator('#nx-bot-connect-redirect-error');
+    const read=async want=>{await error.filter({hasText:want}).waitFor({timeout:4000}).catch(()=>{});return error.textContent();};
+    state.next={status:422,body:{error:'redirect_test_failed',index:1}};
+    await form.locator('input[type=url]').fill('https://bot.example.net/oauth/en');
+    await form.evaluate(f=>f.requestSubmit());
+    const r5="The sign-in test with address 2 did not pass, nothing was saved. Check this address, ideally against the bot's application, and try again.";
+    check(await read(r5)===r5,'R5 not translated: '+await error.textContent());
+    await error.evaluate(e=>{e.textContent='Adresa 3. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.';});
+    const r8='Address 3 is in the list twice. Remove one occurrence and save again.';
+    check(await read(r8)===r8,'R8 not translated: '+await error.textContent());
+    check(run.errors.length===0,'page errors '+run.errors.join('; '));
   }finally{await run.ctx.close();}
 }
 
@@ -231,7 +309,12 @@ const mutants=[
   ['http prijaté',s=>s.replace("!uri.startsWith('https://')) return false;","false) return false;").replace("url.protocol === 'https:' &&","")],
   ['uloženie bez skúšky',s=>s.replace("data?.test !== 'passed' || ","")],
   ['409 skryje botov',s=>s.replace("announce(redirectTexts.missing, source);\n      if (!redirectForm.hidden) redirectInput.focus();\n      return;","announce(redirectTexts.missing, source);\n      hideBots();\n      return;")],
-  ['odstránenie bez potvrdenia',s=>s.replace('if (redirectConfirm !== uri) {','if (false) {')]
+  ['odstránenie bez potvrdenia',s=>s.replace('if (redirectConfirm !== uri) {','if (false) {')],
+  ['navrh brány ignorovaný',s=>s.replace("typeof error.navrh === 'string' &&","false &&")],
+  ['navrh brány bez kontroly',s=>s.replace("error.navrh !== payload.uris[index] &&\n        redirectValid(error.navrh)","typeof error.navrh === 'string'")],
+  ['opakovaná adresa odoslaná',s=>s.replace('if (redirectRepeated([...uris, uri]) >= 0) {','if (false) {')],
+  ['skúška bez poradia',s=>s.replace('redirectNumbered(redirectTexts.failed, index)','redirectTexts.failed')],
+  ['definitívna chyba bez vety',s=>s.replace('announce(redirectTexts.nexusError);',"announce('Pripojenia botov sa nepodarilo spracovať.');")]
 ];
 
 if(require.main===module)(async()=>{
@@ -244,6 +327,7 @@ if(require.main===module)(async()=>{
       await guard('flow '+width,()=>runFlow(browser,width,failures));
       await guard('sources '+width,()=>runSources(browser,width,failures));
     }
+    await guard('locale en',()=>runLocale(browser,failures));
     for(const mode of ['dark','forced'])await guard('contrast '+mode,()=>runContrast(browser,mode,failures));
     let caught=0;
     const src=await fs.readFile(path.join(assets,'bot-connect.js'),'utf8');

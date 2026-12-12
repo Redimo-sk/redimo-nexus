@@ -109,8 +109,10 @@ async function request(path,data,{signal,teamRead=false}={}) {
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
   }
   if(route==='/bot-connect' && !response.ok && response.status!==403){
-    const code=(await response.json().catch(()=>null))?.error;
-    throw Object.assign(Error('Pripojenia botov sa nepodarilo spracovať.'),{status:response.status,code});
+    const body=await response.json().catch(()=>null);
+    // index and navrh name the refused return address of the wizard (2001344); the wizard checks both.
+    throw Object.assign(Error('Pripojenia botov sa nepodarilo spracovať.'),{status:response.status,code:body?.error,
+      index:body?.index,navrh:body?.navrh});
   }
   if(response.status===503){
     // A body of JSON null (or any non-object) still ends in the message about the database.

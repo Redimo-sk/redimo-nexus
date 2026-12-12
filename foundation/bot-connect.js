@@ -19,12 +19,15 @@ const errors = {
 // OAuth return addresses (2001291): the sentences of the wizard and of the 409 without an address.
 const redirectTexts = {
   missing: 'Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu návratu, ktorú ti dal poskytovateľ bota.',
-  invalid: 'Adresa musí začínať https:// a musí sa presne zhodovať s adresou od poskytovateľa bota.',
-  failed: 'Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.',
+  // R2, R4, R5, R8, R9, R10: sentences of the console thread after its psychological review (2001344).
+  invalid: 'Túto adresu brána neprijme. Adresa musí začínať https:// a nesmie obsahovať meno a heslo, znaky # a *, ani medzery. Oprav ju a skús znova.',
+  failed: 'Skúška prihlásenia s {index}. adresou neprešla, nič sa neuložilo. Skontroluj túto adresu, najlepšie podľa aplikácie bota, a skús znova.',
+  duplicate: 'Adresa {index}. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.',
   passed: 'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
   removed: 'Adresa návratu je odstránená.',
-  tooMany: 'Uložiť sa dá najviac 5 adries návratu. Ak chceš pridať ďalšiu, najprv odstráň niektorú zo svojich.',
-  stale: 'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
+  tooMany: 'Uložiť sa dá najviac 5 adries návratu. Niektorú odstráň a ulož znova.',
+  stale: 'Adresy návratu medzitým zmenil niekto iný, preto sa tvoja úprava neuložila. Nižšie je aktuálny zoznam a tvoja úprava ostala v poli. Porovnaj ich a ulož znova.',
+  nexusError: 'Adresy sa nepodarilo uložiť pre chybu v Nexuse. Nič sa nezmenilo. Skús uložiť znova. Ak sa chyba opakuje, skopíruj si adresy a až potom obnov stránku.',
   unknown: 'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
   ownerMissing: 'Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.',
   removeWarning: 'Bot sa potom cez túto adresu nebude môcť prihlásiť.',
@@ -55,6 +58,15 @@ function redirectValid(uri) {
   } catch {
     return false;
   }
+}
+
+// The first position (0-based) whose address already occurs earlier in the list, or -1.
+function redirectRepeated(uris) {
+  return uris.findIndex((uri, index) => uris.indexOf(uri) !== index);
+}
+
+function redirectNumbered(text, index) {
+  return text.replace('{index}', String(index + 1));
 }
 
 function add(parent, tag, text = '') {
@@ -483,7 +495,12 @@ export function openBotConnect({opener, request}) {
       target.focus();
       return;
     }
-    void act({action: 'redirect', uris: wizardUris().filter(item => item !== uri), revision: redirect.revision}, target);
+    const rest = wizardUris().filter(item => item !== uri);
+    if (redirectRepeated(rest) >= 0) {
+      showRedirectError(redirectNumbered(redirectTexts.duplicate, redirectRepeated(rest)));
+      return;
+    }
+    void act({action: 'redirect', uris: rest, revision: redirect.revision}, target);
   });
 
   redirectForm.addEventListener('submit', event => {
@@ -513,15 +530,33 @@ export function openBotConnect({opener, request}) {
       redirectInput.focus();
       return;
     }
+    // A repeated address is refused before sending; nothing is removed for the owner (2001344).
+    if (redirectRepeated([...uris, uri]) >= 0) {
+      showRedirectError(redirectNumbered(redirectTexts.duplicate, redirectRepeated([...uris, uri])));
+      redirectInput.focus();
+      return;
+    }
     void act({action: 'redirect', uris: [...uris, uri], revision: redirect.revision}, redirectSubmit);
   });
 
   // A refused or lost redirect change: said at the field or in the status, the roster stays.
   function redirectFailed(error, payload) {
     const adding = payload.uris.length > wizardUris().length;
-    if (error.status === 400 && error.code === 'invalid_redirect') showRedirectError(redirectTexts.invalid);
-    else if (error.status === 400 && error.code === 'too_many_redirects') showRedirectError(redirectTexts.tooMany);
-    else if (error.status === 422 && error.code === 'redirect_test_failed') showRedirectError(redirectTexts.failed);
+    const index = Number.isInteger(error.index) && error.index >= 0 && error.index < payload.uris.length ? error.index : -1;
+    if (error.status === 400 && error.code === 'invalid_redirect') {
+      // The gateway's own canonical form (field navrh, 2001161) is only offered; without it the general sentence.
+      const proposal = index >= 0 && typeof error.navrh === 'string' && error.navrh !== payload.uris[index] &&
+        redirectValid(error.navrh) ? error.navrh : '';
+      if (index >= 0 && payload.uris.indexOf(payload.uris[index]) !== index)
+        showRedirectError(redirectNumbered(redirectTexts.duplicate, index));
+      else if (proposal) {
+        showRedirectError(redirectTexts.canonical, proposal);
+        redirectUse.focus();
+        return;
+      } else showRedirectError(redirectTexts.invalid);
+    } else if (error.status === 400 && error.code === 'too_many_redirects') showRedirectError(redirectTexts.tooMany);
+    else if (error.status === 422 && error.code === 'redirect_test_failed')
+      showRedirectError(index >= 0 ? redirectNumbered(redirectTexts.failed, index) : redirectTexts.nexusError);
     else if (error.status === 409 && error.code === 'gateway_owner_missing') {
       // The gateway refuses changes until its installer records the owner account (409, not 403: a 403 would
       // close the whole panel as an unverified owner); nothing changed, nothing to read again.
@@ -538,7 +573,8 @@ export function openBotConnect({opener, request}) {
       void poll();
       return;
     } else {
-      announce('Pripojenia botov sa nepodarilo spracovať.');
+      // A definitive refusal the wizard cannot name (zla-poziadavka and others): nothing changed.
+      announce(redirectTexts.nexusError);
       return;
     }
     if (adding) redirectInput.focus();

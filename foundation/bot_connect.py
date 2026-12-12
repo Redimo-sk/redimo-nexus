@@ -461,7 +461,13 @@ def _redirect_post(uid, data):
             status, error = INDEXED[code]
             if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(uris):
                 raise GatewayUnavailable()
-            return status, {"error": error, "index": index}
+            body = {"error": error, "index": index}
+            # 2001344: the gateway's canonical form of a refused address (field navrh, 2001161) goes to the wizard
+            # only as an address that passes the same rule and differs from the one sent; the wizard only offers it.
+            navrh = answer.get("navrh")
+            if code == "zly-redirect" and isinstance(navrh, str) and navrh != uris[index] and redirect_ok(navrh):
+                body["navrh"] = navrh
+            return status, body
         return _error(code)
     state = _redirect(answer)
     # Only a passed test of the gateway counts, and the wizard part must be exactly what was sent.

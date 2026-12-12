@@ -225,6 +225,28 @@ class RedirectWizard(unittest.TestCase):
         self.assertEqual(len(gw.requests), before)   # nothing reached the gateway
         self.assertEqual(gw.wizard, [])
 
+    def test_gateway_proposal_passes_only_as_a_checked_different_address(self):
+        # 2001344: navrh of zly-redirect (2001161) reaches the wizard only as a valid address other than the sent one.
+        gw = self.gw()
+        revision = self.get()[1]["redirect"]["revision"]
+        sent = "https://bot.example.net"
+        for navrh, passed in (("https://bot.example.net/", True), (sent, False), ("http://bot.example.net/", False),
+                              ("https://bot.example.net/#x", False), (7, False), (None, False), ("", False),
+                              ("https://bot.example.net/" + "a" * 2030, False)):
+            answer = {"ok": False, "chyba": "zly-redirect", "index": 1}
+            if navrh is not None:
+                answer["navrh"] = navrh
+            gw.override = lambda r, a=answer: a if r["op"] == "redirect_nastav" else gw.base(r)
+            want = {"error": "invalid_redirect", "index": 1}
+            if passed:
+                want["navrh"] = navrh
+            self.assertEqual(self.save([GOOD, sent], revision), (400, want), navrh)
+        # navrh never comes with a failed test or other refusals
+        gw.override = lambda r: ({"ok": False, "chyba": "skuska-neprela", "index": 0, "navrh": GOOD + "/"}
+                                 if r["op"] == "redirect_nastav" else gw.base(r))
+        self.assertEqual(self.save([GOOD], revision), (422, {"error": "redirect_test_failed", "index": 0}))
+        self.assertEqual(gw.wizard, [])
+
     def test_failed_test_stores_nothing(self):
         gw = self.gw(failing=[GOOD])
         revision = self.get()[1]["redirect"]["revision"]
