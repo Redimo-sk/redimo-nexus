@@ -191,12 +191,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           }
           if(request.action==='login'){
             counts.login++;loginState='pending';
-            return r.fulfill({json:{url:'https://auth.openai.com/codex/device',code:'QA-SAMPLE'}});
+            selection ||= 'aaaaaaaa-bbbb-4ccc-8ddd-000000000001';
+            return r.fulfill({json:{connection_id:selection,url:'https://auth.openai.com/codex/device',code:'QA-SAMPLE'}});
           }
           assert.equal(request.action,'status');
           if(outage)return r.fulfill({status:503,json:{}});
           data['/setup'].ready_providers=loginState==='ready'?['codex']:[];
-          return r.fulfill({json:{ready:loginState==='ready',account_verified:loginState==='reconnect_required',login_state:loginState}});
+          const challenge=loginState==='pending'?{url:'https://auth.openai.com/codex/device',code:'QA-SAMPLE'}:{};
+          return r.fulfill({json:{connection_id:selection,...challenge,ready:loginState==='ready',account_verified:loginState==='reconnect_required',login_state:loginState}});
         }
         return r.fulfill({json:{ready:false,login_state:'idle'}});
       }
