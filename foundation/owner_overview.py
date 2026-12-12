@@ -138,11 +138,65 @@ def _agent_records(rows, services):
     return records
 
 
+def _qwen_services(scope):
+    selected = {cid for (provider, cid), row in scope.items()
+                if provider == "qwen" and row["access_mode"] == "api"
+                and row["access_method"] == "qwen_vault_api"
+                and row["identity_ok"] and row["api_allowed"]}
+    if not selected:
+        return []
+    import k9_console
+    import qwen_limits
+
+    snapshot = qwen_limits.collect_vault_v3(
+        lambda request: k9_console.handle(request, timeout=1))
+    return [service for service in snapshot["services"] if service["connection_id"] in selected]
+
+
+def private_vault_snapshot(store, uid, onboarding, authorized, *, check_only=False,
+                           list_accounts=None):
+    """Project Qwen metadata only for the existing private, paired-owner route."""
+    from copy import copy
+    import owner_limit_cards as cards
+
+    qwen = ("qwen", "api", "qwen_vault_api")
+    if type(uid) is not int or uid <= 0 or not authorized():
+        raise InactiveOwner()
+
+    def read_qwen(key):
+        # The private handler has already matched one ready K9 account.
+        if (key.provider, key.mode, key.method) != qwen or key.uid != uid or not authorized():
+            return key, []
+        import qwen_limits
+        row = qwen_limits.service(key.connection, key.method, state="ready")
+        return key, [dict(row, connection_state="connected", generation=key.generation)]
+
+    # Overlay readers only for this request. Never replace a live reader or mutate
+    # the dispatcher's state. The private handler checks the K9 and SQL scope twice.
+    dispatch = onboarding.dispatch
+    original = dict(dispatch.owner_card_sources)
+    readers = original.copy()
+    readers.setdefault(qwen, read_qwen)
+    local = copy(onboarding)
+    local.dispatch = copy(dispatch)
+    local.dispatch.owner_card_sources = readers
+    result = cards.snapshot(store, uid, local, authorized, check_only=check_only,
+                            list_accounts=list_accounts)
+    live = dispatch.owner_card_sources
+    if (dispatch is not onboarding.dispatch or live.keys() != original.keys()
+            or any(live.get(k) is not v for k, v in original.items())):
+        raise InactiveOwner()
+    return result
+
+
 def _provider_limits(cur, thread, scope, uid, meta_resolver, agent_rows=None):
+    if agent_rows is not None and type(agent_rows) is not list:
+        raise TypeError("agent_rows must be a list")
     producers = (
         ("grok", lambda: grok_limits.studio_services(cur)),
         ("meta", lambda: _meta_services(scope, thread, meta_resolver)),
         ("claude", lambda: _claude_services(uid, scope)),
+        ("qwen", lambda: _qwen_services(scope)),
     )
     readings = []
     for provider, read in producers:

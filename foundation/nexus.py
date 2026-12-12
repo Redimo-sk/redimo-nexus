@@ -458,10 +458,10 @@ def main():
             if self.path in ("/owner-limits", "/owner-limits/scope"):
                 if not access or not store or not onboarding or not self.permitted():
                     return self.respond(403, b"{}")
-                import owner_limit_cards, k9_console
+                import k9_console
                 uid = self.owner_uid()
                 try:
-                    data = owner_limit_cards.snapshot(store, uid, onboarding,
+                    data = owner_overview.private_vault_snapshot(store, uid, onboarding,
                         lambda: self.owner_uid() == uid, check_only=self.path.endswith("/scope"),
                         list_accounts=lambda: k9_console.handle({"action":"list"}, actor=AUDIT_ACTOR.get()))
                     if self.owner_uid() != uid:
