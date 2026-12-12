@@ -87,6 +87,8 @@ class FakeLauncher:
                 self.asked.append(req)
                 if req.get("op") in ("kvota", "kvota_plan"):
                     answer = self.quota()
+                elif req.get("op") == "kvota_detail":
+                    answer = {"error": "denied"}  # an older launcher: the console falls back to kvota_plan
                 elif req.get("op") == "stav":
                     answer = {"stav": "OVERENE", "dovod": "fixture"}
                 else:
