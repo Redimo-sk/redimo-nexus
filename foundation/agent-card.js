@@ -454,6 +454,7 @@ function paint(card){
   else {role.textContent=pending;role.dataset.nxPending='';}
   if(who.missing)add(titles,'p','Tento agent už nie je v zozname agentov. Karta je nedostupná.');
   const shut=add(head,'button','Zavrieť');shut.type='button';shut.className='nx-agent-card-close';
+  window.NexusMenu?.decorateClose?.(shut);
   shut.onclick=close;
   const body=add(card,'div');body.className='nx-agent-card-body';
 

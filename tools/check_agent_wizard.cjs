@@ -216,7 +216,7 @@ async function runMain(browser,width,failures,lang=null){
     // Done step and close: focus goes back to the opener.
     await page.locator('.nx-wizard-actions button[data-act=next]').click();
     await page.waitForFunction(()=>[...document.querySelectorAll('.nx-wizard-steps li')].indexOf(document.querySelector('.nx-wizard-steps li[aria-current="step"]'))===2);
-    await page.locator('.nx-wizard-actions button[data-act=close]').click();
+    await page.locator('.nx-wizard-head button[data-act=close-head]').click();
     await frames(page);
     const back=await page.evaluate(()=>({gone:!document.querySelector('dialog.nx-wizard'),focus:document.activeElement?.id}));
     check(back.gone && back.focus==='test-opener','close did not return focus '+JSON.stringify(back));

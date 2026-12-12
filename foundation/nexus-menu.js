@@ -77,20 +77,35 @@
     }
   }
 
-  // One icon link with its accessible name and visible caption (the Redimo shell nav_link).
+  function labelGraphic(control, label, graphic, captionTag = 'span') {
+    control.setAttribute('aria-label', label);
+    control.replaceChildren(graphic);
+    control.dataset.nxTip = '';
+    const caption = document.createElement(captionTag);
+    caption.className = 'nx-menu-caption nx-tip';
+    caption.setAttribute('aria-hidden', 'true');
+    caption.textContent = label;
+    control.append(caption);
+    return control;
+  }
+  function labelIcon(control, label, glyph) {
+    return labelGraphic(control, label, icon(glyph));
+  }
+  // Adapt the existing dismiss button, preserving its handler and readable fallback at each call site.
+  function decorateClose(button) {
+    const label = button.textContent.trim();
+    if (!label) return button;
+    const mark = document.createElement('span');
+    mark.setAttribute('aria-hidden', 'true');
+    mark.textContent = '×';
+    button.classList.add('rd-surface-close');
+    return labelGraphic(button, label, mark, 'bdi');
+  }
   function iconLink(href, label, glyph, className) {
     const link = document.createElement('a');
     link.href = href;
     link.className = className;
-    link.setAttribute('aria-label', label);
-    link.append(icon(glyph));
-    link.dataset.nxTip = '';
-    const caption = document.createElement('span');
-    caption.className = 'nx-menu-caption nx-tip';
-    caption.setAttribute('aria-hidden', 'true');
-    caption.textContent = label;
-    link.append(caption);
-    return link;
+    return labelIcon(link, label, glyph);
   }
 
   // Level 2: a nav band before main. Roving tabindex: one Tab stop, then arrows, Home and End.
@@ -174,7 +189,7 @@
     tip.style.removeProperty('--nx-tip-dy');
     const r = tip.getBoundingClientRect(), room = document.documentElement.clientWidth, edge = 4;
     const dx = r.left < edge ? edge - r.left : r.right > room - edge ? room - edge - r.right : 0;
-    const header = host.closest('header');
+    const header = host.matches('button.rd-surface-close') ? null : host.closest('header');
     let dy = 0;
     if (header) {
       const row = document.querySelector('.nx-level2:not([hidden])');
@@ -257,6 +272,6 @@
   }, true);
 
   window.NexusMenu = Object.freeze({icons: Object.freeze({...icons}), level2: Object.freeze(level2.map(Object.freeze)),
-    icon, paintIcons, iconLink, buildLevel2, paintLevel1, paintLevel2});
+    icon, paintIcons, iconLink, decorateClose, buildLevel2, paintLevel1, paintLevel2});
   paintIcons();
 })();

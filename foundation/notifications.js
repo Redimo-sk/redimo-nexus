@@ -184,6 +184,15 @@
     if(returnTo?.isConnected)returnTo.focus({preventScroll:true});
     returnTo=null;
   });
+  // Both surfaces have one heading, one dismiss action and one live error region. Their dismissal rules differ.
+  function beginView(host,title,id,onClose) {
+    const head=add(host,'div');head.className='nx-notification-head';
+    add(head,'h2',title).id=id;
+    closeButton=button(head,'Zavrieť upozornenia',onClose);
+    window.NexusMenu?.decorateClose?.(closeButton);
+    errorBox=add(host,'p');errorBox.setAttribute('role','status');
+    view=add(host,'div');
+  }
   function windowView(title,mode) {
     if(!dialog.open){
       returnTo=previousFocus?.isConnected && previousFocus!==document.body?previousFocus:bell;
@@ -191,12 +200,7 @@
     }
     ++generation;
     dialog.dataset.mode=mode;dialog.replaceChildren();
-    const head=add(dialog,'div');head.className='nx-notification-head';
-    add(head,'h2',title).id='nx-window-title';
-    closeButton=button(head,'×',()=>dialog.close());
-    closeButton.setAttribute('aria-label','Zavrieť upozornenia');
-    errorBox=add(dialog,'p');errorBox.setAttribute('role','status');
-    view=add(dialog,'div');
+    beginView(dialog,title,'nx-window-title',()=>dialog.close());
     if(!dialog.open)dialog.showModal();
     closeButton.focus({preventScroll:true});
   }
@@ -272,12 +276,8 @@
     panel.hidden=false;if(nativePopover)panel.showPopover();
     bell.setAttribute('aria-expanded','true');position();
     panel.replaceChildren();
-    const head=add(panel,'div');head.className='nx-notification-head';
-    const title=add(head,'h2','Upozornenia');title.id='nx-notification-title';
-    closeButton=button(head,'×',()=>dismiss(true));
-    closeButton.setAttribute('aria-label','Zavrieť upozornenia');closeButton.title='Zavrieť upozornenia';
-    errorBox=add(panel,'p');errorBox.setAttribute('role','status');errorBox.className='nx-notification-status';
-    view=add(panel,'div');view.className='nx-notification-agenda';
+    beginView(panel,'Upozornenia','nx-notification-title',()=>dismiss(true));
+    errorBox.className='nx-notification-status';view.className='nx-notification-agenda';
     panel.scrollTop=0;preview();
   }
   function pin(keyboard=false) {

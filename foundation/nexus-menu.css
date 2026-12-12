@@ -26,8 +26,8 @@
    ::before, inherits it), so a click there reaches what lies under it; nexus-menu.js follows the
    pointer by position until it leaves the area or the window. */
 .nx-tip::before { content: ""; position: absolute; inset-inline: -1px; block-size: calc(var(--nx-tip-gap) + var(--nx-tip-dy, 0px) + 2px); }
-header .nx-tip { inset-block-start: calc(100% + var(--nx-tip-gap)); }
-header .nx-tip::before { inset-block-end: 100%; }
+:is(header, button.rd-surface-close) .nx-tip { inset-block-start: calc(100% + var(--nx-tip-gap)); }
+:is(header, button.rd-surface-close) .nx-tip::before { inset-block-end: 100%; }
 .nx-level2 .nx-tip { inset-block-start: calc(100% + var(--nx-tip-gap)); }
 .nx-level2 .nx-tip::before { inset-block-end: 100%; }
 .nx-level2 [data-tip-above] .nx-tip { inset-block-start:auto; inset-block-end:calc(100% + var(--nx-tip-gap)); }
@@ -81,7 +81,8 @@ body:not(.nx-workspace) :is(.nx-level1, rd-header-search) { display: none !impor
   font-size: .85rem; font-weight: 650; line-height: 1.15; text-decoration: none;
 }
 .nx-level2-link:hover { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); color: var(--ink); }
-.nx-level2-link .nx-menu-caption { border: 1px solid var(--edge); background: var(--sheet); color: var(--ink); }
+:is(.nx-level2-link, button.rd-surface-close) .nx-menu-caption { border: 1px solid var(--edge); background: var(--sheet); color: var(--ink); }
+button.rd-surface-close .nx-menu-caption { inset-inline-end: 0; }
 /* The open item: filled with the link colour, text in the sheet colour, plus a bar that does not depend on colour. */
 .nx-level2-link[aria-current] {
   background: var(--link); color: var(--sheet); border-color: var(--link);

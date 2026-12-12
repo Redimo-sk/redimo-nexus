@@ -641,7 +641,6 @@ function done(body){
   // The account response has no authoritative agent_id. Keep the owner in the selected provider.
   btn(row,s.way==='key' ? 'Účty s kľúčom API' : 'Spôsob pripojenia',()=>go(1),'accounts');
   if(typeof hooks.openManager==='function')btn(row,'Správa manažérov L0+',()=>{opener=null;close();hooks.openManager(key);});
-  btn(row,'Zavrieť',close,'close');
   return heading;
 }
 
@@ -658,7 +657,8 @@ function open(options={}){
   dlg.setAttribute('aria-labelledby','nx-wizard-title');
   const head=add(dlg,'header');head.className='nx-wizard-head';
   const title=add(head,'h2','Pridať agenta alebo účet');title.id='nx-wizard-title';
-  btn(head,'Zavrieť',askClose,'close-head').className='nx-wizard-close';
+  const shut=btn(head,'Zavrieť',askClose,'close-head');shut.className='nx-wizard-close';
+  window.NexusMenu?.decorateClose?.(shut);
   const list=add(dlg,'ol');list.className='nx-wizard-steps';
   steps.forEach(name=>add(list,'li',name));
   const leave=add(dlg,'div');leave.className='nx-wizard-leave';leave.hidden=true;leave.setAttribute('role','alertdialog');
