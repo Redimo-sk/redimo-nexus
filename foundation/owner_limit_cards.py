@@ -62,6 +62,12 @@ def _terminal(key):
     return (key.provider, key.mode, key.method) == ('claude', 'subscription', 'claude_manager_terminal')
 
 
+def _notice_time(value):
+    if not isinstance(value, str) or not value.endswith('Z'):
+        raise ValueError('invalid terminal timestamp')
+    return datetime.fromisoformat(value[:-1] + '+00:00').timestamp()
+
+
 def _bindings(cur, uid):
     thread = require_active_owner(cur)
     rows = []
@@ -79,9 +85,26 @@ def _bindings(cur, uid):
             import claude_connection as seats
             try:
                 doc = seats.lease(key.connection, uid, stored=True)
-                r['_terminal_binding'] = seats.usage_binding(doc)
-                r['_terminal_until'] = doc['expires']
-            except (seats.Unavailable, OSError, KeyError, TypeError, ValueError):
+                # The local manager can suspend the same lease without rotating it.
+                # status reads only the installed binary and the holder's notice.
+                import claude_manager
+                status = claude_manager.status(uid, key.connection)
+                if status['login_state'] != 'ready' or status.get('local_hold', False) is not False:
+                    continue
+                ends = status.get('login_expires_at')
+                until = doc['expires']
+                if ends is not None:
+                    until = min(until, _notice_time(ends))
+                reported = status.get('reported_at')
+                if isinstance(reported, str):
+                    until = min(until, _notice_time(reported) + claude_manager.REPORT_FRESH)
+                if until <= time.time():
+                    continue
+                # A shortened login must invalidate an open card at its next poll.
+                # Normal report heartbeats are not changes of authorization.
+                r['_terminal_binding'] = (seats.usage_binding(doc), ends)
+                r['_terminal_until'] = until
+            except (seats.Unavailable, OSError, KeyError, TypeError, ValueError, OverflowError):
                 continue
         active[key] = r
     # Even rejected or duplicate selections reserve their connection IDs.

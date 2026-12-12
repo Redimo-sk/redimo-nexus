@@ -235,7 +235,9 @@ class Private(unittest.TestCase):
         service = dict(provider_id='claude', connection_id=row['connection_id'],
                        connection_label='Demo', access_mode='subscription', service_id='claude-code',
                        service_label='Claude Code', connection_state='connected', windows=[])
-        with patch.object(cards.overview, '_claude_services', return_value=[service]) as load, \
+        manager = SimpleNamespace(status=Mock(return_value=dict(login_state='ready', local_hold=False)))
+        with patch.dict(sys.modules, claude_manager=manager), \
+                patch.object(cards.overview, '_claude_services', return_value=[service]) as load, \
                 patch.object(seats, 'lease', return_value=doc) as local:
             snapshot = self.read()
             self.assertEqual(len(snapshot['provider_agents']), 1)
@@ -248,6 +250,57 @@ class Private(unittest.TestCase):
             self.assertFalse(self.read()['provider_agents'])
             load.assert_not_called()
             local.assert_called_with(row['connection_id'], 1001, stored=True)
+
+    def test_claude_local_status_rechecked_on_same_lease_and_recovery(self):
+        import claude_connection as seats
+        row = self.add('claude', method='claude_manager_terminal')
+        cid = row['connection_id']
+        doc = dict(uid=1001, connection=cid, vault_version=1, mount_id=12,
+                   account_pin='b'*64, expires=self.stamp + 75)
+        def stamp(delta):
+            return (self.now + timedelta(seconds=delta)).isoformat() + 'Z'
+        report = dict(login_state='ready', local_hold=False, reported_at=stamp(0),
+                      login_expires_at=stamp(35))
+        manager = SimpleNamespace(status=Mock(return_value=report), REPORT_FRESH=60)
+        sample = dict(at=self.stamp, binding=seats.usage_binding(doc), evidence='1'*32,
+                      windows=dict(five_hour=dict(used_percentage=0, resets_at=self.stamp + 300)))
+        service = seats.quota_service_v2(cid, 'Demo', 'ready', doc, sample, None, self.stamp)
+        with patch.dict(sys.modules, claude_manager=manager), patch.object(cards.time, 'time', return_value=self.stamp), \
+                patch.object(seats, 'lease', return_value=doc), \
+                patch.object(cards.overview, '_claude_services', return_value=[service]) as load:
+            baseline = self.read()
+            self.assertEqual(baseline['lease']['ttl_ms'], 35000)
+            self.assertEqual(baseline['provider_limits']['services'][0]['windows'][0]['value'], 0)
+            for change in (dict(local_hold=True), dict(login_state='expired'), dict(login_state='idle'),
+                           dict(login_state='unknown'), dict(login_state='unavailable'),
+                           dict(login_state='unverified'), dict(login_expires_at=stamp(0)),
+                           dict(login_expires_at='invalid'), dict(reported_at=stamp(-60))):
+                with self.subTest(change=change):
+                    ready = report.copy()
+                    self.cur.after = lambda: report.update(change)
+                    load.reset_mock()
+                    invalid = self.read()
+                    load.assert_called_once()
+                    self.assertFalse(invalid['provider_limits']['services'])
+                    self.assertFalse(invalid['provider_agents'])
+                    self.cur.after = None
+                    load.reset_mock()
+                    scope = self.read(check_only=True)
+                    self.assertEqual(scope, invalid['lease'])
+                    self.assertNotEqual(scope['revision'], baseline['lease']['revision'])
+                    self.assertFalse(self.read()['provider_agents'])
+                    load.assert_not_called()
+                    report.update(ready)
+                    self.assertEqual(self.read(), baseline)
+            report['login_expires_at'] = stamp(4)
+            short = self.read(check_only=True)
+            self.assertNotEqual(short['revision'], baseline['lease']['revision'])
+            self.assertEqual(short['ttl_ms'], 4000)
+            report.update(login_expires_at=None, reported_at=stamp(-40))
+            self.assertEqual(self.read(check_only=True)['ttl_ms'], 20000)
+            manager.status.assert_called_with(1001, cid)
+            manager.status.side_effect = OSError()
+            self.assertFalse(self.read()['provider_limits']['services'])
 
     def test_k9_target_is_not_account_generation(self):
         r=self.add('gemini','api','gemini_vault_api')
