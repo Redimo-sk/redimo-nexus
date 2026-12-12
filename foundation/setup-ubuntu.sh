@@ -131,7 +131,8 @@ if [[ ! -d $target ]]; then
     chmod 0755 "$stage"
     while read -r hash file; do
         [[ $file =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || exit 1
-        install -m 0644 "$file" "$stage/$file"
+        # Keep only the git mode of the unpacked release: 0755 for executable files, 0644 otherwise.
+        if [[ -x $file ]]; then install -m 0755 "$file" "$stage/$file"; else install -m 0644 "$file" "$stage/$file"; fi
     done < SHA256SUMS
     install -m 0644 SHA256SUMS "$stage/SHA256SUMS"
     (cd "$stage" && sha256sum --strict -c SHA256SUMS >/dev/null)

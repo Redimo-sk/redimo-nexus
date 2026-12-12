@@ -234,8 +234,20 @@ def system_refusal(root, old_sums, new_sums, installed):
 
 # ---------------------------------------------------------------- releases on disk
 
+FILE_MODE = 0o100644
+EXECUTABLE_MODE = 0o100755
+
+
+class ReleaseFiles(dict):
+    """{name: bytes} of a release plus the names its ZIP marks executable (git mode 100755)."""
+    executable = frozenset()
+
+
 def read_archive(path):
-    """Verified {name: bytes} of a release ZIP and its revision (SHA-256 of SHA256SUMS)."""
+    """Verified {name: bytes} of a release ZIP and its revision (SHA-256 of SHA256SUMS).
+
+    Only the two git modes are accepted; the result remembers the executable names, so the staged
+    release and /source keep them."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(source.fileno())
@@ -250,7 +262,15 @@ def read_archive(path):
         raw = bundle.read("SHA256SUMS")
         entries = parse_sums(raw)
         require(names == set(entries) | {"SHA256SUMS"}, "archive differs from its manifest")
-        files = {"SHA256SUMS": raw}
+        executable = set()
+        for info in infos:
+            mode = info.external_attr >> 16
+            require(mode in (FILE_MODE, EXECUTABLE_MODE), "unexpected file mode in the archive: " + info.filename)
+            if mode == EXECUTABLE_MODE:
+                require(info.filename != "SHA256SUMS", "unexpected file mode in the archive: SHA256SUMS")
+                executable.add(info.filename)
+        files = ReleaseFiles({"SHA256SUMS": raw})
+        files.executable = frozenset(executable)
         for name, sha in entries.items():
             body = bundle.read(name)
             require(digest(body) == sha, "archive file differs from its manifest: " + name)
@@ -358,12 +378,13 @@ class Node:
             with tempfile.TemporaryDirectory(dir=releases) as tmp:
                 directory = Path(tmp) / "release"
                 directory.mkdir(mode=0o755)
+                executable = getattr(files, "executable", frozenset())
                 for name, data in files.items():
                     with (directory / name).open("xb") as out:
                         out.write(data)
                         out.flush()
                         os.fsync(out.fileno())
-                    os.chmod(directory / name, 0o644)
+                    os.chmod(directory / name, 0o755 if name in executable else 0o644)
                 sync_dir(directory)
                 check_release(directory, rev)
                 directory.rename(target)
