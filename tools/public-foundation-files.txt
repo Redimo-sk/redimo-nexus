@@ -5,6 +5,7 @@ ARCHITEKTURA.md
 CC-BY-4.0.txt
 CC0-VCSL.txt
 Confirm-NexusCard.ps1
+EXECUTABLES
 Install-Nexus.vbs
 Install-NexusGui.ps1
 Install-NexusSsh.ps1
