@@ -34,7 +34,8 @@ removed=<m>`; a file it could not remove stays a lease of its account until hous
 
 ## Route `POST /api-key-account`
 
-Route contract version 2 (12. 12. 2026): version 1 with the read-only action `methods`. Body JSON, at most 32000
+Route contract version 3 (row 2000930): version 2 with the model change of section Model change. It also has the wallet
+actions of section Wallet grants (2001318). Version 2 (12. 12. 2026): version 1 with the read-only action `methods`. Body JSON, at most 32000
 bytes. Answers are JSON without key, reference or path.
 
 | action | required | optional | answer |
@@ -43,9 +44,14 @@ bytes. Answers are JSON without key, reference or path.
 | `methods` | | | `{"methods": [{"id","adapter"}, ...]}`: every vault method, `adapter` `true`, `false` or `null` (answers also while the vault is sealed) |
 | `list` | | `provider` | `{"accounts": [view, ...]}` |
 | `status` | `account_id` | | view |
-| `store` | `provider`, `access_method`, `label`, `credential`, `request_id`, `api_consent`, `consent_version`, `consent_lang`, `consent_sha256` | `model` | `{"account_id","state":"key_saved","key_saved_at","generation":1}` |
-| `rotate` | `account_id`, `credential`, `expected_generation`, `request_id`, `api_consent`, `consent_version`, `consent_lang`, `consent_sha256` | `model` | same with `generation+1` |
-| `verify` | `account_id`, `expected_generation`, `request_id` | `model` | `{"account_id","state":"verifying"}` |
+| `store` | `provider`, `access_method`, `label`, `credential`, `request_id`, `api_consent`, `consent_version`, `consent_lang`, `consent_sha256` | `model`, `expected_model` | `{"account_id","state":"key_saved","key_saved_at","generation":1}` |
+| `rotate` | `account_id`, `credential`, `expected_generation`, `request_id`, `api_consent`, `consent_version`, `consent_lang`, `consent_sha256` | `model`, `expected_model` | same with `generation+1` |
+| `verify` | `account_id`, `expected_generation`, `request_id` | `model`, `expected_model` | `{"account_id","state":"verifying"}` |
+| `model_preview` | `agent_id`, `connection_id`, `generation` | `model` | see Model change |
+| `model_apply` | `agent_id`, `connection_id`, `generation`, `expected_revision`, `model`, `request_id` | | see Model change |
+| `wallet_grant` | `connection_id`, `generation`, `expected_generation`, `wallet_scope`, `request_id` | `expires_in_days` | see Wallet grants |
+| `wallet_revoke` | `connection_id` | | see Wallet grants |
+| `wallet_status` | `connection_id` | | see Wallet grants |
 | `result` | `request_id` | | final answer of that request or `{"state":"unknown"}` |
 | `remove` | `account_id`, `expected_generation`, `request_id` | `confirm` | `{"account_id","state":"removed"}` |
 
@@ -119,6 +125,141 @@ while the vault holds another version of the leaf than the database. `work`
 `{"error": code}` with `not_found, conflict, busy, invalid_request, vault_locked, vault_unavailable, unavailable` or
 an adapter code `provider_rejected_key, provider_unreachable, model_unavailable, provider_timeout,
 provider_invalid_output, provider_failed`.
+
+`balance` (2001318) is an action of the console socket only, not of `k9_console.ACTIONS`: the browser never sends
+it. `k9_client.deepseek_balance(connection_id, generation)` calls it for the DeepSeek row of the owner card, only
+after `authorize_deepseek` of `k9_wallet` allowed that selection. Fields `connection_id` and `generation` (readiness
+generation of the selection), nothing else. Only `deepseek_vault_api` (else 400 `unsupported_method`). It admits
+the selection like `work` and needs the owner's valid wallet grant (section Wallet grants) in the transaction of the
+admission and again after the read, else `consent_required`, and an answer read meanwhile is discarded; another
+account, credential generation, key version or vault reference after the read is `conflict`. The ticket has the
+purpose `balance`: the lease admits the selection again and must name the same account. The worker runs the adapter
+action `balance` (at most 20 s, model '', no prompt): one GET /user/balance with the key of the account. Answer
+`{"balance": {"is_available", "balance_infos"}}`, exactly those two fields of the provider's answer; anything else is
+`{"error": "provider_invalid_output"}`, other errors as `work`. `k9_client.deepseek_balance` gives the caller the
+`balance` object or `None`, never a code.
+
+## Wallet grants (2001318, unit 0094)
+
+The owner card reads a DeepSeek wallet (`balance`: one GET /user/balance, no prompt) only with the owner's explicit
+grant for exactly that connection. An API key, a successful verification, `api_allowed` or a single visible account
+is never a grant. Tables `k9_grant` and `k9_grant_event` (`k9-wallet-grant.sql`); rows are never deleted.
+
+* `wallet_grant` (route `/api-key-account`; the console adds the actor): `connection_id`, `generation` (readiness
+  generation of the selection), `expected_generation` (credential generation of the account), `wallet_scope`
+  `connection_exclusive` (the owner attests that the whole wallet belongs to this connection), `request_id` and
+  optional `expires_in_days` 1-366 (default 90). It admits the selection like `work` (active binding, ready account,
+  current readiness row) and records the grant with a `granted` event. `conflict` for another credential generation
+  and for not exactly one active binding of the account (shared or unclear wallet); `unsupported_method` for any
+  method but `deepseek_vault_api`. Every valid grant of the account or on the connection is revoked and replaced:
+  the one of the same connection, stale ones of a connection the account is no longer bound to (after a
+  reassignment) and stale ones of an account bound to this connection before (a replaced key). The same
+  `request_id` again answers its recorded grant, another connection, generation or actor with it is `conflict`.
+  Answer `{"grant_id", "connection_id", "expires_at", "revoked"}`.
+* `wallet_revoke` (route `/api-key-account`; actor added): `connection_id`. Revokes every unrevoked grant of the
+  connection, each with a `revoked` event; needs no current binding. Answer `{"revoked": n}`.
+* `wallet_status` (route `/api-key-account`; actor added): `connection_id`. The card's view of the grant: answer
+  `{"grant": {"grant_id", "connection_id", "expires_at", "revoked": false} | null, "effective": bool}`, the newest
+  valid grant on the connection and whether it is in effect for this owner now (the check of `wallet_check`). A
+  grant that is not in effect (rotation, reassignment, replaced key, another owner) shows `effective: false`; the
+  owner grants again or revokes. Nothing is written, no provider is asked and no wallet value is read.
+* `wallet_check` and `wallet_revision` are console-socket actions of `k9_wallet` only, not in
+  `k9_console.ACTIONS`. `wallet_check` answers `{"allowed": true}` only for an admitted selection with exactly one
+  valid grant of this owner: not revoked, not expired, the same connection, readiness generation and credential
+  generation, exclusive scope, exactly one active binding of the account and no other valid grant of the account or
+  on the connection. `wallet_revision` answers the SHA-256 of the release (`SHA256SUMS`), the grant event counter and
+  the owner's valid grants with whether each is in effect now; it changes on a grant, revocation, expiry, rotation,
+  reassignment and a new release, also when a revocation and a new grant restore the same grants.
+* `balance` requires the valid grant in the transaction of the admission and again after the read; otherwise
+  `consent_required`, and an answer read meanwhile is discarded.
+* `k9_wallet.hooks(store, uid, actor, owner)` gives nexus.py the two hooks of
+  `owner_overview.private_vault_snapshot` for `/owner-limits` and `/owner-limits/scope`: `authorize_deepseek`
+  re-reads the owner's current selection (`owner_limit_cards._bindings`) and asks `wallet_check` on every call;
+  `grant_revision` mixes `wallet_revision` with the owner. When the broker does not answer, the revision is that of
+  the unavailable authority, never a valid one: no wallet row, and the rest of the page works (no 403 for the route).
+* The grant button of the card belongs to Konzola. Until it exists no grant is made and no wallet is read. Retention
+  of both tables (data_class `audit_chain`) is confirmed by the lawyer before the public release, like `k9_consent`.
+
+## Model change (contract K3 v4 and D1, release 6)
+
+Route contract version 3 (row 2000930): version 2 with the model of an account and its change by the owner. Contract
+`K9-KONTRAKT-ZMENA-MODELU-K3-v4.md` with addendum D1; measurement `tools/test-k9-model-change.sh` (C1-C5, M-1 to
+M-13).
+
+Model list. A method of `k9-methods.json` may carry `models`: items `{"id","label","source","read_at"}` and at most
+one `"default": true`, nothing else (`k9_protocol.model_list`). Without the field the method keeps the behaviour of
+release 5 (`catalog.state` `missing`). A list that breaks a rule is `invalid`: `store`, `rotate`, `verify`, `work`
+and `model_apply` of that method answer 400 `unsupported_method` before the vault, a worker or a row; `list`,
+`status`, `model_preview` and `remove` still answer. The release unit test (`test_k9_unit.py`,
+`K3ShippedModelLists`) fails on a broken shipped list and on an id the method's adapter rule does not accept. The
+broker reads the file at start: a new list is a new release and a broker restart.
+
+Effective model E (`effective`): the pinned `model` of the account, else the default item of a valid list, else ''
+(origin `adapter`: the adapter decides). Served model S (`served`): '' from the caller takes E; a pinned or default E
+admits only itself (another model of the caller is 409 `conflict`); a null account of a valid list without a default
+admits no model of the caller (`conflict`); only a method without a list takes the caller's model (origin `caller`),
+as in release 5. No default model is written in code.
+
+Confirmation. `confirmed_model` is the model the owner last confirmed (`confirmed_origin` `owner`, or `migrated` from
+unit 0092 for an account of release 5 with a pinned model), `confirmed_source` the sha256 of the `k9-methods.json` it
+was computed from. `store`, `rotate` and `verify` take an optional `expected_model`, the model the card showed. With
+it, a pinned account whose E differs is 409 `conflict`, an unpinned one 409 `stale_model`; an equal value confirms E
+in the same transaction. Without it a paid call (`verify`, `work`) of an unpinned account answers 409
+`model_unconfirmed` while the confirmed model is NULL and 409 `stale_model` while it differs from E (for example after
+a new default). A refusal writes no request, consent or account row, calls no worker and writes nothing to the vault.
+The refusals `stale_model` and `model_unconfirmed` of `verify` carry `record`; `store` with `stale_model` has none
+(there is no account yet). `work` never changes the confirmation.
+
+View fields (`list`, `status` and `record`): `model`, `effective_model` `{"id","origin","listed"}`,
+`confirmed_model`, `confirmed_origin`, `model_stale` (unpinned and confirmed ≠ E), `model_unconfirmed` (unpinned
+and confirmed NULL), `catalog` `{"state","revision"}` (revision: the first 12 hex digits of the sha256 of the
+canonical list), `revision` (the account's model revision) and, by D1, `target`
+`{"agent_id","connection_id","generation"}` of the visible active binding of the account, else `null`. The target
+is formed after the visibility filter of the binding: a hidden xai binding drops the joined target columns too, and
+an account with more than one active binding is listed once, without `connection_id`, with `target: null`. `list`
+and `status` do not judge the target; `model_preview` and `model_apply` do (`stale_target`, `busy`). The top-level
+`generation` stays the account generation. Only `list` without a `provider` filter answers `"operations":
+["model_preview","model_apply"]` next to `accounts`; a filtered `list` answers exactly `{"accounts": [...]}` as in
+release 5 (D1.7). The card offers a model change only when the server names it, and K9 releases the operations in
+the product only after the measurement passed.
+
+`model_preview` answers `{"target","record","revision","models","selectable","model_change","changes"}` with no
+lock and no write: `models` the list in file order, `selectable` the ids the owner may choose (a pinned listed model
+drops out; a retired pinned model offers the whole list; a null account chooses from two or more items, and from a
+single item only when it is not the default), `changes` the change a given `model` would make (outside the list
+400 `model_unsupported`, the current model 400 `no_change`). `model_apply` makes one change and answers
+`{"request_id","target","record","revision","changes"}`: the account's `model`, `model_revision` + 1 and the
+confirmation (`owner`) change, its generation, key version and vault reference do not; one row in
+`k9_model_change` keeps the actor, the target, the account generation, the old and new model and revision and the
+answer. A repeated `request_id` with the same fields, concurrent or later, and `result` with it return the stored
+receipt with `"replay": true` (the first answer has no `replay`, D1.6): a historical record of what was written,
+under which target and revision, not the current state or a current authorisation. Nothing is written and the target
+is not judged again; a target hidden now (an xai connection no longer in `xai_k9_account_target`, a removed account)
+is left out: `target: null` and `agent_id`, `connection_id` and `generation` of `record` null. Other fields are 409
+`request_mismatch`. Both operations judge the target at every call, each in its own transaction (`model_apply`
+after the row lock); a preview is no authorisation for an apply, and `stale_target` and `busy` carry no record. Order: the account fence (at most 30 s, else 409 `busy`), the row lock (at most
+10 s), then the target is judged again: the binding must be the active and current (selected) connection of the
+agent with the same generations and the account in `key_saved`, `ready` or `failed`, else 409 `stale_target`
+(`verifying`: 409 `busy`); another revision is 409 `stale_revision` with `record`, `revision`, `models` and
+`selectable`. `rotate` holds the fence over both of its transactions, so an apply waits for it and then sees the new
+binding (`stale_target`). Both operations need the owner principal of the session: the console adds `actor`, and
+without a session it answers 403 `{}`.
+
+Journal: one line per admitted `verify` or `work`, `k9-broker: admit action=<verify|work> account=<uuid>
+model=<S|unknown> origin=<pinned|default|caller|adapter> catalog=<revision|->` and, for `verify`,
+` request=<uuid>`; never a prompt, a key, anything derived from one or an answer.
+
+Unit 0092 (provisional number: the Integrator assigns the final one at the end of the order) `k9-model-change.sql`,
+expand and rerunnable: the columns `model_revision`, `confirmed_model`, `confirmed_origin` and `confirmed_source` of
+`k9_account`, the table `k9_model_change` (the broker may insert and read it), `agent_id` at the end of the view
+`k9_work_scope` and their data_class rows. An account of release 5 with a pinned model gets `confirmed_model = model`
+with origin `migrated` and the sha256 of the release 5 `k9-methods.json`; one without a model stays NULL, so its first
+paid call is `model_unconfirmed` until the owner confirms the model the card shows (`verify` with `expected_model`)
+or chooses one (`model_apply`). A repeated run changes nothing.
+
+Restart: a verification cut by a restart ends `failed` with `provider_unreachable` and with the model and origin it
+was admitted with (kept with the running request); one admitted by a broker of release 5, which kept no model, ends
+without them.
 
 ## Adapter runtime contract (W2-W5)
 
