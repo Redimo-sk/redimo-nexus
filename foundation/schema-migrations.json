@@ -766,6 +766,14 @@
   "sha256": "6f4403b345a7e173ed8e9c3f6034b35fc73722901492e67c63899fea53644151",
   "rerunnable": true,
   "rollback": "Forward-only expand. Restore the previous application (R6c): the B1 launcher then records no measurement of its own, opens no run and a bot runs only after a measurement of the console's native Grok session; R6c charges runs with b1_bot_usage_record (0089) as before. Nothing is removed (No-Delete): the table b1_bot_run with its rows and its data_class row, the procedures b1_grok_window, b1_bot_run_open, b1_bot_run_end, b1_bot_run_close and b1_bot_runs_open, their EXECUTE grants to nexus-grok-nexus and the recorded measurements stay; R6c does not use them. No existing table, column, row or grant is changed by 0090."
+ },
+ {
+  "id": "0094",
+  "file": "k9-wallet-grant.sql",
+  "kind": "expand",
+  "sha256": "7c261dcea0ed9e03ce9b5b8ce95e8d2446a1e46a751d6d2e4d5112ca42d09fdf",
+  "rerunnable": true,
+  "rollback": "Forward-only expand. Restore the previous application (R6f): nexus.py passes no wallet hooks to /owner-limits, so no DeepSeek wallet is read, and the broker answers no wallet action. Nothing is removed (No-Delete): the tables k9_grant and k9_grant_event with their rows, their data_class rows and the grants to nexus_k9 stay; the previous application does not use them. No existing table, column, row or grant is changed by 0094."
  }
  ]
 }

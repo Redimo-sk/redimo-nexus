@@ -4,12 +4,14 @@
 
 It forwards one parsed JSON body to the K9 broker and maps the safe code to an HTTP status. It never logs,
 stores or echoes the credential; the answer never contains a key, a vault reference (bao:...) or a path.
-For store and rotate it adds the owner principal of the session (actor) for the consent record; a body that
-names an actor itself is refused."""
+For store and rotate it adds the owner principal of the session (actor) for the consent record, for wallet_grant
+and wallet_revoke (2001318) for the grant record; a body that names an actor itself is refused. The grant checks
+of /owner-limits (wallet_check, wallet_revision) are server-side hooks in k9_wallet and are not offered here."""
 import k9_protocol as wire
 
-ACTIONS = frozenset(('consent_text', 'methods', 'list', 'status', 'store', 'rotate', 'verify', 'remove', 'result'))
-CONSENTED = frozenset(('store', 'rotate'))
+ACTIONS = frozenset(('consent_text', 'methods', 'list', 'status', 'store', 'rotate', 'verify', 'remove', 'result',
+                     'wallet_grant', 'wallet_revoke'))
+CONSENTED = frozenset(('store', 'rotate', 'wallet_grant', 'wallet_revoke'))
 STATUS = {'invalid_request': 400, 'unsupported_method': 400, 'consent_required': 400, 'label_invalid': 400,
           'not_found': 404, 'conflict': 409, 'busy': 409, 'consent_stale': 409, 'vault_locked': 423,
           'vault_unavailable': 424}
