@@ -463,7 +463,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         const slot=slots.find(row=>row.provider_key===key);
         let prepared=false,deviceState='idle',logins=0,installs=0;
         const method=slot.access.methods.find(m=>m.id===methodId);
-        const device=method.flow!=='api_key';
+        // Same rule as foundation/onboarding.js deviceMethod: a subscription login through the provider, never the
+        // official Claude Code application (it is prepared here and signed in inside that application).
+        const terminalMethod=method.flow==='official_terminal';
+        const device=method.nexus_mode==='subscription' && method.flow!=='api_key' && !terminalMethod;
         const probe=async route=>{
           const req=route.request().postDataJSON();if(req.provider!==key)return route.fallback();
           assert(!req.credential && !req.api_consent && !req.send_brief);
@@ -485,6 +488,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         await mode.selectOption({label:method.label_sk});
         const prepare=account.getByRole('button',{name:/Nainštalovať/});
         if(device)assert.match(await prepare.innerText(),/Prihlásiť/);
+        else assert.doesNotMatch(await prepare.innerText(),/Prihlásiť/);
         await prepare.click();
         if(device){
           await account.getByRole('link',{name:'Otvoriť prihlásenie'}).waitFor();
@@ -492,6 +496,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           deviceState='ready';
           await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
           await account.getByText('Relácia je pripravená.',{exact:true}).waitFor();
+        }else if(terminalMethod){
+          await account.getByText('Claude Code je pripravený.',{exact:true}).waitFor();
+          assert.equal(await account.locator('input[name=credential]').count(),0);
+          assert.equal(await account.getByRole('link',{name:'Otvoriť prihlásenie'}).count(),0);
         }else await account.locator('input[name=credential]').waitFor();
         assert.equal(installs,1);assert.equal(logins,device?1:0);
         await page.unroute('**/provider',probe);
