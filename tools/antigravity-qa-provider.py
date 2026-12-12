@@ -8,7 +8,9 @@ import sys
 if os.getenv("HOME")!="/profile" or os.getenv("DBUS_SESSION_BUS_ADDRESS")!="unix:path=/session/bus":sys.exit(70)
 tool="/usr/bin/secret-tool"; attrs=["nexus-agy-case","synthetic"]
 args=sys.argv[1:]
-if args[:2]==["acp","--login"]:
+if args==["--version"]:
+    print("1.5.26")
+elif args[:2]==["acp","--login"]:
     print("SYNTHETIC OWNER CONFIRM",flush=True)
     if input()!="QA-SELECT":sys.exit(71)
     sys.exit(sp.run([tool,"store","--label=Nexus QA",*attrs],input=b"synthetic-only",stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode)

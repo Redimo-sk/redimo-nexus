@@ -68,7 +68,10 @@ class Sandbox:
             (run/"machine-id").write_text(generation.replace("-","")+"\n")
             (run/"passwd").write_text(f"agy:x:{os.getuid()}:{os.getgid()}:Antigravity:/profile:/usr/sbin/nologin\n")
             # No host home, application directories, local sockets, /etc credentials or inherited environment.
-            argv=[self.bwrap,"--die-with-parent","--new-session","--unshare-all","--share-net","--cap-drop","ALL",
+            argv=[self.bwrap,"--die-with-parent","--new-session","--unshare-all"]
+            if mode != "empty":
+                argv.append("--share-net")
+            argv+=["--cap-drop","ALL",
                   "--dir","/usr","--ro-bind",str(Path(self.usr)/"bin"),"/usr/bin","--ro-bind",str(Path(self.usr)/"lib"),"/usr/lib",
                   "--ro-bind",str(Path(self.usr)/"lib64"),"/usr/lib64","--ro-bind",str(Path(self.usr)/"share"),"/usr/share","--symlink","usr/bin","/bin","--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64",
                   "--proc","/proc","--dev","/dev","--tmpfs","/tmp","--perms","0700","--tmpfs","/profile","--dir","/etc","--dir","/nexus",
@@ -78,6 +81,7 @@ class Sandbox:
                   "--bind",str(ring),"/profile/.local/share/keyrings","--dir","/vendor","--ro-bind",str(self.vendor),"/vendor/agy",
                   "--ro-bind",str(HERE/"antigravity_personal.py"),"/nexus/antigravity_personal.py",
                   "--ro-bind",str(HERE/"antigravity_profile_worker.py"),"/nexus/worker.py",
+                  "--ro-bind",str(HERE/"antigravity-package.json"),"/nexus/antigravity-package.json",
                   "--ro-bind",str(HERE/"antigravity-private-bus.conf"),"/nexus/bus.conf","--chdir","/profile","--clearenv"]
             env={"PATH":"/usr/bin:/bin","HOME":"/profile","XDG_CONFIG_HOME":"/profile/.config","XDG_DATA_HOME":"/profile/.local/share",
                  "XDG_STATE_HOME":"/profile/.local/state","XDG_CACHE_HOME":"/profile/.cache","XDG_RUNTIME_DIR":"/session",

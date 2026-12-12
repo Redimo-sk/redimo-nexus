@@ -96,7 +96,7 @@ class Host:
 
 def route(onboarding,uid,payload,workspace=None,*,host=None):
     if type(uid) is not int or not 1000<=uid<2**32-1:return 403,{"error":"personal_owner_required"}
-    shapes={"list":{"action"},"enroll":{"action","request_id","confirm"},"status":{"action","generation"},
+    shapes={"readiness":{"action"},"list":{"action"},"enroll":{"action","request_id","confirm"},"status":{"action","generation"},
             "launch_login":{"action","generation","request_id","confirm"},"launch_logout":{"action","generation","request_id","confirm"},
             "withdraw":{"action","generation","confirm"}}
     if type(payload) is not dict or type(payload.get("action")) is not str:return 422,{"error":"invalid_action"}
@@ -106,6 +106,14 @@ def route(onboarding,uid,payload,workspace=None,*,host=None):
         return 422,{"error":"invalid_profile_request"}
     h=Host(onboarding.store) if host is None else host;g=payload.get("generation");req=payload.get("request_id")
     try:
+        if op=="readiness":
+            if not workspace or not workspace.available(uid):
+                return 200,{"ready":False,"reason":"personal_terminal_unavailable"}
+            try:ready=h.broker("ready")
+            except (control.Unavailable,OSError):ready={}
+            if ready.get("ready") is not True or not ref(ready.get("instance")):
+                return 200,{"ready":False,"reason":"personal_runtime_unavailable"}
+            return 200,{"ready":True}
         if op=="list":return 200,{"accounts":[h.status(uid,row,False) or view(row) for row in query(h.store,uid,"list")]}
         if op=="enroll":
             rows=query(h.store,uid,"enroll",req=req)

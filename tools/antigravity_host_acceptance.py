@@ -208,8 +208,11 @@ def main(reviewer,official):
             r=c.getresponse();return r.status,json.loads(r.read())
         finally:c.close()
     check(request({"action":"list"},False)[0]==403,"HTTP owner required")
+    check(request({"action":"readiness"},False)[0]==403,"readiness owner required")
+    check(request({"action":"readiness","generation":uid()})[0]==422,"readiness rejects client binding")
     check(request({"action":"enroll","request_id":uid(),"confirm":True,"receipt":"browser-value"})[0]==422,"private proof rejected on HTTP")
     check(ctl.request("ready").get("ready") is True,"native sandbox and scoped vault ready")
+    check(request({"action":"readiness"})==(200,{"ready":True}),"private readiness response")
     def enroll():
         req=uid();rc,row=request({"action":"enroll","request_id":req,"confirm":True});check(rc==200,"enroll");return req,row
     def launch(row,cmd):
