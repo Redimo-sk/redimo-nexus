@@ -42,6 +42,9 @@ RESULT_GRACE_SECONDS = 45
 # cache), then measures (deadline 20 s); the console waits 70 s, as agreed with Rozhranie 2.
 # The wire shape is proposed and awaits confirmation by Rozhranie 2: every key is kept here, in one place.
 QUOTA_OP = 'kvota'
+QUOTA_PLAN_OP = 'kvota_plan'
+_plan_lock = threading.Lock()
+_plan_sample = None
 QUOTA_SECONDS = 70
 QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS = 'window', 'observed_at_ms', 'end_ms'
 QUOTA_KEYS = frozenset((QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS))
@@ -194,7 +197,7 @@ class HolderLogin:
             raise Unavailable(holder + 'unavailable')
         return event['stav'] == 'OVERENE'
 
-    def quota(self, cid):
+    def quota(self, cid, *, include_plan=False):
         """(window, observed_at_ms, end_ms) measured by the launcher for its configured profile, else None.
 
         Exactly the allowed keys and types are accepted: window a dict or None (grok_billing.included_window),
@@ -202,19 +205,26 @@ class HolderLogin:
         For provider 'codex' the answer is (windows, observed_at) instead, see _codex_quota.
         """
         try:
-            conn, event = _ask(self.path, QUOTA_OP, cid, QUOTA_SECONDS)
+            op = QUOTA_PLAN_OP if include_plan and self.provider == 'grok' else QUOTA_OP
+            conn, event = _ask(self.path, op, cid, QUOTA_SECONDS)
             conn.close()
+            if op == QUOTA_PLAN_OP and event == {'error': 'denied'}:
+                conn, event = _ask(self.path, QUOTA_OP, cid, QUOTA_SECONDS)
+                conn.close()
         except Exception:
             return None
         if self.provider == 'codex':
             return _codex_quota(event)
-        if set(event) != QUOTA_KEYS:
+        if set(event) != QUOTA_KEYS and not (include_plan and set(event) == QUOTA_KEYS | {'plan'}):
             return None
         window, ms, end_ms = event[QUOTA_WINDOW], event[QUOTA_OBSERVED_MS], event[QUOTA_END_MS]
         if window is not None and not isinstance(window, dict):
             return None
         if type(ms) is not int or ms <= 0 or (end_ms is not None and type(end_ms) is not int):
             return None
+        if include_plan:
+            from grok_billing import subscription_plan
+            return window, ms, end_ms, subscription_plan({'subscription_tier': event.get('plan')})
         return window, ms, end_ms
 
     def status(self, owner, cid, generation):
@@ -318,14 +328,31 @@ def _codex_quota(event):
         return None
 
 
+def holder_plan(cid, measured_ms):
+    """Return only the optional plan from the exact observation committed by readiness."""
+    with _plan_lock:
+        if _plan_sample is not None and _plan_sample[:2] == (cid, measured_ms):
+            return _plan_sample[2]
+    return None
+
+
 def holder_quota(provider, cid):
     """Quota sample of the holder's profile through the bridge launcher, else None; never raises.
 
     grok: (window, observed_at_ms, end_ms); codex: (windows, observed_at). Other providers: None.
     """
+    global _plan_sample
     try:
         if provider == 'grok':
-            return HolderLogin(LOGIN_SOCKET).quota(cid)  # the module path, read at call time
+            with _plan_lock:
+                _plan_sample = None
+            sample = HolderLogin(LOGIN_SOCKET).quota(cid, include_plan=True)
+            if sample is not None:
+                window, ms, end_ms, plan = sample
+                if plan is not None:
+                    with _plan_lock:
+                        _plan_sample = (cid, ms, plan)
+                return window, ms, end_ms
         if provider == 'codex':
             return HolderLogin(CODEX_LOGIN_SOCKET, provider='codex').quota(cid)
     except Exception:

@@ -268,24 +268,29 @@ class GrokUnchangedTest(unittest.TestCase):
 
 
 class ObservationTest(unittest.TestCase):
-    """provider_observations.collect('codex'): the console account first, then the bridge, else unavailable."""
+    """Bound observations must come from the selected holder bridge."""
 
-    def collect(self, account, bridge):
+    def collect(self, account, bridge, *, binding=True):
         import provider_observations as po
         hq = mock.Mock(return_value=bridge) if not isinstance(bridge, BaseException) else mock.Mock(side_effect=bridge)
-        with mock.patch.object(po.codex_adapter, "read_subscription_windows", return_value=account), \
+        with mock.patch.object(po.codex_adapter, "read_subscription_windows", return_value=account) as shared, \
                 mock.patch.object(po.grok_holder_login, "holder_quota", hq):
-            got = po.collect("codex", "subscription", seat_id=7, connection_generation=CID)
+            selected = {"seat_id": 7, "connection_generation": CID} if binding else {}
+            got = po.collect("codex", "subscription", **selected)
+        if binding:
+            shared.assert_not_called()
+        else:
+            shared.assert_called_once_with()
         return got, hq
 
-    def test_account_first(self):
-        got, hq = self.collect([W5], AssertionError("asked the bridge"))
+    def test_unbound_diagnostic_uses_console_account(self):
+        got, hq = self.collect([W5], AssertionError("asked the bridge"), binding=False)
         hq.assert_not_called()
         self.assertEqual((got["status"], got["windows"]), ("observed", [W5]))
         self.assertLessEqual(abs(got["observed_at"] - time.time()), 2)
 
-    def test_bridge_when_account_empty(self):
-        for account in (None, []):
+    def test_bound_observation_uses_only_selected_holder(self):
+        for account in (None, [], [dict(W5, used_percent=99)]):
             with self.subTest(account=account):
                 got, hq = self.collect(account, ([W5, WW], NOW))
                 hq.assert_called_once_with("codex", CID)
@@ -299,7 +304,7 @@ class ObservationTest(unittest.TestCase):
         self.assertEqual((got["status"], got["observed_at"], got["windows"]), ("unavailable", None, []))
 
     def test_bridge_none_unavailable(self):
-        got, _ = self.collect(None, None)
+        got, _ = self.collect([W5], None)
         self.assertEqual((got["status"], got["observed_at"], got["windows"]), ("unavailable", None, []))
 
     def test_real_holder_quota_missing_socket(self):

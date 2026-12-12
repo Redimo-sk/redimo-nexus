@@ -161,7 +161,15 @@ function validateSubscriptions(groups,services) {
 }
 
 const connected=s=>s && (s.connection_state?s.connection_state==='connected':!s.windows.every(w=>w.reason==='not_connected'));
-const planEnd=s=>s?.context?.plan?.ends_at?.length>10?Date.parse(s.context.plan.ends_at):Infinity;
+// Preserve the precision of date-only observations through their local display day.
+export function dateEnd(at) {
+  if (!at) return Infinity;
+  if (at.length !== 10) return Date.parse(at);
+  const edge = new Date(at + 'T00:00:00');
+  edge.setDate(edge.getDate() + 1);
+  return edge.getTime();
+}
+const planEnd = s => dateEnd(s?.context?.plan?.ends_at);
 export function planObservation(s,o,now) {const end=planEnd(s);return now<end||Date.parse(o.measured_at)>=end;}
 const current=(o,now)=>o && Number.isFinite(now)&&Date.parse(o.measured_at)<=now&&now<Date.parse(o.valid_until);
 export function subscriptionView(snapshot,now) {
@@ -178,9 +186,7 @@ export function subscriptionView(snapshot,now) {
     const ctx={connection_id:g.subscription_id,evidence_ref:g.evidence_ref,measured_at:g.measured_at,valid_until:g.valid_until,registration_account:g.registration_account};
     if(current(primary?.context,now)){
       next=Math.min(next,Date.parse(primary.context.valid_until));
-      const end=primary.context.plan?.ends_at;
-      if(g.summary_fields?.includes('plan')&&end?.length>10)next=Math.min(next,Date.parse(end)>now?Date.parse(end):Infinity);
-      if(!(end?.length>10&&now>=Date.parse(end)))for(const k of g.summary_fields||[])if(own(primary.context,k))ctx[k]=primary.context[k];
+      if(now<planEnd(primary))for(const k of g.summary_fields||[])if(own(primary.context,k))ctx[k]=primary.context[k];
     }
     const promoted=new Set();
     for(const s of sg)for(const w of s.windows){
@@ -235,11 +241,58 @@ export function displayWindow(w, now=Date.now()) {
 // Reserved v2/v3 facts keep billing backwards compatible with shipped schemas.
 // Only an authorized, current positive assertion may determine a charge or no subscription.
 const billingIds=new Set(['nexus.billing.status','nexus.billing.next_charge','nexus.billing.charge_status']);
-export const isBillingFact=f=>billingIds.has(f.id);
+const priceId = 'nexus.billing.price';
+const periodId = 'nexus.billing.period';
+const periods = new Set(['P1W', 'P1M', 'P3M', 'P6M', 'P1Y']);
+const currencies = new Set(Intl.supportedValuesOf?.('currency') || []);
+export const isBillingFact = f => billingIds.has(f.id) || f.id === priceId || f.id === periodId;
+
+export function subscriptionPrice(context, now) {
+  if (!current(context, now)) return null;
+  const facts = context.facts || [];
+  const status = facts.find(f => f.id === 'nexus.billing.status');
+  if (status?.value !== 'active') return null;
+  const price = facts.find(f => f.id === priceId);
+  const period = facts.find(f => f.id === periodId)?.value;
+  if (!price || !Number.isFinite(price.value) || price.value < 0 || !currencies.has(price.unit)) return null;
+  return {amount: price.value, currency: price.unit, period: periods.has(period) ? period : null};
+}
+
+// Only a current, authenticated selection can name a signed-in agent.
+// Membership in a subscription alone is insufficient.
+export function signedInAgents(services, records, now) {
+  const selected = new Map(services.map(service => [serviceKey(service), service]));
+  const names = new Map(), schedules = [];
+  let next = Infinity;
+  for (const row of Array.isArray(records) ? records : []) {
+    if (!row || typeof row !== 'object') continue;
+    const service = selected.get(serviceKey(row));
+    if (!service || !connected(service) || !Number.isSafeInteger(service.generation) || service.generation !== row.generation) continue;
+    if (typeof row.agent_id !== 'string' || !idPattern.test(row.agent_id)) continue;
+    if (typeof row.agent_label !== 'string' || !row.agent_label.trim() || row.agent_label.length > 128) continue;
+    if (row.agent_label.includes('@')) continue;
+    try {
+      if (!(time(row.measured_at) <= now && now < time(row.valid_until))) continue;
+    } catch { continue; }
+    next = Math.min(next, Date.parse(row.valid_until));
+    names.set(row.agent_id, row.agent_label);
+    if (services.length !== 1 || service.access_mode !== 'subscription' || !row.calendar) continue;
+    const {renews_at, amount, currency, period} = row.calendar;
+    if (typeof renews_at !== 'string' || renews_at.length !== 10) continue;
+    try { dated(renews_at); } catch { continue; }
+    if (dateEnd(renews_at) <= now || planEnd(service) <= now) continue;
+    const price = Number.isFinite(amount) && amount >= 0 && currencies.has(currency)
+      ? {amount, currency, period: periods.has(period) ? period : null} : null;
+    schedules.push({renews_at, price});
+  }
+  const calendar = schedules.length === 1 && names.size === 1 ? schedules[0] : null;
+  if (calendar) next = Math.min(next, dateEnd(calendar.renews_at));
+  return {names: [...names.values()], next, calendar};
+}
 export function billingView(context,now=Date.now()){
   const unknown={kind:'unknown'};
   if(!current(context,now))return unknown;
-  const facts=(context.facts||[]).filter(isBillingFact);
+  const facts=(context.facts||[]).filter(f => billingIds.has(f.id));
   if(facts.some(f=>typeof f.value!=='string'||own(f,'unit')))return unknown;
   const by=Object.fromEntries(facts.map(f=>[f.id,f.value]));
   const state=by['nexus.billing.status'],at=by['nexus.billing.next_charge'],schedule=by['nexus.billing.charge_status'];
@@ -251,8 +304,7 @@ export function billingView(context,now=Date.now()){
   try{dated(at);}catch{return unknown;}
   // A date-only entry remains on screen through the named local display day.
   // This cutoff is not a debit time. A shorter source TTL always wins.
-  const day=at.length===10;let end;
-  if(day){const edge=new Date(at+'T00:00:00');edge.setDate(edge.getDate()+1);end=edge.getTime();}else end=Date.parse(at);
+  const day=at.length===10, end=dateEnd(at);
   if(now>=end)return {kind:'active_unknown'};
   return {kind:'scheduled',at,day,end};
 }

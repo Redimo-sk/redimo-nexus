@@ -65,9 +65,65 @@ export function overview({pane,title,add,button,request,sameOwner}){
     else for(const [key,name] of Object.entries(labels))metric(docs,name,data.documents[key] || 0);
     metric(times,'Čas merania',new Date(data.measured).toLocaleString(document.documentElement.lang || 'sk'));
   }
+  // The private selection is rechecked without contacting any provider.
+  let epoch=0, expiry, check, privateView=false, hasPrivate=false;
+  function forget(){
+    epoch++;
+    clearTimeout(expiry);clearTimeout(check);
+    if(privateView)limits.clear();
+    privateView=false;
+  }
+  function watch(revision,id,deadline){
+    check=setTimeout(async()=>{
+      if(id!==epoch)return;
+      if(!box.isConnected||!sameOwner()){forget();return;}
+      try{
+        const lease=await request('/owner-limits/scope');
+        if(id!==epoch)return;
+        if(!box.isConnected||!sameOwner()||lease.revision!==revision||!(lease.ttl_ms>0)){
+          forget();return;
+        }
+        const left=deadline-performance.now();
+        if(left<16000 && lease.ttl_ms>left+5000 && !document.hidden){
+          await privateCards();
+        }else watch(revision,id,deadline);
+      }catch{if(id===epoch)forget();}
+    },12000);
+  }
+  async function privateCards(){
+    forget();limits.clear();
+    if(!sameOwner?.()||document.hidden)return;
+    privateView=true;
+    const id=epoch, start=performance.now();
+    try{
+      const data=await request('/owner-limits');
+      if(id!==epoch)return;
+      const ttl=data?.lease?.ttl_ms,revision=data?.lease?.revision;
+      const delay=ttl-(performance.now()-start);
+      if(!box.isConnected||!sameOwner()||typeof revision!=='string'||!revision||
+          !Number.isInteger(ttl)||ttl>120000||delay<=0||!data?.provider_limits){
+        forget();return;
+      }
+      if(!limits.setResult(data)){forget();return;}
+      expiry=setTimeout(()=>{if(id===epoch){forget();freshness.textContent='Platnosť overenia vypršala. Obnovte stav.';}},delay);
+      watch(revision,id,start+ttl);
+    }catch{if(id===epoch){forget();freshness.textContent='Súkromný prehľad sa nepodarilo overiť.';}}
+  }
+  function onHide(){
+    if(document.hidden)forget();
+    else if(hasPrivate && sameOwner?.() && box.isConnected && !refresh.disabled)privateCards();
+  }
+  const removal=new MutationObserver(()=>{
+    if(box.isConnected)return;
+    removal.disconnect();document.removeEventListener('visibilitychange',onHide);
+    window.removeEventListener('pagehide',forget);forget();
+  });
+  removal.observe(document.body,{subtree:true,childList:true});
+  document.addEventListener('visibilitychange',onHide);
+  window.addEventListener('pagehide',forget);
   async function load(){
     if(refresh.disabled)return;
-    refresh.disabled=true;
+    forget();hasPrivate=false;refresh.disabled=true;
     freshness.textContent=guideStatus.textContent='Načítava sa…';
     measures.replaceChildren();topics=null;matches.replaceChildren();empty.hidden=true;search.disabled=true;
     await Promise.all([
@@ -75,6 +131,8 @@ export function overview({pane,title,add,button,request,sameOwner}){
         const current=()=>box.isConnected&&(!sameOwner||sameOwner());
         if(!current()){limits.clear();return;}
         paint(data);freshness.textContent='';
+        hasPrivate=data.private_cards===true;
+        if(hasPrivate){await privateCards();return;}
         // A complete owner projection is authoritative, including an explicit empty one.
         if(Object.hasOwn(data,'provider_limits')){limits.setResult(data);return;}
         const named=out=>Object.fromEntries(Object.entries(out||{}).filter(([k])=>

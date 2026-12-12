@@ -41,7 +41,7 @@ body{margin:0;padding:clamp(10px,2.4vw,32px);font:15px/1.35 system-ui,sans-serif
 <button value="plan" aria-pressed="false">Zmena plánu</button><button value="pool" aria-pressed="false">Spoločné predplatné</button>
 <button value="expiry" aria-pressed="false">Po vypršaní</button></nav>
 <div id="view"></div><p id="note" class="demo-caption"></p></main>
-<script type="module">import {mountProviderLimitSources} from "data:text/javascript;base64,''' + encoded + '''";
+<script type="module">import {mountProviderLimits} from "data:text/javascript;base64,''' + encoded + '''";
 const source=''' + sample + ''', portfolio=''' + portfolio + ''';
 const before=Date.parse('2030-01-15T10:01:00Z'),after=Date.parse('2030-01-15T12:01:00Z');
 const notes={base:'Rovnaká služba má na troch pripojeniach rozdielne okná. Na údaj o resete ukážte myšou alebo ho otvorte dotykom či klávesnicou.',
@@ -50,24 +50,35 @@ pool:'Iris a Eunomia používajú jedno overené predplatné na účte Demo tím
 expiry:'Platnosť meraní uplynula. Staré percentá ani počty resetov sa nezobrazujú.',
 usage:'Syntetická ukážka možností karty. Obnovy okien patria ku konkrétnemu oknu. Podrobnosti o ručnom pridelení sa zobrazia iba vtedy, keď ich potvrdí zdroj.',
 all:'13 providerov, rozdielne služby. Čísla a termíny platieb sú syntetické. Potvrdená platba má vlastný dátum, nezistený termín sa neodhaduje. Pri službe s chýbajúcou hodnotou karta vysvetlí stav v Nexuse a pri známom postupe ukáže, kde sa údaj dá overiť. Ukážka nedokladá nasadenie ani stav skutočných účtov.'};
-let now=before;const sources=mountProviderLimitSources(document.getElementById('view'),{clock:()=>now});const note=document.getElementById('note');
-function publish(f){sources.clear();const ids=new Set(f.services.map(s=>s.provider_id));for(const id of ids){
- const data={version:f.version,services:f.services.filter(s=>s.provider_id===id),subscriptions:(f.subscriptions||[]).filter(g=>g.members.every(m=>m.provider_id===id))};
- if(!sources.open(id).update(0,data))throw Error('Invalid synthetic fixture');
-}}
+let now=before;
+const widget=mountProviderLimits(document.getElementById('view'),null,{clock:()=>now});
+const note=document.getElementById('note');
+function publish(snapshot){
+ const agents=[];
+ for(const service of snapshot.services){
+   if(!service.generation)continue;
+   const {provider_id,connection_id,service_id,access_mode,generation,context}=service;
+   const {measured_at,valid_until}=context;
+   const member=snapshot.subscriptions?.flatMap(g=>g.members).find(m=>m.connection_id===connection_id && m.provider_id===provider_id && m.service_id===service_id && m.access_mode===access_mode);
+   const label=member?.agent_label || (provider_id==='codex'?'Iris':'Eunomia');
+   agents.push({provider_id,connection_id,service_id,access_mode,generation,measured_at,valid_until,
+     agent_id:member?.agent_id || 'demo-'+label.toLowerCase(),agent_label:label});
+ }
+ if(!widget.update(snapshot,agents))throw Error('Invalid synthetic fixture');
+}
 publish(portfolio);note.textContent=notes.all;
 document.querySelector('.demo-controls').addEventListener('click',e=>{
  if(e.target.tagName!=='BUTTON')return; const mode=e.target.value;
  for(const b of e.currentTarget.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===e.target));
  const f=structuredClone(source),[a,b,c]=f.services;now=mode==='expiry'?after:before;
  if(mode==='plan'){const win=structuredClone(c.windows[0]);win.scope={kind:'connection',connection_id:a.connection_id,evidence_ref:'fixture-changed-month'};a.windows=[win];a.context.plan={name:'Mesačný plán',changed_at:'2030-01-15',previous_name:'Plus',renews_at:'2030-02-15'};a.context.state='ok';a.context.facts=[{id:'nexus.billing.status',label:'Stav predplatného',value:'active'},{id:'nexus.billing.charge_status',label:'Ďalšia platba',value:'not_scheduled'}];delete a.context.resets;}
- if(mode==='pool'){const members=[a,b].map(s=>Object.fromEntries(['provider_id','connection_id','service_id','access_mode'].map(k=>[k,s[k]])));
+ if(mode==='pool'){f.version=3;a.generation=3;b.generation=4;const members=[a,b].map(s=>Object.fromEntries(['provider_id','connection_id','service_id','access_mode'].map(k=>[k,s[k]])));
  a.windows[1].scope={kind:'shared',pool_id:'demo-shared',evidence_ref:'fixture-pool',members};b.windows=[structuredClone(a.windows[1])];
- a.context.facts=[...(a.context.facts||[]),{id:'nexus.billing.status',label:'Stav predplatného',value:'active'},{id:'nexus.billing.next_charge',label:'Ďalšia platba',value:'2030-02-15'}];const reg={id:'demo-reg-team',label:'Demo tím'};a.context.registration_account=reg;b.context.registration_account=reg;a.context.plan.name='Team';delete b.context.plan;delete b.context.resets;delete b.context.state;
+ a.context.facts=[...(a.context.facts||[]),{id:'nexus.billing.status',label:'Stav predplatného',value:'active'},{id:'nexus.billing.next_charge',label:'Ďalšia platba',value:'2030-02-15'}];const reg={id:'demo-reg-team',label:'Demo tím'};a.context.registration_account=reg;b.context.registration_account=reg;a.context.plan.name='Team';a.context.facts.push({id:'nexus.billing.price',label:'Cena',value:36,unit:'EUR'},{id:'nexus.billing.period',label:'Obdobie',value:'P1M'});delete b.context.plan;delete b.context.resets;delete b.context.state;
  f.subscriptions.push({issuer_id:'codex',subscription_id:'demo-team',registration_account:reg,label:'Spoločný tím',evidence_ref:'fixture-entitlement',measured_at:a.context.measured_at,valid_until:a.context.valid_until,summary_from:members[0],summary_fields:['plan','state','resets','source_label','facts'],members:members.map((m,i)=>({...m,agent_id:'demo-agent-'+i,agent_label:i?'Eunomia':'Iris',usage:i?[]:[{metric_id:'today',label:'Dnes',value:15,unit:'requests',agent_id:'demo-agent-0',connection_id:m.connection_id,evidence_ref:'fixture-attribution',measured_at:a.context.measured_at,valid_until:a.context.valid_until}]}))});}
  if(mode==='usage'){const s=structuredClone(portfolio.services.find(s=>s.provider_id==='claude'));
  const fresh=structuredClone(s.windows[1]);fresh.window_id='model-week';fresh.label='7 dní';fresh.group_label='Model A';delete fresh.quantity;delete fresh.unit;delete fresh.value;fresh.status='reset_only';s.windows.push(fresh);
- s.context={facts:s.context.facts,connection_id:s.connection_id,measured_at:fresh.measured_at,valid_until:fresh.valid_until,evidence_ref:'fixture-explicit-grant',source_label:'Syntetická vzorka',resets:{available:1,usable_now:1,entries:[{id:'sample-grant',label:'Reset 1',count:1,usable_now:true,expires_at:'2030-01-26T05:24:00Z',clears:['7 dní'],granted_at:'2030-01-12T10:00:00Z',state_label:'Dostupný'}]}};
+ s.context={...s.context,facts:s.context.facts,connection_id:s.connection_id,measured_at:fresh.measured_at,valid_until:fresh.valid_until,evidence_ref:'fixture-explicit-grant',source_label:'Syntetická vzorka',resets:{available:1,usable_now:1,entries:[{id:'sample-grant',label:'Reset 1',count:1,usable_now:true,expires_at:'2030-01-26T05:24:00Z',clears:['7 dní'],granted_at:'2030-01-12T10:00:00Z',state_label:'Dostupný'}]}};
  publish({version:3,services:[s]});}else publish(mode==='all'?portfolio:f);
  note.textContent=notes[mode];
 });</script></html>'''
