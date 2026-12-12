@@ -369,6 +369,7 @@ function showOnboarding(parent,chat,providerKey) {
       if(res.status===503 && row?.cleanup_pending===true && data.action==='withdraw' &&
           data.generation===row.generation && row.enrollment==='withdrawn')return row;
       if(!res.ok)throw Error();
+      if(data.action==='readiness')return row?.ready===true;
       if(data.action==='list')return row.accounts;
       if(!valid(row.generation) || !valid(row.connection_id) ||
           (data.generation && row.generation!==data.generation))throw Error();
@@ -450,6 +451,12 @@ function showOnboarding(parent,chat,providerKey) {
     }
     button(box,'Obnoviť zoznam profilov',()=>task(list));
     const create=button(box,'Pripojiť nový profil Google',()=>task(async()=>{
+      accountStatus.textContent='Overujem pripravenosť súkromného terminálu.';
+      if(!await send({action:'readiness'})){
+        if(live())accountStatus.textContent='Osobný terminál Antigravity zatiaľ nie je pripravený.';
+        return;
+      }
+      accountStatus.textContent='';
       const row=await send({action:'enroll',request_id:attempt('enroll'),confirm:true});
       if(row.enrollment!=='enrolled')throw Error();
       agyAttempts.delete('enroll');
