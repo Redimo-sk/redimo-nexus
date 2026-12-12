@@ -71,6 +71,7 @@ GUARD_GRACE_SECONDS = 15     # a previous launcher's child without a recorded pi
 RESET_MARGIN_SECONDS = RUN_SECONDS + 120   # no run starts when the window resets sooner than this
 STUCK_LOG_SECONDS = 60
 ANNOUNCE_SECONDS = 30
+_PROC_UNREADABLE = object()   # /proc/<pid>/stat exists but cannot be read or parsed: no proof either way (R7 0090, 6)
 LINE_LIMIT = 256 * 1024
 # A bot's own provider conversation: a stable UUID per identity (never the manager's connection).
 CONVERSATION_NS = uuid.UUID("6f1d0b52-4c1b-5d3e-9a57-b1b1b1b1b100")
@@ -148,9 +149,13 @@ class Database:
 
     def call(self, sql, args=()):
         import pymysql
-        connection = pymysql.connect(unix_socket=self.socket_path, user=self.user, database="nexus", charset="utf8mb4",
-                                     autocommit=True, connect_timeout=3, read_timeout=15, write_timeout=15,
-                                     cursorclass=pymysql.cursors.DictCursor)
+        try:
+            connection = pymysql.connect(unix_socket=self.socket_path, user=self.user, database="nexus", charset="utf8mb4",
+                                         autocommit=True, connect_timeout=3, read_timeout=15, write_timeout=15,
+                                         cursorclass=pymysql.cursors.DictCursor)
+        except pymysql.MySQLError as problem:
+            problem.nexus_unsent = True   # no connection: the statement was not sent (a definite refusal)
+            raise
         try:
             with connection.cursor() as cur:
                 cur.execute(sql, args)
@@ -158,6 +163,11 @@ class Database:
                 while cur.nextset():
                     pass
                 return rows
+        except pymysql.MySQLError as problem:
+            code = problem.args[0] if problem.args else None
+            if type(code) is int and (1000 <= code < 2000 or code >= 3000):
+                problem.nexus_answered = True   # the server answered with an error: the statement has ended
+            raise   # client errors (0, 2000-2999: lost connection, timeout) leave the statement's outcome unknown
         finally:
             connection.close()
 
@@ -232,6 +242,12 @@ def send(child, value, deadline):
 
 
 class Launcher:
+    # An open whose answer was lost keeps new runs waiting this long (R7 0090 po nasadení, 6). The client gives up after
+    # 15 s; the statement on the server can still wait for its row lock (innodb_lock_wait_timeout, 50 s by default). The
+    # bound only avoids a second run row next to a late one: a row of a lost open that appears even later is still ended
+    # with 0 answers (proven_dead: a run of this instance never has a live process outside the stuck state).
+    UNOPENED_SECONDS = 120
+
     def __init__(self, entry, grok, db, gateway_path=None, runner=None):
         self.entry, self.grok, self.db = entry, grok, db
         self.gateway_path = gateway_path
@@ -247,6 +263,12 @@ class Launcher:
         self.dead_runs = {}
         self.born = time.monotonic()
         self.stuck_logged = 0.0
+        # R7 0090 po nasadení, 6: a run id whose b1_bot_run_open failed without a definite answer (run id -> monotonic
+        # time). No process was started for it; while it is unresolved (no row seen, younger than UNOPENED_SECONDS) no
+        # new run opens and the open is never repeated, so this holds at most one id.
+        self.unopened = {}
+        # Absence of /proc/<pid> proves a process gone only when /proc shows every process; main() sets it at start
+        self.pid_proof = True
 
     def gw(self, request, timeout=60):
         return gateway(request, self.gateway_path, timeout)
@@ -257,6 +279,8 @@ class Launcher:
             return False   # a process that did not end after stop: no other process starts until it is proven dead
         if not self.settle():
             return False   # an earlier run is not charged yet: no new run until it is (fail closed)
+        if self.stuck is not None:
+            return False   # a measuring process in settle() did not end: nothing else starts (R7 0090 po nasadení, 5)
         live = {c["identita_id"]: c for c in self.gw({"op": "zoznam"})["pripojenia"]}
         rows = self.db.call("CALL b1_bot_queue()")
         known = {(r["identity_id"], r["connection_id"], r["generation"]) for r in rows}
@@ -285,7 +309,14 @@ class Launcher:
                 continue
             admission = self.admission(r)
             if admission is not None and ((admission["allowed"] or admission["code"] == "bez_merania")
-                                          and stale(admission.get("measured_at")) and self.measure()):
+                                          and stale(admission.get("measured_at"))):
+                # R7 0090 po nasadení, 5: an old admission is never used after a failed measurement; a measuring process
+                # that did not end stops the cycle (no other process starts until it is proven dead)
+                if not self.measure():
+                    if self.stuck is not None:
+                        return False
+                    log("bot_waits", agent=r["agent_key"], code="meranie_neuspesne")
+                    continue
                 admission = self.admission(r)
             if admission is None:
                 continue
@@ -299,6 +330,9 @@ class Launcher:
             if admission["direct_only"] and r["head_owner"] is None:
                 log("bot_waits", agent=r["agent_key"], code="len_priame")
                 continue
+            if self.unopened:
+                log("bot_waits", agent=r["agent_key"], code="beh_neisty")
+                return False   # an earlier open is unresolved: no new run (and no busy loop)
             self.run(r, admission)
             return True
         return False
@@ -327,25 +361,36 @@ class Launcher:
         """Charge the runs left open. True when none is left (every page of b1_bot_runs_open is empty).
 
         A run without an end is ended only when its process is proven dead (proven_dead); a live one keeps every new
-        run waiting (bot_stuck). Each page of ended runs is closed after a reading; b1_bot_run_close refuses a run without
+        run waiting (bot_stuck). A run of this instance without a process (a lost answer to its open) is ended with 0
+        answers. Each page of ended runs is closed after a reading; b1_bot_run_close refuses a run without
         a valid measurement after its end and it stays open (R7 0090 kolo 2, 2, 6 and 7)."""
         for _ in range(1000):
             try:
                 rows = self.db.call("CALL b1_bot_runs_open()")
                 if not rows:
+                    # an empty read is no proof that a lost open was not written: only the bound ends the wait
+                    for rid, lost_at in list(self.unopened.items()):
+                        if time.monotonic() - lost_at >= self.UNOPENED_SECONDS:
+                            self.unopened.pop(rid)
+                            log("bot_open_unresolved", code="beh_neisty_uplynul")
                     return True
                 for row in rows:
                     if row["ended"]:
+                        self.dead_runs.pop(row["run_id"], None)   # its end is recorded: the proof is no longer needed
                         continue
                     if not self.proven_dead(row):
                         self.note_stuck("beh_zije")
                         return False
+                    # an open whose answer was lost is ended with 0 answers: its process never started
                     self.db.call("CALL b1_bot_run_end(%s,%s)", (row["run_id"], self.dead_runs.get(row["run_id"], 0)))
                     self.dead_runs.pop(row["run_id"], None)
+                    self.unopened.pop(row["run_id"], None)
             except Exception as problem:
                 log("bot_usage_unrecorded", code=type(problem).__name__)
                 return False
             self.measure()   # a reading after the runs ended; the close needs a valid measurement taken after each end
+            if self.stuck is not None:
+                return False   # the measuring process did not end: nothing more until it is proven dead
             if not all([self.close_run(row["run_id"]) for row in rows]):
                 return False
         return False
@@ -353,16 +398,23 @@ class Launcher:
     def proven_dead(self, row):
         """True only with proof that the run's process no longer runs.
 
-        Own run (same launcher instance): this instance confirmed the stop (dead_runs). A run of another instance: that
+        Own run (same launcher instance): run() is synchronous and leaves every child it started either confirmed
+        ended (dead_runs until its end is recorded) or held as stuck, and settle() runs only when nothing is stuck; so
+        a run of this instance has no live process (R7 0090 po nasadení, 6: also an open whose answer was lost, which
+        started none, whenever its row appears). A run of another instance: that
         launcher is gone (one launcher per host, single_instance: flock) and its process is proven gone when the recorded pid
         no longer exists or has another start time; without a recorded pid the previous launcher's life pipe closed
         with it and its guard ended the process, which the grace of GUARD_GRACE_SECONDS covers."""
         if row.get("launcher_id") == self.instance:
-            return row["run_id"] in self.dead_runs
+            return self.stuck is None
         pid = row.get("pid")
         if pid:
             started = proc_start(pid)
-            return started is None or started != row.get("proc_start")
+            if started is _PROC_UNREADABLE:
+                return False   # EACCES, EIO, a partial read: no proof (R7 0090 po nasadení, 6)
+            if started is None:
+                return self.pid_proof   # gone, but only where /proc shows every process
+            return started != row.get("proc_start")
         return time.monotonic() - self.born >= GUARD_GRACE_SECONDS
 
     def hold(self, run_id, child, turns, agent):
@@ -402,7 +454,7 @@ class Launcher:
     def record_proc(self, run_id, child):
         """pid and kernel start time of the run's process, so that a later launcher can prove it dead."""
         started = proc_start(child.pid)
-        if started is None:
+        if started is None or started is _PROC_UNREADABLE:
             return
         try:
             self.db.call("CALL b1_bot_run_proc(%s,%s,%s)", (run_id, child.pid, started))
@@ -470,6 +522,9 @@ class Launcher:
         if r["profile_version"] is None:
             log("bot_no_profile", agent=r["agent_key"])
             return
+        if self.unopened or self.stuck is not None:
+            log("bot_waits", agent=r["agent_key"], code="beh_neisty" if self.unopened else "proces_nekonci")
+            return   # never a blind second open next to an unresolved one, never a process next to a stuck one
         token = self.gw({"op": "grant", "pripojenie": cid, "generacia": gen})["token"]
         self.db.call("CALL b1_bot_profile_loaded(%s,%s,%s,%s,%s)", (aid, r["profile_version"], r["profile_sha256"], cid, gen))
         # The run is recorded before its process starts: if this launcher stops before the charge, the next one
@@ -479,7 +534,15 @@ class Launcher:
             self.db.call("CALL b1_bot_run_open(%s,%s,%s,%s,%s)",
                          (run_id, aid, admission["resets_at"], admission["used_pct"], self.instance))
         except Exception as problem:
-            log("bot_waits", agent=r["agent_key"], code="beh_" + type(problem).__name__)
+            if getattr(problem, "nexus_unsent", False) or getattr(problem, "nexus_answered", False):
+                # definite: nothing was sent, or the server refused and the statement has ended (the procedure refuses
+                # before its insert; a row it still wrote would be seen by the next settle and ended with 0 answers)
+                log("bot_waits", agent=r["agent_key"], code="beh_" + type(problem).__name__)
+                return
+            # the statement may have been written (autocommit) with its answer lost: no process starts for this id,
+            # it is proof for settle() if the row appears, and no new run opens until it is resolved (R7 0090, 6)
+            self.unopened[run_id] = time.monotonic()
+            log("bot_waits", agent=r["agent_key"], code="beh_neisty_" + type(problem).__name__)
             return
         env = dict(launcher.ENV_KEEP, HOME=self.entry.pw_dir, USER=self.entry.pw_name, LOGNAME=self.entry.pw_name)
         child, turns, outcome, dead = None, 0, "ok", True
@@ -567,13 +630,30 @@ def stop(child):
 
 
 def proc_start(pid):
-    """Kernel start time of a process (/proc/<pid>/stat field 22, clock ticks since boot) or None if it does not exist."""
+    """Kernel start time of a process (/proc/<pid>/stat field 22, clock ticks since boot); None only when it does not
+    exist (ENOENT, ESRCH); _PROC_UNREADABLE when it cannot be read or parsed (EACCES, EIO, partial data): no proof."""
     try:
         with open("/proc/%d/stat" % int(pid), "rb") as f:
             data = f.read()
-        return int(data[data.rindex(b")") + 2:].split()[19])
-    except (OSError, ValueError, IndexError):
+    except (FileNotFoundError, ProcessLookupError):
         return None
+    except (OSError, ValueError):
+        return _PROC_UNREADABLE
+    try:
+        return int(data[data.rindex(b")") + 2:].split()[19])
+    except (ValueError, IndexError):
+        return _PROC_UNREADABLE
+
+
+def proc_pid_proof():
+    """True when the absence of /proc/<pid> proves a process gone: /proc shows other users' processes (pid 1 is root's;
+    hidepid or ProtectProc=invisible hide it) and this process is not the init of a private PID namespace."""
+    try:
+        with open("/proc/1/stat", "rb") as f:
+            f.read(1)
+    except OSError:
+        return False
+    return os.getpid() != 1
 
 
 def near_reset(resets_at):
@@ -645,10 +725,12 @@ def main():
     if instance is None:
         log("launcher_busy")
         return 75
+    pid_proof = proc_pid_proof()   # before seccomp
     seccomp.install([entry.pw_uid], [entry.pw_gid])
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     work = Launcher(entry, grok, Database())
-    log("launcher_ready", holder_uid=entry.pw_uid)
+    work.pid_proof = pid_proof
+    log("launcher_ready", holder_uid=entry.pw_uid, pid_proof=pid_proof)
     delay = POLL_SECONDS
     while True:
         try:
