@@ -59,11 +59,34 @@ def _meta_services(scope, thread, resolver):
     return meta_bridge.owner_limits_v3(selection, current_link)["services"]
 
 
-def _provider_limits(cur, thread, scope, uid, meta_resolver):
+def _deepseek_services(cur, thread, scope, authorize):
+    if authorize is None:
+        return []
+    import deepseek_limits
+
+    def current_grant(binding):
+        key = ('deepseek', binding.connection_id)
+        if require_active_owner(cur) != thread or _scope(cur, thread).get(key) != scope[key]:
+            return False
+        return authorize(thread, binding) is True
+
+    rows = []
+    for (provider, cid), row in scope.items():
+        if (provider == 'deepseek' and row['identity_ok'] and row['api_allowed'] and
+                row['access_mode'] == 'api' and row['access_method'] == 'deepseek_vault_api'):
+            binding = deepseek_limits.Binding(cid, row['generation'], row['access_method'])
+            result = deepseek_limits.read_selected_k9_v3(binding, connected=True, authorize=current_grant)
+            if result is not None:
+                rows.append(result)
+    return rows
+
+
+def _provider_limits(cur, thread, scope, uid, meta_resolver, deepseek_authorize=None):
     producers = (
         ("grok", lambda: grok_limits.studio_services(cur)),
         ("meta", lambda: _meta_services(scope, thread, meta_resolver)),
         ("claude", lambda: _claude_services(uid, scope)),
+        ("deepseek", lambda: _deepseek_services(cur, thread, scope, deepseek_authorize)),
     )
     readings = []
     for provider, read in producers:
@@ -107,7 +130,7 @@ def _provider_limits(cur, thread, scope, uid, meta_resolver):
     return {"version": 3, "services": [service for service in services if counts[address(service)] == 1]}
 
 
-def snapshot(store, uid, *, meta_resolver=None):
+def snapshot(store, uid, *, meta_resolver=None, deepseek_authorize=None):
     # Both scope reads must see the latest committed selection on this cursor.
     with store.cursor(read_committed=True) as cur:
         thread = require_active_owner(cur)
@@ -133,6 +156,6 @@ def snapshot(store, uid, *, meta_resolver=None):
         documents = {row['state']: row['n'] for row in cur.fetchall()}
         cur.execute("SELECT UTC_TIMESTAMP() AS measured")
         measured = cur.fetchone()['measured'].isoformat()+'Z'
-        limits = _provider_limits(cur, thread, scope, uid, meta_resolver)
+        limits = _provider_limits(cur, thread, scope, uid, meta_resolver, deepseek_authorize)
     return {'measured': measured, 'notifications': notices, 'release': release, 'documents': documents,
             'provider_limits': limits}

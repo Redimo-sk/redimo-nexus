@@ -158,6 +158,7 @@ console-zh.json
 console_assets.py
 data-class.sql
 deepseek-package-lock.json
+deepseek_limits.py
 deepseek_native.py
 design-catalog.js
 design-catalog.sql
