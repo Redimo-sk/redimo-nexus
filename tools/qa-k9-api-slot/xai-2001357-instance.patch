@@ -1,0 +1,10 @@
+--- a/tools/test-xai-account-lifecycle.sh
++++ b/tools/test-xai-account-lifecycle.sh
+@@ -29,5 +29,6 @@
+ db nexus <<'SQL' >/dev/null
+ SET @terms=SHA2('fixture terms',256);
+-INSERT INTO risk_owner_install SELECT 1,UUID(),owner_id,'unix:1000:fixture' FROM owner_thread WHERE thread_key='first';
++INSERT INTO risk_owner_install SELECT 1,i.instance_uuid,t.owner_id,'unix:1000:fixture'
++ FROM owner_thread t JOIN instance_identity i ON i.singleton=1 WHERE t.thread_key='first';
+ INSERT INTO risk_owner_terms VALUES(@terms,'fixture terms');
+ INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
