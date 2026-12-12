@@ -20,7 +20,7 @@ const k9Reasons={provider_rejected_key:'Poskytovateľ kľúč odmietol.',provide
   vault_unavailable:'Trezor nie je dostupný alebo v ňom nie je platný kľúč. Over spojenie znova; ak to nepomôže, zadaj kľúč znova.'};
 // Each fact is shown only when K9 sent its time: the key in the vault, the explicit grant to a new connection, the verified connection.
 const k9Facts=[['key_saved_at','Kľúč uložený'],['access_granted_at','Prístup povolený'],['verified_at','Spojenie overené']];
-const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob poskytovateľ cez kľúč API nepodporuje.',
+const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob pripojenia kľúčom API Nexus zatiaľ nepodporuje.',
   consent_required:'Potvrď súhlas s použitím kľúča.',
   consent_stale:'Text súhlasu sa medzitým zmenil. Prečítaj si ho znova a kľúč vlož ešte raz.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
   not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
@@ -57,7 +57,8 @@ function offered(key){
   const installed=!needsGateway && state && ['verified','partial'].includes(state.state);
   const login=Boolean(installed && all.some(m=>nativeReady(m,slot)));
   const vault=Boolean(!needsGateway && s.accountsRead && all.some(m=>m.flow==='vault_worker_api'));
-  return {login,vault,why:
+  const unsupported=vault && keyUnsupported(key);
+  return {login,vault,unsupported,why:
     needsGateway?'Pripojenie vyžaduje pripravenú externú bránu.':
     !slot?'Pripojenie zatiaľ nemá zverejnenú metódu.':
     !installed?'Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.':'Spôsob pripojenia zatiaľ nie je dostupný.'};
@@ -67,11 +68,43 @@ function nativeReady(m,slot){
     (m.flow==='official_terminal' || Boolean(m.nexus_mode && slot.modes?.includes(m.nexus_mode)));
 }
 function live(mine){return mine===run && dlg && dlg.open;}
+// K9 says per vault method whether its adapter is installed (action methods, route contract 2). Only an explicit false
+// makes a method inactive; true, null (K9 could not tell) and a broker without the action (400) leave it as it was, and
+// the broker still refuses a method without its adapter with unsupported_method before the vault (second guard).
+const UNSUPPORTED='Pripojenie kľúčom API pre tohto poskytovateľa Nexus zatiaľ nepodporuje.';
+function adapterOff(id){return s.adapters?.get(id)===false;}
+// The catalogue has vault methods for the provider and K9 says none of them has its adapter.
+function keyUnsupported(key){
+  const slot=(typeof db==='undefined' ? [] : db?.l0_providers || []).find(x=>x.provider_key===key);
+  const vault=(slot?.access?.methods || []).filter(m=>m?.flow==='vault_worker_api');
+  return vault.length>0 && vault.every(m=>adapterOff(m.id));
+}
+function readAdapters(answer){
+  const list=Array.isArray(answer?.body?.methods) ? answer.body.methods : null;
+  if(!list)return null;
+  const map=new Map();
+  for(const m of list)if(typeof m?.id==='string' && [true,false,null].includes(m.adapter))map.set(m.id,m.adapter);
+  return map;
+}
 // Each verify and each check of K9's list claims the account; an answer to an older claim changes nothing, so a late
 // answer cannot overwrite a newer verify (R7 after R6c, finding 3). "Zistiť stav" runs once per account at a time.
 const claims=new Map(),settling=new Map();
 function claim(id){const token={};claims.set(id,token);return token;}
 function current(id,token){return claims.get(id)===token;}
+// A list is K9's word only as a whole: every row an object with its own non-empty account_id (no duplicates) and a
+// state the wizard knows. Anything else is refused as a whole and changes no row (R7 after R6c2, round 1).
+// When K9 adds a new account state, extend k9States too: until then the wizard refuses every list that has it.
+function wholeList(list){
+  if(!Array.isArray(list))return false;
+  const ids=new Set();
+  for(const item of list){
+    if(!item || typeof item!=='object' || typeof item.account_id!=='string' || !item.account_id)return false;
+    if(ids.has(item.account_id))return false;
+    ids.add(item.account_id);
+    if(typeof item.state!=='string' || !Object.hasOwn(k9States,item.state))return false;
+  }
+  return true;
+}
 
 // K9 answers carry an error code in the body; the shared request() keeps it only for 404, so K9 has its own call.
 async function k9(data){
@@ -87,11 +120,12 @@ async function k9(data){
   return {status:response.status,code,error:k9Errors[code] || (response.status===404 ? null : 'Úkon sa nepodaril. Skús to znova.')};
 }
 async function loadAccounts(mine){
-  const answer=await k9({action:'list'});
+  const [answer,methods]=await Promise.all([k9({action:'list'}),k9({action:'methods'})]);
   if(!live(mine))return;
+  s.adapters=readAdapters(methods);
   s.k9=!answer.status || answer.status!==404;
   s.accountsRead=Array.isArray(answer.body?.accounts);
-  s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts : [];
+  s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts.filter(item=>item && typeof item==='object') : [];
   if(answer.error)s.notice=answer.error;
 }
 // After an answer that did not arrive (the request broke off), a refusal or a wait that ran out, K9's own list says
@@ -104,10 +138,11 @@ async function settle(id,host,mine,why){
   try{answer=await k9({action:'list'});}finally{if(settling.get(id)===token)settling.delete(id);}
   if(!live(mine) || !current(id,token))return;
   const list=Array.isArray(answer.body?.accounts) ? answer.body.accounts : null;
-  const row=list?.find(item=>item?.account_id===id);
-  // Only a list that names this account in a known state is K9's word on it. An empty list, a list without the
-  // account or with a state the wizard does not know keeps the row locked (R7 after R6c, finding 1).
-  const known=Boolean(row) && typeof row.state==='string' && Object.hasOwn(k9States,row.state);
+  // Only a whole list that names this account is K9's word on it. An empty list, a list without the account, a list
+  // with a duplicate account, a broken row or a state the wizard does not know keeps the row locked (R7 after R6c,
+  // finding 1; R7 after R6c2, round 1).
+  const row=wholeList(list) ? list.find(item=>item.account_id===id) : undefined;
+  const known=Boolean(row);
   if(known){s.k9=true;s.accountsRead=true;s.accounts=list;}
   const open=!known || row?.state==='verifying';
   if(open)update(id,{state:'verifying',unsure:true});
@@ -217,8 +252,10 @@ function provider(body){
     const text=add(choice,'span');add(text,'bdi',label).dataset.userContent='';
     if(route){
       choice.disabled=s.entryWay==='key' ? !route.vault : !route.login && !route.vault;
-      add(text,'small',choice.disabled ? (s.entryWay==='key' && route.login ? 'Pripojenie kľúčom API nie je dostupné.' : route.why) : 'Pripojiť');
-    }
+      // A provider whose only vault methods lack their adapter stays open (its accounts are listed), with the sentence.
+      add(text,'small',choice.disabled ? (s.entryWay==='key' && route.login ? 'Pripojenie kľúčom API nie je dostupné.' : route.why) :
+        s.entryWay==='key' && route.unsupported ? UNSUPPORTED : 'Pripojiť');
+    }else if(s.entryWay==='key' && keyUnsupported(key))add(text,'small',UNSUPPORTED);
     const count=(s.accounts || []).filter(item=>item.provider===key).length;
     if(count)add(text,'small',count===1 ? '1 účet s kľúčom API' : count+' účty s kľúčom API');
   }
@@ -336,12 +373,22 @@ function keyForm(host){
       // The only vault method is taken without asking; it is named so the choice stays visible.
       const only=add(methodsHost,'p');only.className='nx-wizard-method';only.append('Spôsob: ');
       add(only,'bdi',methods[0].label_sk || methods[0].id).dataset.userContent='';
+      // Without its adapter the method stays visible but inactive, with the sentence, and the form takes no key.
+      if(adapterOff(methods[0].id)){
+        only.setAttribute('aria-disabled','true');only.setAttribute('aria-describedby',why.id);why.textContent=UNSUPPORTED;return;
+      }
       const hidden=add(methodsHost,'input');hidden.type='hidden';hidden.name='access_method';hidden.value=methods[0].id;
       modelFor(methods[0].id);
     }else{
       const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
       const select=add(wrap,'select');select.name='access_method';select.className='rd-form-input';
-      for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+      for(const method of methods){
+        const off=adapterOff(method.id);
+        const option=add(select,'option',(method.label_sk || method.id)+(off ? ' – Nexus zatiaľ nepodporuje' : ''));
+        option.value=method.id;option.disabled=off;
+      }
+      if(methods.every(method=>adapterOff(method.id))){select.disabled=true;select.setAttribute('aria-describedby',why.id);why.textContent=UNSUPPORTED;return;}
+      select.value=methods.find(method=>!adapterOff(method.id)).id;
       modelFor(select.value);select.addEventListener('change',()=>modelFor(select.value));
     }
     const ct=await consentText();
@@ -505,11 +552,16 @@ function accountRow(list,item){
       keyFormRedraw(host);
       status(host,'Overujem spojenie…',false);
       void verify(item.account_id,item.generation,host,mine,chosen);
-    });
+    },'verify');
   }
   const again=btn(line,'Zadať kľúč znova',()=>rotateForm(line,item),'rotate-open');
   // K9 answers busy while it verifies and a sealed or unreachable vault takes no key, so the button is inactive then.
   if(item.state==='verifying' || vaultDown)again.disabled=true;
+  // A method without its adapter takes no verify and no new key (unsupported_method): both stay visible, inactive, with words.
+  if(adapterOff(item.access_method)){
+    const reason=add(line,'span',UNSUPPORTED);reason.className='nx-wizard-reason';reason.id='nx-wizard-unsupported-'+(item.account_id || '').replace(/[^A-Za-z0-9_-]/g,'');
+    for(const b of line.querySelectorAll('button[data-act=rotate-open], button[data-act=verify]')){b.disabled=true;b.setAttribute('aria-describedby',reason.id);}
+  }
 }
 // "Zadať kľúč znova" replaces the key of this account (K9 rotate) under the same K9 consent and the same "Pripojiť"
 // as a new account. Each submit by the owner has its own request_id; an uncertain answer is resolved by action result
