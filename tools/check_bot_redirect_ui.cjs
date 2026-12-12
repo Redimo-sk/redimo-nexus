@@ -267,7 +267,7 @@ async function runLocale(browser,failures){
     state.next={status:422,body:{error:'redirect_test_failed',index:1}};
     await form.locator('input[type=url]').fill('https://bot.example.net/oauth/en');
     await form.evaluate(f=>f.requestSubmit());
-    const r5="The sign-in test with address 2 failed and nothing was saved. Check this address, ideally against the bot app, and try again.";
+    const r5="The sign-in test with address 2 did not pass and nothing was saved. Check this address, ideally against the bot's application, and try again.";
     check(await read(r5)===r5,'R5 not translated: '+await error.textContent());
     await error.evaluate(e=>{e.textContent='Adresa 3. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.';});
     const r8='Address 3 is in the list twice. Remove one occurrence and save again.';
