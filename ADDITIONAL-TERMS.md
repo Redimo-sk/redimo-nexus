@@ -1,28 +1,32 @@
 # Additional terms under section 7 of the GNU AGPL v3
 
+Version 2
+
 REDIMO Nexus is licensed under the GNU Affero General Public License, version 3 only
 (`AGPL-3.0-only`, see `LICENSE`). As permitted by section 7 of that license, the following
 additional terms apply to REDIMO Nexus and to every work based on it.
 
-Status: draft, to be reviewed by legal counsel before the repository becomes public.
-
 ## 1. Attribution (section 7(b))
 
+As permitted by section 7(b), this term requires the preservation of a reasonable author
+attribution in the Appropriate Legal Notices displayed by works containing this program.
 The Appropriate Legal Notices of this program include the author attribution
 
 > Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk
 
-together with a link to the Corresponding Source of the version that is running. The
-original program displays its Appropriate Legal Notices in the footer of every page or screen
-of its user interface and on the "About" screen.
+together with a link to the Corresponding Source of the version that is running.
+
+Every version of this program, modified or not, must preserve this attribution in its
+Appropriate Legal Notices.
 
 Every version of this program, modified or not, that has an interactive user interface,
-including one that users reach remotely over a computer network, must preserve this
-attribution in its Appropriate Legal Notices and keep displaying them in the same places as
-the original program, visible without special effort and in a size and contrast at least
-comparable to the surrounding text. If this is not reasonably feasible for technical reasons,
-the attribution must be displayed in another place of the user interface that is at least as
-prominent.
+including one that users reach remotely over a computer network, must display its
+Appropriate Legal Notices through a convenient and prominently visible feature, as described
+in section 0 of the license, reachable from every screen of the user interface. For example, an "About" or "Legal notices" screen with a link to it from every
+page, as the original program does.
+
+The original program may also display the attribution in the footer of its pages. Other
+versions are not required to do so.
 
 The attribution may be translated, but the names "REDIMO Nexus", "Ing. Mgr. Milan Pleško",
 "REDIMO" and "Redimo.sk" must stay unchanged. You may add your own attribution next to it.
