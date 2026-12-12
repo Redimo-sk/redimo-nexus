@@ -836,5 +836,8 @@
   "Zatiaľ nemáš osobný profil Antigravity. Stlač Pripojiť nový profil Google.": "Vous n'avez pas encore de profil personnel Antigravity. Appuyez sur Connecter un nouveau profil Google.",
   "Prihlásenie je osobné a Nexus nevie overiť, ktorý účet Google je prihlásený. Stav profilu overíš v kroku Účet a prihlásenie tlačidlom Overiť stav profilu. Použitie v chate vyžaduje samostatné oprávnenie.": "La connexion est personnelle et Nexus ne peut pas vérifier quel compte Google est connecté. Vérifiez l'état du profil à l'étape Compte et connexion avec Vérifier l'état du profil. L'utilisation dans le chat nécessite une autorisation distincte.",
   "Overujem pripravenosť súkromného terminálu.": "Vérification de la disponibilité du terminal privé.",
-  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Le terminal personnel Antigravity n'est pas encore prêt, le profil n'a donc pas été créé."
+  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Le terminal personnel Antigravity n'est pas encore prêt, le profil n'a donc pas été créé.",
+  "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "La connexion de ce profil ne peut pas être rouverte. Appuyez sur Vérifier l'état du profil. S'il indique que le profil n'est pas connecté, vous pouvez le déconnecter avec Déconnecter le profil et connecter un nouveau profil Google.",
+  "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Une autre connexion n'est pas encore terminée. Terminez-la avec Reprendre la connexion inachevée, ou attendez qu'elle expire (15 minutes au plus).",
+  "Pokračovať v rozpracovanom pripojení": "Reprendre la connexion inachevée"
 }

@@ -836,5 +836,8 @@
   "Zatiaľ nemáš osobný profil Antigravity. Stlač Pripojiť nový profil Google.": "你还没有 Antigravity 个人配置文件。请点击“连接新的 Google 配置文件”。",
   "Prihlásenie je osobné a Nexus nevie overiť, ktorý účet Google je prihlásený. Stav profilu overíš v kroku Účet a prihlásenie tlačidlom Overiť stav profilu. Použitie v chate vyžaduje samostatné oprávnenie.": "登录是个人的，Nexus 无法验证登录的是哪个 Google 账号。请在“账号与登录”步骤中点击“检查配置文件状态”查看配置文件状态。在聊天中使用需要单独的权限。",
   "Overujem pripravenosť súkromného terminálu.": "正在检查私人终端是否就绪。",
-  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Antigravity 个人终端尚未就绪，因此未创建配置文件。"
+  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Antigravity 个人终端尚未就绪，因此未创建配置文件。",
+  "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "无法重新打开此配置文件的登录。请点击“检查配置文件状态”。如果显示该配置文件未登录，你可以用“断开配置文件连接”将其断开，并连接新的 Google 配置文件。",
+  "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "另一个连接尚未完成。请用“继续未完成的连接”完成它，或等待其过期（最多 15 分钟）。",
+  "Pokračovať v rozpracovanom pripojení": "继续未完成的连接"
 }
