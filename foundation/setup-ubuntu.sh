@@ -169,8 +169,12 @@ sh "$target/install-canonical-thread.sh" "$socket" "$state"
 echo "4/4  Vektorové vyhľadávanie a prvý vstup"
 bash "$target/install-vector.sh"
 if [[ $dictation = 2 ]]; then bash "$target/install-dictation.sh" --enable
-elif [[ $dictation = 1 ]] && ! bash "$target/install-dictation.sh" --enable; then
-    echo "Slovenský prepis sa teraz nepodarilo pripraviť. Nexus funguje ďalej; prípravu ponúkne rozhovor po stlačení mikrofónu."
+elif [[ $dictation = 1 ]]; then
+    dictation_rc=0; bash "$target/install-dictation.sh" --enable || dictation_rc=$?
+    if [[ $dictation_rc = 3 ]]; then echo "Nexus funguje ďalej bez diktovania."
+    elif [[ $dictation_rc != 0 ]]; then
+        echo "Slovenský prepis sa teraz nepodarilo pripraviť. Nexus funguje ďalej; prípravu ponúkne rozhovor po stlačení mikrofónu."
+    fi
 fi
 install -m 0755 "$target/redimo-nexus-connect" "$connector"
 # install-project-repository.sh validates the main and GitHub units together before installing them.

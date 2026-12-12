@@ -277,6 +277,21 @@ with tempfile.TemporaryDirectory() as work:
     assert len(roomy.workers) == 1
     later.stop(); roomy.close()
 
+    # Below 6 GiB of RAM the chat does not offer the download; it says that the server lacks memory.
+    saved = (transcription.total_ram_mib, transcription.provider_prepare.status, transcription.LEGACY,
+             transcription.MANAGED)
+    try:
+        transcription.provider_prepare.status = lambda name: "available"
+        transcription.LEGACY = transcription.MANAGED = work / "no-recognizer"
+        offer = Dictation(runtime, model, socket_path=work / "none.sock")
+        transcription.total_ram_mib = lambda: 3823
+        assert offer.preparation() == "low_memory"
+        transcription.total_ram_mib = lambda: 7800
+        assert offer.preparation() in ("available", "low_disk")
+    finally:
+        (transcription.total_ram_mib, transcription.provider_prepare.status, transcription.LEGACY,
+         transcription.MANAGED) = saved
+
     # Optional idle release (NEXUS_SPEECH_IDLE_SECONDS > 0): the worker ends and frees the model; the next
     # recording opens a new connection and loads it again.
     env = dict(os.environ, NEXUS_SPEECH_IDLE_SECONDS="1")
@@ -291,5 +306,6 @@ with tempfile.TemporaryDirectory() as work:
     assert len(idle.workers) == 2 and count(model, "loads") == loads + 1
     resting.stop(); idle.close()
 print(json.dumps({"PASS": "dictation worker through its own socket unit: one connection per worker, model kept, "
-                  "no fallback child, no socket from the worker, low memory refused, optional idle release, "
+                  "no fallback child, no socket from the worker, low memory refused, no download offer below 6 GiB, "
+                  "optional idle release, "
                   "minimal-rights unit text"}, ensure_ascii=False))

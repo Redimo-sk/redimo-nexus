@@ -27,6 +27,21 @@ MANAGED = Path("/opt/redimo-nexus/providers/speech-sk")
 SOCKET = Path("/run/redimo-nexus-speech.sock")
 
 
+# P8 R6c (12. 12. 2026): below this RAM the model is not offered for download (install-dictation.sh: same limit).
+MIN_RAM_MIB = 5632
+
+
+def total_ram_mib():
+    try:
+        with open("/proc/meminfo") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 class LowMemory(OSError):
     """The worker had too little free memory to load the model or to recognize; nothing was recognized."""
 
@@ -249,6 +264,9 @@ class Dictation:
             return stage
         if os.path.lexists(LEGACY) or os.path.lexists(MANAGED):
             return "installed"
+        ram = total_ram_mib()
+        if ram is not None and ram < MIN_RAM_MIB:
+            return "low_memory"
         try:
             if shutil.disk_usage(MANAGED.parent).free < 3*1024**3:
                 return "low_disk"

@@ -11,6 +11,14 @@ source /etc/os-release
 [[ $EUID = 0 && ${1:-} = --enable ]] || {
     echo "Spusti sudo bash install-dictation.sh --enable pre miestny slovenský prepis (približne 2 GB)."; exit 2
 }
+# P8 R6c (12. 12. 2026): the recognizer keeps its model loaded (owner, 8. 12.), about 1.7 GiB and 2.1 GiB while it
+# recognizes, besides Ubuntu, the database and the console. Below 6 GiB of RAM (a 6 GiB machine reports a little less)
+# it is not installed, so it never drives the server into the out-of-memory killer. Exit 3: left out for memory.
+ram=$(awk '/^MemTotal:/{print int($2/1024)}' "${NEXUS_DICTATION_MEMINFO:-/proc/meminfo}")
+if (( ram < 5632 )); then
+    echo "Diktovanie sa nezapne: server má $(( (ram + 512) / 1024 )) GiB RAM a miestny slovenský prepis potrebuje aspoň 6 GiB. Po pridaní pamäte spusti sudo bash /opt/redimo-nexus/current/install-dictation.sh --enable."
+    exit 3
+fi
 shift
 managed=0
 if [[ $# = 1 && $1 = --managed ]]; then managed=1; shift; fi
@@ -43,9 +51,14 @@ install -d -m 0755 /opt/redimo-nexus/providers
 exec 9>/opt/redimo-nexus/providers/.dictation-install.lock
 flock -x 9
 probe() {
-    runuser -u nexus-console -- env HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-        timeout 90 "$1/venv/bin/python" -I "$worker" probe "$1/model" | \
-        python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ready") is True else 1)'
+    local reply
+    reply=$(runuser -u nexus-console -- env HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+        timeout 90 "$1/venv/bin/python" -I "$worker" probe "$1/model") || return 1
+    if [[ $reply = '{"error": "low_memory"}' ]]; then
+        echo "Server má teraz málo voľnej pamäte na overenie prepisu. Uvoľni pamäť a spusti sudo bash /opt/redimo-nexus/current/install-dictation.sh --enable znova."
+        exit 3
+    fi
+    python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get("ready") is True else 1)' "$reply"
 }
 # Choose again inside the lock if a simultaneous manual installation finished.
 if [[ -e $legacy || -L $legacy ]]; then target=$legacy
