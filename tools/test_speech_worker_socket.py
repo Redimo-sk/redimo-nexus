@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""P8 R6c (12. 12. 2026): the service reaches its recognizer only through redimo-nexus-speech.socket.
+
+A stand-in for systemd (Accept=yes) starts one worker per connection with the connection as its input and output, as
+redimo-nexus-speech@.service does; a stand-in faster_whisper records model loads and recognitions. The unit files are
+checked as text: own temporary account, no supplementary groups, empty capability bounding set, no network.
+What a PASS does not show: that systemd on the target applies the unit (that is the start on the target and P8).
+Linux only (the worker's network denial uses seccomp).
+"""
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+
+ROOT = Path(__file__).resolve().parents[1]
+F = ROOT / "foundation"
+sys.path.insert(0, str(F))
+import nexus_upgrade  # noqa: E402
+import transcription  # noqa: E402
+from transcription import Dictation, FILES, SOCKET  # noqa: E402
+
+NL = chr(10)
+STAND_IN = NL.join([
+    "import os",
+    "class Segment:",
+    "    def __init__(self, text, no_speech_prob):",
+    "        self.text, self.no_speech_prob = text, no_speech_prob",
+    "class WhisperModel:",
+    "    def __init__(self, path, **kwargs):",
+    "        self.path = path",
+    "        with open(os.path.join(path, 'loads'), 'a') as log:",
+    "            log.write('load' + os.linesep)",
+    "    def transcribe(self, samples, **kwargs):",
+    "        assert kwargs['vad_filter'] is True",
+    "        with open(os.path.join(self.path, 'calls'), 'a') as log:",
+    "            log.write('call' + os.linesep)",
+    "        if os.path.exists(os.path.join(self.path, 'broken')):",
+    "            raise RuntimeError('recognizer failed')",
+    "        return iter([Segment(' Pošli to Codexovi.', .05)]), None",
+    ""])
+NUMPY = NL.join([
+    "class Samples:",
+    "    def astype(self, kind):",
+    "        return self",
+    "    def __truediv__(self, other):",
+    "        return self",
+    "def frombuffer(data, dtype=None):",
+    "    return Samples()",
+    "def zeros(count, dtype=None):",
+    "    return Samples()",
+    ""])
+
+
+def wav():
+    body = io.BytesIO()
+    with wave.open(body, "wb") as out:
+        out.setnchannels(1); out.setsampwidth(2); out.setframerate(16000)
+        out.writeframes(bytes(32000))
+    return body.getvalue()
+
+
+def count(model, name):
+    path = model / name
+    return len(path.read_text().splitlines()) if path.exists() else 0
+
+
+def refused(call, kind):
+    try:
+        call()
+    except kind:
+        return
+    raise AssertionError("expected " + kind.__name__)
+
+
+def wait_for(check, limit=30):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(.05)
+    return False
+
+
+class FakeSystemd:
+    """Accept=yes: every connection gets its own worker whose input and output are that connection."""
+
+    def __init__(self, path, command):
+        self.path, self.command, self.workers = path, command, []
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path)); self.listener.listen(4)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            with connection:
+                self.workers.append(subprocess.Popen(self.command, stdin=connection.fileno(),
+                                                     stdout=connection.fileno(), stderr=subprocess.DEVNULL))
+
+    def close(self):
+        self.listener.close()
+        for worker in self.workers:
+            if worker.poll() is None:
+                worker.kill()
+            worker.wait()
+
+
+def unit(name):
+    values = {}
+    for line in (F / name).read_text().splitlines():
+        if line and not line.startswith(("#", "[")):
+            key, _, value = line.partition("=")
+            values.setdefault(key, []).append(value)
+    return values
+
+
+# The unit files: the worker never shares the console's account, groups or capabilities and has no network.
+service, sock = unit("redimo-nexus-speech-worker.service"), unit("redimo-nexus-speech.socket")
+for key, value in (("DynamicUser", "yes"), ("CapabilityBoundingSet", ""), ("AmbientCapabilities", ""),
+                   ("NoNewPrivileges", "yes"), ("PrivateNetwork", "yes"), ("RestrictAddressFamilies", "AF_UNIX"),
+                   ("StandardInput", "socket"), ("StandardOutput", "socket"), ("UMask", "0077")):
+    assert service.get(key) == [value], (key, service.get(key))
+for key in ("User", "Group", "SupplementaryGroups"):
+    assert key not in service, key
+assert service["ExecStart"] == ["/bin/sh /opt/redimo-nexus/current/nexus-speech-worker"]
+for key, value in (("ListenStream", str(SOCKET)), ("SocketUser", "nexus-console"), ("SocketMode", "0600"),
+                   ("Accept", "yes")):
+    assert sock.get(key) == [value], (key, sock.get(key))
+launcher = (F / "nexus-speech-worker").read_text()
+assert 'root=/opt/redimo-nexus-speech' in launcher and 'root=/opt/redimo-nexus/providers/speech-sk' in launcher
+assert 'exec "$root/venv/bin/python" -I /opt/redimo-nexus/current/speech_worker.py serve "$root/model"' in launcher
+assert transcription.LEGACY == Path("/opt/redimo-nexus-speech")
+assert transcription.MANAGED == Path("/opt/redimo-nexus/providers/speech-sk")
+# Installed under the template name and enabled by the installer; the service itself starts no worker.
+assert nexus_upgrade.INSTALLED_AS["redimo-nexus-speech-worker.service"] == "etc/systemd/system/redimo-nexus-speech@.service"
+setup = (F / "setup-ubuntu.sh").read_text()
+assert 'install -m 0644 "$target/redimo-nexus-speech.socket" /etc/systemd/system/redimo-nexus-speech.socket' in setup
+assert 'install -m 0644 "$target/redimo-nexus-speech-worker.service" /etc/systemd/system/redimo-nexus-speech@.service' in setup
+assert "redimo-nexus-speech.socket redimo-nexus.service" in setup
+assert "    dictation = Dictation()\n" in (F / "nexus.py").read_text()
+assert Dictation().socket == SOCKET and Dictation(Path("/x"), Path("/y")).socket is None
+
+with tempfile.TemporaryDirectory() as work:
+    work = Path(work)
+    stub, model = work / "stub", work / "model"
+    stub.mkdir(); model.mkdir()
+    (stub / "faster_whisper.py").write_text(STAND_IN)
+    (stub / "numpy.py").write_text(NUMPY)
+    for name in FILES:
+        (model / name).write_text("")
+    loader = ("import sys,runpy;sys.path.insert(0," + json.dumps(str(stub)) + ");worker=sys.argv[1];"
+              "sys.argv=sys.argv[1:];runpy.run_path(worker,run_name='__main__')")
+    command = [sys.executable, "-I", "-c", loader, str(F / "speech_worker.py"), "serve", str(model)]
+    systemd = FakeSystemd(work / "speech.sock", command)
+    runtime = work / "python"
+    runtime.write_text("#!/bin/sh\nexit 9\n"); runtime.chmod(runtime.stat().st_mode | stat.S_IXUSR)
+    # The runtime is only the identity of the installation; with a socket no child process is started.
+    dictation = Dictation(runtime, model, socket_path=work / "speech.sock")
+    assert dictation.status()["state"] == "checking"
+    assert wait_for(lambda: dictation.status()["state"] != "checking")
+    assert dictation.status()["state"] == "ready", dictation.status()
+    assert len(systemd.workers) == 1 and count(model, "loads") == 1 and count(model, "calls") == 1
+    assert isinstance(dictation.process, transcription.SocketWorker)
+    # Every message reuses the loaded model over the same connection.
+    for _ in range(3):
+        with dictation.busy:
+            assert dictation.worker("decode", wav()) == {"text": "Pošli to Codexovi.", "language": "sk"}
+    assert len(systemd.workers) == 1 and count(model, "loads") == 1
+    with dictation.busy:
+        refused(lambda: dictation.worker("decode", b"RIFF" + bytes(60)), ValueError)
+        assert dictation.worker("decode", wav())["text"] == "Pošli to Codexovi."
+    assert len(systemd.workers) == 1
+    # A failure of the recognizer ends that worker; the next message opens a new connection.
+    (model / "broken").write_text("")
+    with dictation.busy:
+        refused(lambda: dictation.worker("decode", wav()), subprocess.SubprocessError)
+        assert dictation.process is None
+        (model / "broken").unlink()
+        assert dictation.worker("decode", wav())["text"] == "Pošli to Codexovi."
+    assert len(systemd.workers) == 2 and systemd.workers[0].wait(timeout=10) is not None
+    # A worker that ended on its own is noticed and a new connection is opened for the next message.
+    systemd.workers[1].kill(); systemd.workers[1].wait()
+    assert wait_for(lambda: dictation.process.poll() is not None, 10)
+    with dictation.busy:
+        assert dictation.worker("decode", wav())["text"] == "Pošli to Codexovi."
+    assert len(systemd.workers) == 3
+    # Closing the connection ends the worker on its own.
+    dictation.stop()
+    assert systemd.workers[2].wait(timeout=10) == 0
+    # No socket (unit not installed): not ready, and no child process is started instead.
+    lacking = Dictation(runtime, model, socket_path=work / "missing.sock")
+    assert lacking.status()["state"] == "checking"
+    assert wait_for(lambda: lacking.status()["state"] != "checking")
+    assert lacking.status()["state"] == "unavailable" and lacking.process is None
+    assert len(systemd.workers) == 3
+    systemd.close()
+print(json.dumps({"PASS": "dictation worker through its own socket unit: one connection per worker, model kept, "
+                  "no fallback child, minimal-rights unit text"}, ensure_ascii=False))
