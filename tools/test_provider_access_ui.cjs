@@ -456,7 +456,13 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       console.log(width,'official terminal SK/EN, retained selection, no provider mutation PASS');return;
     }
     async function checkHelp(method){
-      const label=method.id.startsWith('qwen_cloud_')
+      const common=['qwen_cloud_intl_standard','qwen_qianwen_cn_standard','qwen_cloud_intl_token'].includes(method.id);
+      if(common)assert.equal(method.guide_url,method.console_url);
+      if(method.id==='qwen_cloud_cn_standard'){
+        assert.equal(method.guide_url,'https://docs.qwencloud.com/developer-guides/getting-started/regions');
+        assert.equal(method.console_url,'https://docs.qwencloud.com/developer-guides/administration/api-keys');
+      }
+      const label=common
         ? (method.billing==='subscription'?'Návod k členskému plánu':'Návod k API kľúčom')
         : 'Oficiálny návod';
       const link=account.getByRole('link',{name:label,exact:true});
@@ -465,7 +471,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await link.getAttribute('target'),'_blank');
       assert.deepEqual(new Set((await link.getAttribute('rel')).split(/\s+/)),new Set(['noopener','noreferrer']));
       assert.equal(await account.locator('a').evaluateAll((links,url)=>links.filter(a=>a.href===url).length,method.guide_url),1);
-      if(method.id.startsWith('qwen_cloud_'))assert.equal(await account.getByRole('link',{name:'Otvoriť konzolu poskytovateľa'}).count(),0);
+      if(common)assert.equal(await account.getByRole('link',{name:'Otvoriť konzolu poskytovateľa'}).count(),0);
     }
     if(process.argv.includes('--prepare-login')){
       await revealContext();
@@ -970,7 +976,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }
     await provider.selectOption('qwen');
     const docMethod=installed?'qwen_cloud_intl_token':'qwen_cloud_cn_standard';
-    const docLabel=installed?'Návod k členskému plánu':'Návod k API kľúčom';
+    const docLabel=installed?'Návod k členskému plánu':'Oficiálny návod';
     await mode.selectOption(docMethod);
     const languages=JSON.parse(await fs.readFile(path.join(root,'console-locales.json'),'utf8'));
     for(const lang of [...languages.filter(code=>code!=='sk'),'sk']){
