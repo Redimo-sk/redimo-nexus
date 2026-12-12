@@ -42,6 +42,12 @@ IPV6_ULA = re.compile(r"(?i)\bf[cd][0-9a-f]{2}:[0-9a-f:]{2,}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,})")
 EMAIL_OK = re.compile(r"(?i)(^|\.)(example\.(org|com|net)|[a-z0-9-]+\.test|users\.noreply\.github\.com)$")
 NOREPLY = re.compile(r"(?i)^no-?reply@")  # a role address that reaches nobody, e.g. a co-author trailer
+# Published addresses: the exact address, only in the named files. The CLA names the maintainer's business
+# address for written notices (termination, revocation, the signed copy), so it cannot be a contact form.
+PUBLISHED_EMAIL = {
+    ("CLA/CLA-individual.md", "info@redimo.sk"),  # check-public: allow email (the rule itself)
+    ("CLA/CLA-entity.md", "info@redimo.sk"),  # check-public: allow email (the rule itself)
+}
 
 RULES = [
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -108,7 +114,8 @@ def check_text(path, text, deny, findings):
         for ip in private_ipv4(line):
             hits.append(("private-ip", ip))
         for m in EMAIL.finditer(line):
-            if not EMAIL_OK.search(m.group(1)) and not NOREPLY.match(m.group(0)):
+            if (not EMAIL_OK.search(m.group(1)) and not NOREPLY.match(m.group(0))
+                    and (path.replace(os.sep, "/"), m.group(0).lower()) not in PUBLISHED_EMAIL):
                 hits.append(("email", m.group(0)))
         for rule, rx in RULES:
             m = rx.search(line)
