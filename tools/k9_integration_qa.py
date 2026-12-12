@@ -830,6 +830,26 @@ class Scenario:
         # Evidence for Konzola (route contract): the answer exactly as the wizard receives it.
         print('DOKLAD consent_text HTTP 200 ' + json.dumps(sentence, ensure_ascii=False, sort_keys=True), flush=True)
         self.expect({'action': 'consent_text', 'lang': 'en'}, 400, 'invalid_request')
+        # Route contract version 2 (architect 12. 12., Konzola 2000938): methods lists every vault method of the
+        # table with the broker's one adapter check; an adapter taken away shows false at once and store of its
+        # method is refused before the vault (unsupported_method), put back it shows true again.
+        installed = [{'id': method, 'adapter': True} for method in sorted(m for m, _ in OVERLAY.values())]
+        listed = self.expect({'action': 'methods'}, 200)
+        assert listed == {'methods': installed}, listed
+        print('DOKLAD methods HTTP 200 ' + json.dumps(listed, sort_keys=True), flush=True)
+        self.expect({'action': 'methods', 'provider': 'groq'}, 400, 'invalid_request')
+        groq = OVERLAY['groq'][0]
+        aside = ADAPTERS.parent / 'k9-adapter-aside'
+        (ADAPTERS / groq).rename(aside)
+        try:
+            listed = self.expect({'action': 'methods'}, 200)
+            assert listed == {'methods': [dict(item, adapter=item['id'] != groq) for item in installed]}, listed
+            self.expect({'action': 'store', 'provider': 'groq', 'access_method': groq, 'label': 'Bez adaptéra',
+                         'credential': QA.canaries['tmp'], **CONSENT, 'request_id': str(uuid.uuid4())}, 400,
+                        'unsupported_method')
+        finally:
+            aside.rename(ADAPTERS / groq)
+        assert self.expect({'action': 'methods'}, 200) == {'methods': installed}
         assert self.expect({'action': 'list'}, 200) == {'accounts': []}
         for raw in (b'', b'not json', b'[1]', b'"list"'):
             assert self.api(raw=raw) == (400, {'error': 'invalid_request'}), raw
@@ -896,6 +916,8 @@ class Scenario:
         assert self.sql('SELECT COUNT(*) FROM k9_consent') == '0'
         denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-groq', None, self.root), 404)
         print('PASS scenario 9 (route): consent_text serves version, language, text and SHA-256 of the sentence; '
+              'methods lists the vault methods with the adapter check (an adapter taken away: false, store of its '
+              'method unsupported_method); '
               'shapes, invalid_request, unsupported_method, consent_required (api_consent, consent_version, '
               'consent_lang, consent_sha256), consent_stale 409 for another version, language or text, a '
               'browser-named actor refused, label_invalid, not_found, result unknown; nothing stored in OpenBao or '
@@ -994,6 +1016,24 @@ class Scenario:
         assert self.status(account_c)['reason'] == 'model_unavailable'
         self.verified(account_c, 1)
         assert self.last_key() == sha(c1) and 'reason' not in self.status(account_c)
+        # The guard since R6 (2000951): with the adapter of its method taken away, rotate and verify of the stored
+        # account are refused before the vault and a worker (unsupported_method); no request or consent row is
+        # written and the leaf keeps version 1 with its key. Put back, the account is ready as before.
+        groq = OVERLAY['groq'][0]
+        aside = ADAPTERS.parent / 'k9-adapter-aside'
+        rows = "SELECT (SELECT COUNT(*) FROM k9_request), (SELECT COUNT(*) FROM k9_consent)"
+        before = self.sql(rows)
+        (ADAPTERS / groq).rename(aside)
+        try:
+            self.expect({'action': 'rotate', 'account_id': account_c, 'credential': QA.canaries['tmp'], **CONSENT,
+                         'expected_generation': 1, 'request_id': str(uuid.uuid4())}, 400, 'unsupported_method')
+            self.expect({'action': 'verify', 'account_id': account_c, 'expected_generation': 1,
+                         'request_id': str(uuid.uuid4())}, 400, 'unsupported_method')
+        finally:
+            aside.rename(ADAPTERS / groq)
+        assert self.sql(rows) == before, (before, self.sql(rows))
+        assert self.stored('groq', account_c) == (1, c1) and self.versions('groq', account_c) == {1: False}
+        assert self.status(account_c)['state'] == 'ready'
         _, answer = self.store('groq', bad, 'Neplatný kľúč')
         account_d = answer['account_id']
         _, final = self.verified(account_d, 1, want='failed')
@@ -1001,7 +1041,8 @@ class Scenario:
         assert self.last_key() == sha(bad)
         self.no_leases()
         print('PASS second provider: stored without a slot (no connection), model_unavailable, provider_rejected_key, '
-              'ready with its own key', flush=True)
+              'ready with its own key; with its adapter taken away rotate and verify unsupported_method without a '
+              'request, consent or vault change (2000951)', flush=True)
         return account_c, account_d
 
     def rotation(self, account_a, account_b, connection_b, generation_b):
@@ -1140,6 +1181,7 @@ class Scenario:
         # Each service checks its peer UID itself, even for a caller that can open the socket.
         lease = {'action': 'lease', 'ticket': str(uuid.uuid4())}
         assert self.rpc_as('root', RUN / 'console.sock', {'action': 'list'}) == {'refused': 'unavailable'}
+        assert self.rpc_as('root', RUN / 'console.sock', {'action': 'methods'}) == {'refused': 'unavailable'}
         assert self.rpc_as('nexus-k9', RUN / 'readers.sock', lease) == {'refused': 'unavailable'}
         assert self.rpc_as('nxv-groq', RUN / 'readers.sock', lease) == {'error': 'not_found'}
         assert self.rpc_as('root', RUN / 'worker-claude.sock', {'action': 'stop', 'account_id': account_a}) \
@@ -1219,6 +1261,8 @@ class Scenario:
         view = self.status(account_b)
         assert view['state'] == locked and 'reason' not in view, view
         assert {entry['state'] for entry in self.expect({'action': 'list'}, 200)['accounts']} == {locked}
+        assert self.expect({'action': 'methods'}, 200) == {'methods': [
+            {'id': method, 'adapter': True} for method in sorted(m for m, _ in OVERLAY.values())]}
         assert self.work(connection, generation, 'Zapečatený trezor') == {'error': locked}
         assert self.sql("SELECT COUNT(*) FROM k9_account WHERE label='Zapečatené'") == '0'
         self.bao.unseal(self.key)
@@ -1230,8 +1274,8 @@ class Scenario:
         assert self.last_key() == sha(QA.canaries['b2'])
         self.no_leases()
         print('PASS scenarios 5 and 10 (sealed): store, verify, rotate, remove 423 vault_locked, status and list '
-              'show vault_locked, work and a lease while sealed refused with vault_locked; after unsealing verify '
-              'and work succeed with the stored key', flush=True)
+              'show vault_locked, methods answers, work and a lease while sealed refused with vault_locked; after '
+              'unsealing verify and work succeed with the stored key', flush=True)
 
     def vault_restart(self, account_b, connection, generation):
         """An OpenBao restart recreates its socket without the ACL: the broker answers vault_unavailable until its
@@ -1744,10 +1788,14 @@ class Scenario:
         assert self.sampler.rounds > 100 and not self.sampler.hits, (self.sampler.rounds, self.sampler.hits[:5])
         for answer in QA.answers:
             assert not any(item in answer for item in needles + tokens), 'secret in an answer or helper output'
-        # --force: SHOW CREATE of the base view owner_console_organization fails with an illegal mix of
-        # collations in its UNION (a finding for the schema owner, not K9); every table's data is dumped.
+        # --force: SHOW CREATE of the base view owner_console_organization failed with an illegal mix of
+        # collations in its UNION before 0078 (a finding for the schema owner, not K9); every table's data is dumped.
+        # --single-transaction: without it mariadb-dump locks all tables and views of a database in one LOCK TABLES,
+        # which opens every table of every view's expansion: +6.8 GB of mariadbd on the R6c2 schema, +0.55 GB with
+        # it (2001206).
         dump = subprocess.run(['/usr/bin/mariadb-dump', '--no-defaults', '--socket=' + self.sock, '--user=root',
-                               '--all-databases', '--routines', '--triggers', '--events', '--hex-blob', '--force'],
+                               '--all-databases', '--single-transaction', '--routines', '--triggers', '--events',
+                               '--hex-blob', '--force'],
                               capture_output=True, timeout=600)
         errors = [line for line in dump.stderr.decode('utf-8', 'replace').splitlines() if line.strip()]
         known = [line for line in errors if 'Illegal mix of collations' in line]

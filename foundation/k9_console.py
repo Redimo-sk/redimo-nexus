@@ -8,7 +8,7 @@ For store and rotate it adds the owner principal of the session (actor) for the 
 names an actor itself is refused."""
 import k9_protocol as wire
 
-ACTIONS = frozenset(('consent_text', 'list', 'status', 'store', 'rotate', 'verify', 'remove', 'result'))
+ACTIONS = frozenset(('consent_text', 'methods', 'list', 'status', 'store', 'rotate', 'verify', 'remove', 'result'))
 CONSENTED = frozenset(('store', 'rotate'))
 STATUS = {'invalid_request': 400, 'unsupported_method': 400, 'consent_required': 400, 'label_invalid': 400,
           'not_found': 404, 'conflict': 409, 'busy': 409, 'consent_stale': 409, 'vault_locked': 423,

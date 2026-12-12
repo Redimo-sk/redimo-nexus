@@ -586,12 +586,13 @@ class ConsentPerActor(unittest.TestCase):
 
 class AdapterGuard(unittest.TestCase):
     """The wizard offered a key for kimi_vault_api and xai_vault_api, the broker stored it and the verification
-    failed as provider_unreachable, since neither method has an adapter. The console now answers store and verify of
-    a method whose adapter file (<adapters>/<method>, the path k9_runtime.Worker.adapter runs) does not exist with
-    unsupported_method before the handler runs: no vault call, no request, account or consent row. Every other
-    outcome of the check (an adapter the worker would refuse, a path the broker may not read), every other action, a
-    malformed request, a method outside the table or of another provider, an account that is unknown, removed or
-    storing, and a database fault go to the handler unchanged; the journal records an error of the check itself."""
+    failed as provider_unreachable, since neither method has an adapter. The console now answers store, rotate and
+    verify of a method whose adapter file (<adapters>/<method>, the path k9_runtime.Worker.adapter runs) does not
+    exist with unsupported_method before the handler runs: no vault call, no request, account or consent row (rotate
+    since R6, 2000951: an account stored before the guard or whose adapter was taken away). Every other outcome of
+    the check (an adapter the worker would refuse, a path the broker may not read), every other action, a malformed
+    request, a method outside the table or of another provider, an account that is unknown, removed or storing, and
+    a database fault go to the handler unchanged; the journal records an error of the check itself."""
 
     TABLE = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'},
              'kimi_vault_api': {'provider': 'kimi', 'env': None}}
@@ -624,15 +625,18 @@ class AdapterGuard(unittest.TestCase):
         self.assertEqual(self.handled, [answer['handled']])
         return answer['handled']
 
-    def test_store_and_verify_need_the_adapter_file_of_the_method(self):
+    def test_store_rotate_and_verify_need_the_adapter_file_of_the_method(self):
         store = {'action': 'store', 'provider': 'kimi', 'access_method': 'kimi_vault_api', 'credential': KEY}
         self.assertEqual(self.ask(store), 'unsupported_method')
         self.assertEqual(self.ask(dict(store, provider='groq', access_method='groq_vault_api')), 'store')
         kimi, groq = self.account('kimi', 'kimi_vault_api'), self.account('groq', 'groq_vault_api', 'ready')
-        self.assertEqual(self.ask({'action': 'verify', 'account_id': kimi}), 'unsupported_method')
-        self.assertEqual(self.ask({'action': 'verify', 'account_id': groq}), 'verify')
-        # An account stored earlier keeps its view, can be removed, and rotate stays as it was (not in variant A).
-        for action in ('list', 'status', 'remove', 'result', 'work', 'consent_text', 'rotate'):
+        # rotate since R6 (2000951): an account of a method without its adapter gets no new key in the vault.
+        for action in ('verify', 'rotate'):
+            data = {'action': action, 'account_id': kimi, 'expected_generation': 1, 'credential': KEY}
+            self.assertEqual(self.ask(data), 'unsupported_method', action)
+            self.assertEqual(self.ask(dict(data, account_id=groq)), action)
+        # An account stored earlier keeps its view and can be removed.
+        for action in ('list', 'status', 'remove', 'result', 'work', 'consent_text'):
             self.assertEqual(self.ask({'action': action, 'account_id': kimi, 'provider': 'kimi', 'credential': KEY}),
                              action)
         self.assertEqual(self.ask({'action': 'nope'}), 'invalid_request')
@@ -651,7 +655,10 @@ class AdapterGuard(unittest.TestCase):
                      {'action': 'verify', 'account_id': str(uuid.uuid4())},
                      {'action': 'verify', 'account_id': self.account('kimi', kimi, 'removed')},
                      {'action': 'verify', 'account_id': self.account('kimi', kimi, 'storing')},
-                     {'action': 'rotate', 'account_id': self.account('kimi', kimi)}):
+                     {'action': 'rotate', 'account_id': 'not-an-id'},
+                     {'action': 'rotate', 'account_id': str(uuid.uuid4())},
+                     {'action': 'rotate', 'account_id': self.account('kimi', kimi, 'removed')},
+                     {'action': 'rotate', 'account_id': self.account('kimi', kimi, 'storing')}):
             journal = io.StringIO()
             with contextlib.redirect_stderr(journal):
                 self.assertEqual(self.ask(data), data['action'], data)
@@ -664,11 +671,13 @@ class AdapterGuard(unittest.TestCase):
                 yield  # pragma: no cover
 
         self.broker.db = Down()
-        journal = io.StringIO()
-        with contextlib.redirect_stderr(journal):
-            self.assertEqual(self.ask({'action': 'verify', 'account_id': str(uuid.uuid4())}), 'verify')
-        # A database that does not answer the check is an error of the check, which the journal records.
-        self.assertEqual(journal.getvalue(), 'k9-broker: adapter check skipped action=verify code=unavailable\n')
+        for action in ('verify', 'rotate'):
+            journal = io.StringIO()
+            with contextlib.redirect_stderr(journal):
+                self.assertEqual(self.ask({'action': action, 'account_id': str(uuid.uuid4())}), action)
+            # A database that does not answer the check is an error of the check, which the journal records.
+            self.assertEqual(journal.getvalue(), 'k9-broker: adapter check skipped action=%s code=unavailable\n'
+                             % action)
 
     def test_only_a_missing_adapter_file_refuses(self):
         """The broker refuses only where the worker's own check (k9_runtime.Worker.adapter) would find no file at all;
@@ -836,6 +845,140 @@ class AdapterGuard(unittest.TestCase):
         self.assertEqual(answer['state'], 'key_saved')
         self.assertIn('write', broker.vault.calls)
         self.assertEqual([row['access_method'] for row in broker.db.consents], ['groq_vault_api'])
+
+
+class MethodsAction(unittest.TestCase):
+    """methods (route contract version 2, architect 12. 12. for Konzola 2000938): every vault method of the table with
+    whether the adapter file the worker would run exists, from the broker's one adapter check (adapter_present), which
+    also guards store and verify: true, false, or null when the check itself fails. No database, vault, account,
+    reference, path or key; a body with any other field is invalid_request."""
+
+    TABLE = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'},
+             'kimi_vault_api': {'provider': 'kimi', 'env': None},
+             'anthropic_vault_api': {'provider': 'claude', 'env': 'ANTHROPIC_API_KEY'}}
+    PROVIDER = {method: spec['provider'] for method, spec in TABLE.items()}
+
+    def broker(self, adapters):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db = broker.vault = None  # methods reads neither: any use would fail the test
+        broker.methods = dict(self.TABLE)
+        broker.adapters = adapters
+        broker.store = lambda data: {'handled': 'store'}
+        broker.verify = lambda data: {'handled': 'verify'}
+        return broker
+
+    def ask(self, broker, data):
+        """The answer of console() and what the journal got meanwhile."""
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            answer = broker.console(0, dict(data))
+        return answer, journal.getvalue()
+
+    def store(self, broker, method):
+        """What console() makes of a store of the method: the handler, or the code it refused with."""
+        try:
+            return self.ask(broker, {'action': 'store', 'provider': self.PROVIDER[method], 'access_method': method,
+                                     'credential': KEY})[0]['handled']
+        except wire.Refused as exc:
+            return exc.code
+
+    def test_every_method_of_the_table_with_its_adapter(self):
+        broker = self.broker(installed_adapters(self, 'groq_vault_api', 'anthropic_vault_api'))
+        answer, journal = self.ask(broker, {'action': 'methods'})
+        self.assertEqual(answer, {'methods': [{'id': 'anthropic_vault_api', 'adapter': True},
+                                              {'id': 'groq_vault_api', 'adapter': True},
+                                              {'id': 'kimi_vault_api', 'adapter': False}]})
+        self.assertEqual(journal, '')
+        # The method listed without its adapter is the one the guard refuses; the others reach the handler.
+        for item in answer['methods']:
+            self.assertEqual(self.store(broker, item['id']),
+                             'unsupported_method' if item['adapter'] is False else 'store', item)
+        # The check runs at every request: an adapter installed or taken away shows at once.
+        (broker.adapters / 'kimi_vault_api').write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
+        (broker.adapters / 'groq_vault_api').unlink()
+        self.assertEqual(self.ask(broker, {'action': 'methods'})[0]['methods'],
+                         [{'id': 'anthropic_vault_api', 'adapter': True}, {'id': 'groq_vault_api', 'adapter': False},
+                          {'id': 'kimi_vault_api', 'adapter': True}])
+        self.assertEqual((self.store(broker, 'groq_vault_api'), self.store(broker, 'kimi_vault_api')),
+                         ('unsupported_method', 'store'))
+        # Without an adapter folder no method has its adapter.
+        broker.adapters = broker.adapters.parent / 'none'
+        self.assertEqual({item['adapter'] for item in self.ask(broker, {'action': 'methods'})[0]['methods']}, {False})
+
+    def test_methods_and_the_guard_read_one_check(self):
+        """adapter comes from no second list: whatever the one check answers, methods and the guard follow it."""
+        broker = self.broker(installed_adapters(self))
+        states = {'anthropic_vault_api': True, 'groq_vault_api': None, 'kimi_vault_api': False}
+        with mock.patch.object(k9_broker.Broker, 'adapter_present', lambda self, method: states[method]):
+            answer, journal = self.ask(broker, {'action': 'methods'})
+            self.assertEqual(answer, {'methods': [{'id': method, 'adapter': states[method]}
+                                                  for method in sorted(states)]})
+            for method, state in states.items():
+                self.assertEqual(broker.adapter_missing(method), state is False, method)
+                self.assertEqual(self.store(broker, method), 'unsupported_method' if state is False else 'store',
+                                 method)
+        self.assertEqual(journal, '')
+
+    def test_an_error_of_the_check_is_null(self):
+        # The adapter folder is a file: every check fails (ENOTDIR), every method is null and the journal names each.
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        folder = Path(holder.name) / 'adapters'
+        folder.write_text('x', encoding='utf-8')
+        answer, journal = self.ask(self.broker(folder), {'action': 'methods'})
+        self.assertEqual(answer, {'methods': [{'id': method, 'adapter': None} for method in sorted(self.TABLE)]})
+        line = 'k9-broker: adapter check method=%s errno=%d, the worker judges the request as before'
+        self.assertEqual(journal.splitlines(), [line % (method, errno.ENOTDIR) for method in sorted(self.TABLE)])
+        # A path the broker may not read is null too; the guard leaves such a store to the worker, as before.
+        broker = self.broker(installed_adapters(self, 'groq_vault_api'))
+        with mock.patch.object(type(broker.adapters), 'lstat', side_effect=PermissionError(13, 'denied')):
+            answer, journal = self.ask(broker, {'action': 'methods'})
+            self.assertEqual({item['adapter'] for item in answer['methods']}, {None})
+            self.assertEqual(self.store(broker, 'kimi_vault_api'), 'store')
+        self.assertEqual(len(journal.splitlines()), len(self.TABLE))
+        # Any other error of one method's check makes only that method null; the journal names its class only.
+        real = k9_broker.Broker.adapter_present
+
+        def present(self, method):
+            if method == 'kimi_vault_api':
+                raise RuntimeError(KEY)
+            return real(self, method)
+
+        with mock.patch.object(k9_broker.Broker, 'adapter_present', present):
+            answer, journal = self.ask(broker, {'action': 'methods'})
+        self.assertEqual(answer, {'methods': [{'id': 'anthropic_vault_api', 'adapter': False},
+                                              {'id': 'groq_vault_api', 'adapter': True},
+                                              {'id': 'kimi_vault_api', 'adapter': None}]})
+        self.assertEqual(journal, 'k9-broker: adapter check failed method=kimi_vault_api error=RuntimeError, '
+                                  'methods answers null\n')
+
+    def test_shape_and_nothing_secret(self):
+        broker = self.broker(installed_adapters(self, 'groq_vault_api'))
+        for data in ({'action': 'methods', 'provider': 'groq'}, {'action': 'methods', 'credential': KEY},
+                     {'action': 'methods', 'account_id': str(uuid.uuid4())}, {'action': 'methods', 'actor': 'x'}):
+            with self.assertRaises(wire.Refused) as caught:
+                self.ask(broker, data)
+            self.assertEqual(caught.exception.code, 'invalid_request', data)
+        answer, _ = self.ask(broker, {'action': 'methods'})
+        self.assertEqual(set(answer), {'methods'})
+        self.assertEqual([item['id'] for item in answer['methods']], sorted(self.TABLE))
+        for item in answer['methods']:
+            self.assertEqual(set(item), {'id', 'adapter'})
+            self.assertIn(item['adapter'], (True, False, None))
+        text = json.dumps(answer)
+        for mark in (KEY, 'bao:', str(broker.adapters), '/etc/', '/run/', 'account', 'provider', 'env', 'API_KEY'):
+            self.assertNotIn(mark, text)
+
+    def test_the_route_forwards_methods_like_every_read(self):
+        """The console forwards methods like list and consent_text: no actor added, a body naming one refused, and
+        an unreachable broker is vault_unavailable. The owner check of nexus.py runs before the body is read."""
+        self.assertIn('methods', k9_console.ACTIONS)
+        self.assertNotIn('methods', k9_console.CONSENTED)
+        self.assertEqual(k9_console.handle({'action': 'methods'}, socket_path='/nonexistent/k9.sock'),
+                         (424, {'error': 'vault_unavailable'}))
+        self.assertEqual(k9_console.handle({'action': 'methods', 'actor': 'unix:0:root'},
+                                           socket_path='/nonexistent/k9.sock'), (400, {'error': 'invalid_request'}))
+        self.assertEqual(k9_broker.FIELDS['methods'], ({'action'}, set()))
 
 
 class FakeVersions:
@@ -1095,6 +1238,172 @@ class Reconcile(unittest.TestCase):
         # (3) shown as recorded again only now.
         self.assertEqual(self.shown(broker, ids[0], rows[ids[0]]), 'ready')
         self.assertNotIn('ref-1', journal.getvalue())
+
+
+class SweepDatabase:
+    """k9_request and k9_account rows in memory, answering the queries of Broker.sweep and Broker.remove as MariaDB
+    would; any other statement fails the test. Reading the sweep's candidates sets an event for the race tests."""
+
+    def __init__(self, requests, accounts):
+        self.requests, self.accounts, self.finished = requests, accounts, []
+        self.events = {'removals': threading.Event(), 'abandoned': threading.Event(), 'prior': threading.Event()}
+
+    @contextlib.contextmanager
+    def transaction(self):
+        yield SweepCursor(self)
+
+
+class SweepCursor:
+    def __init__(self, db):
+        self.db, self.result = db, []
+
+    def execute(self, sql, args=()):
+        text, db = ' '.join(sql.split()), self.db
+        if text.startswith('SELECT r.request_id, k.account_id, k.secret_ref FROM k9_request r'):
+            self.result = [{'request_id': rid, 'account_id': r['account_id'],
+                            'secret_ref': db.accounts[r['account_id']]['secret_ref']}
+                           for rid, r in sorted(db.requests.items())
+                           if r['action'] == 'remove' and r['phase'] == 'pending'
+                           and db.accounts[r['account_id']]['state'] == 'removed']
+            db.events['removals'].set()
+        elif text.startswith("SELECT account_id, secret_ref FROM k9_account WHERE state='storing'"):
+            self.result = [{'account_id': a, 'secret_ref': r['secret_ref']} for a, r in sorted(db.accounts.items())
+                           if r['state'] == 'storing' and r['old']]
+            db.events['abandoned'].set()
+        elif text == 'SELECT * FROM k9_request WHERE request_id=%s FOR UPDATE':
+            r = db.requests.get(args[0])
+            self.result = [dict(r, request_id=args[0])] if r else []
+            db.events['prior'].set()
+        elif text == 'SELECT phase FROM k9_request WHERE request_id=%s FOR UPDATE':
+            r = db.requests.get(args[0])
+            self.result = [{'phase': r['phase']}] if r else []
+        elif text == 'SELECT state FROM k9_account WHERE account_id=%s FOR UPDATE':
+            r = db.accounts.get(args[0])
+            self.result = [{'state': r['state']}] if r else []
+        elif text == 'SELECT * FROM k9_account WHERE account_id=%s FOR UPDATE':
+            r = db.accounts.get(args[0])
+            self.result = [dict(r, account_id=args[0], provider='groq', access_method='groq_vault_api')] if r else []
+        elif text.startswith("UPDATE k9_request SET phase='done'"):
+            db.requests[args[1]].update(phase='done', response=args[0])
+            db.finished.append(args[1])
+        elif text.startswith("UPDATE k9_account SET state='removed'") and text.endswith("AND state='storing'"):
+            if db.accounts[args[0]]['state'] == 'storing':
+                db.accounts[args[0]]['state'] = 'removed'
+        else:
+            raise AssertionError(text)
+
+    def fetchall(self):
+        return self.result
+
+    def fetchone(self):
+        return self.result[0] if self.result else None
+
+
+class SweepVault:
+    def __init__(self, leaves):
+        self.leaves, self.removed = leaves, []
+
+    def ready(self):
+        return None
+
+    def remove(self, ref):
+        self.removed.append(ref)
+        self.leaves.pop(ref, None)
+
+
+class Sweep(unittest.TestCase):
+    """2000965: the sweep reads its candidates without the account's fence, and a removal or store still running
+    holds that fence; once it lets the fence go the row no longer qualifies and the vault is left alone. A retried
+    removal that waited for the fence answers as the finished one. Work nobody finishes (a broker restart) is
+    finished once."""
+
+    A, B = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    RID = str(uuid.UUID(int=11))
+
+    @staticmethod
+    def broker(requests, accounts, leaves):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db, broker.vault = SweepDatabase(requests, accounts), SweepVault(leaves)
+        broker.fences = [threading.RLock() for _ in range(64)]
+        broker.stop = lambda row: None
+        broker.release = lambda ticket=None, account=None: None
+        return broker
+
+    def race(self, broker, call, event, finish):
+        """call runs in a thread while this thread holds account A's fence, as a running removal or store does; once
+        the thread has read what it acts on, the running one finishes and lets the fence go."""
+        out = []
+
+        def run():
+            try:
+                out.append(('ok', call()))
+            except BaseException as exc:  # reported by the assertion below
+                out.append(('error', exc))
+        with broker.fence(self.A):
+            worker = threading.Thread(target=run)
+            worker.start()
+            self.assertTrue(broker.db.events[event].wait(10))
+            finish()
+        worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0][0], 'ok', out[0][1])
+        return out[0][1]
+
+    def finish_removal(self, broker):
+        """What Broker.remove does after its database step: the vault, then the answer."""
+        broker.vault.remove('ref-A')
+        with broker.db.transaction() as cur:
+            broker.finish(cur, self.RID, {'account_id': self.A, 'state': 'removed'})
+
+    def removal(self):
+        requests = {self.RID: {'action': 'remove', 'phase': 'pending', 'account_id': self.A, 'response': None,
+                               'fingerprint': k9_broker.fingerprint(self.request())}}
+        accounts = {self.A: {'state': 'removed', 'secret_ref': 'ref-A', 'old': False, 'generation': 1}}
+        return self.broker(requests, accounts, {'ref-A': 1})
+
+    def request(self):
+        return {'action': 'remove', 'account_id': self.A, 'expected_generation': 1, 'request_id': self.RID,
+                'confirm': True}
+
+    def test_sweep_leaves_a_removal_finished_while_it_waited(self):
+        broker = self.removal()
+        self.race(broker, broker.sweep, 'removals', lambda: self.finish_removal(broker))
+        self.assertEqual(broker.vault.removed, ['ref-A'])
+        self.assertEqual(broker.db.finished, [self.RID])
+
+    def test_sweep_leaves_a_store_finished_while_it_waited(self):
+        accounts = {self.A: {'state': 'storing', 'secret_ref': 'ref-A', 'old': True, 'generation': 1}}
+        broker = self.broker({}, accounts, {})
+
+        def finish():  # a store retried after an hour writes the key and records it
+            broker.vault.leaves['ref-A'] = 1
+            accounts[self.A]['state'] = 'key_saved'
+        self.race(broker, broker.sweep, 'abandoned', finish)
+        self.assertEqual(broker.vault.removed, [])
+        self.assertEqual(broker.vault.leaves, {'ref-A': 1})
+        self.assertEqual(accounts[self.A]['state'], 'key_saved')
+
+    def test_retried_removal_answers_as_the_finished_one(self):
+        broker = self.removal()
+        answer = self.race(broker, lambda: broker.remove(self.request()), 'prior',
+                           lambda: self.finish_removal(broker))
+        self.assertEqual(answer, {'account_id': self.A, 'state': 'removed'})
+        self.assertEqual(broker.vault.removed, ['ref-A'])
+        self.assertEqual(broker.db.finished, [self.RID])
+
+    def test_unfinished_work_is_finished_once(self):
+        broker = self.removal()
+        broker.db.accounts[self.B] = {'state': 'storing', 'secret_ref': 'ref-B', 'old': True, 'generation': 1}
+        broker.vault.leaves['ref-B'] = 1
+        broker.sweep()
+        broker.sweep()
+        self.assertEqual(broker.vault.removed, ['ref-A', 'ref-B'])
+        self.assertEqual(broker.db.finished, [self.RID])
+        self.assertEqual(broker.db.accounts[self.B]['state'], 'removed')
+        self.assertEqual(broker.vault.leaves, {})
+        self.assertEqual(json.loads(broker.db.requests[self.RID]['response']), {'account_id': self.A,
+                                                                                 'state': 'removed'})
 
 
 class Leases(unittest.TestCase):
@@ -1529,6 +1838,33 @@ class Readiness(unittest.TestCase):
         self.assertEqual(asked, [0, 1, 2, 40, 41])
         self.assertEqual(lines, self.refused(1, 2, 3, 1) + ['k9-broker: vault renew attempt=2 ok'])
         self.assertEqual(passes, [40])
+
+    def test_the_renewal_is_due_at_once_after_the_vault_was_not_ready(self):
+        """2000924: a renewal OpenBao accepted sets the next one an hour later; while the vault is not ready (sealed,
+        a standby, no initialized node) housekeeping marks it due, so the first renewal after the vault answers ready
+        again goes at once, right after the reconcile, not up to RENEW_EVERY later."""
+        for status in (503, 429, 473, 501):
+            down = lambda t, s=status: s if 100 <= t < 110 else None  # noqa: E731
+            asked, lines, passes = self.housekeeping(renew_ok_from=0, health=down, until=200)
+            self.assertEqual((asked, passes), ([0, 110], [110]), status)
+            self.assertEqual(lines, ['k9-broker: vault renew attempt=1 ok'] * 2, status)
+        # A vault that stays ready is renewed only when the renewal is due.
+        asked, _, passes = self.housekeeping(renew_ok_from=0, until=200)
+        self.assertEqual((asked, passes), ([0], []))
+        # due() takes the lock of renew (a renewal in another thread ends first) and renews nothing itself.
+        vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)
+        vault.next_renewal, vault.refused = 3600.0, 2
+        with mock.patch.object(k9_vault.vault, 'call') as call:
+            with vault.lock:
+                marker = threading.Thread(target=vault.due)
+                marker.start()
+                marker.join(0.2)
+                self.assertTrue(marker.is_alive())
+                self.assertEqual((vault.next_renewal, vault.refused), (3600.0, 2))
+            marker.join(5)
+        self.assertFalse(marker.is_alive())
+        self.assertEqual((vault.next_renewal, vault.refused), (0.0, 0))
+        call.assert_not_called()
 
     def test_renewal_answer_without_lease_is_refused(self):
         vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)

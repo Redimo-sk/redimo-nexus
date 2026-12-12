@@ -34,11 +34,13 @@ removed=<m>`; a file it could not remove stays a lease of its account until hous
 
 ## Route `POST /api-key-account`
 
-Body JSON, at most 32000 bytes. Answers are JSON without key, reference or path.
+Route contract version 2 (12. 12. 2026): version 1 with the read-only action `methods`. Body JSON, at most 32000
+bytes. Answers are JSON without key, reference or path.
 
 | action | required | optional | answer |
 |---|---|---|---|
 | `consent_text` | | | `{"version","lang","text","sha256"}` (answers also while the vault is sealed) |
+| `methods` | | | `{"methods": [{"id","adapter"}, ...]}`: every vault method, `adapter` `true`, `false` or `null` (answers also while the vault is sealed) |
 | `list` | | `provider` | `{"accounts": [view, ...]}` |
 | `status` | `account_id` | | view |
 | `store` | `provider`, `access_method`, `label`, `credential`, `request_id`, `api_consent`, `consent_version`, `consent_lang`, `consent_sha256` | `model` | `{"account_id","state":"key_saved","key_saved_at","generation":1}` |
@@ -55,6 +57,24 @@ Errors: 400 `invalid_request`, `unsupported_method`, `consent_required` (`api_co
 409 `conflict` (stale generation), `busy`, `consent_stale` (the consent names another sentence than the current
 one); 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with the same fields (the key is not
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
+
+Methods (route contract version 2; architect 12. 12. 2026 for the wizard of Konzola, 2000938): `methods` answers
+every `vault_worker_api` method of the K9 table (the catalogue `provider-access.json` read with `k9-methods.json`,
+the table `store` accepts), sorted by `id`, each as `{"id": "<method>", "adapter": true|false|null}`. The value
+comes from the broker's one adapter check (`Broker.adapter_present`), which also guards `store`, `rotate` and
+`verify`, never from a second list: `false` when the adapter file `/etc/redimo-nexus/k9-adapters/<method>` does not
+exist, so `store`, `rotate` and `verify` of that method answer 400 `unsupported_method` before the vault, a worker
+or a request, account or consent row (`rotate` since R6, 2000951: an account stored before the guard or whose
+adapter was taken away keeps its key); `true` when the file exists (the worker still judges its type, mode and
+owner); `null` when the check itself failed (the journal names the method and the errno or error class; `store`,
+`rotate` and `verify` go on to the worker as before). The check runs at every request, so an adapter installed or
+taken away shows at once.
+`methods` reads neither the database nor the vault and answers also while the vault is sealed; it names no account,
+reference, path or key. It takes the route of every other action: the owner check of `nexus.py` (owner UID or
+`X-Nexus-Key`) before the body is read, the size limit, the audit principal, the peer check of the console socket
+(`nexus-console` only) and its request slots. The wizard uses it to offer only methods this installation can
+connect; the guard of `store`, `rotate` and `verify` stays as the second safeguard. A console or broker of version 1
+answers `methods` with 400 `invalid_request`: the adapter state is then unknown.
 
 Consent (route contract with Konzola, RSaK; Codex R7 24e4ac10, finding 5): the broker serves the sentence the wizard
 shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
@@ -321,7 +341,9 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   first `renew-self` of the broker failed there until the node took the HA lock (incident 4.1).
 * Renewal of the broker token: hourly (`RENEW_EVERY`, or a third of the lease). After the vault answers ready the
   first three refused renewals are retried 1 s apart, later ones every 30 s; the count starts again whenever the vault
-  is not ready. Each renewal request writes one journal line, never a value: `k9-broker: vault renew attempt=N ok` or
+  is not ready. Whenever the vault is not ready the broker also marks the renewal due (under the lock of the renewal),
+  so the first renewal after an unseal or a vault restart without a broker restart goes at once (2000924).
+  Each renewal request writes one journal line, never a value: `k9-broker: vault renew attempt=N ok` or
   `k9-broker: vault renew attempt=N refused code=<code>`, where N counts the refusals in a row before it plus one.
 * `Requires=` also means that a client waiting on a K9 socket starts OpenBao with the broker. Whoever stops OpenBao
   for maintenance (the restore below, a change of its data or binary) first stops the K9 sockets and the broker:
@@ -329,6 +351,9 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   the sockets again once OpenBao runs.
 * A broker start ends interrupted verifications as `failed`/`provider_unreachable`, deletes stale lease files,
   destroys replaced versions left by a stop and finishes interrupted removals and abandoned stores (older than 1 h).
+  The same sweep runs every minute while the vault is ready. It reads each removal or store again under the
+  account's fence and leaves it alone when it finished meanwhile, and a retried removal answers as the finished one
+  did, so one removal reaches the vault once (2000965).
 * Rotating the broker credential: `k9-admin.py provision --expect-cluster-id ID` and deliver the new credential; the
   old token stops at once.
 

@@ -2,10 +2,10 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """K9 broker (UID nexus-k9): API-key accounts whose value lives only in the Nexus OpenBao.
 
-Console socket (peer nexus-console only): list, status, store, rotate, verify, remove and result for the route
-/api-key-account, and work for k9_client. Readers socket (peers nxv-<provider> only): lease and consume of one
-broker ticket. A key arrives only in store or rotate; it is written to OpenBao with CAS and dropped. It is never
-logged, put in the database, returned or passed on. The broker token comes only from
+Console socket (peer nexus-console only): consent_text, methods, list, status, store, rotate, verify, remove and
+result for the route /api-key-account, and work for k9_client. Readers socket (peers nxv-<provider> only): lease
+and consume of one broker ticket. A key arrives only in store or rotate; it is written to OpenBao with CAS and
+dropped. It is never logged, put in the database, returned or passed on. The broker token comes only from
 $CREDENTIALS_DIRECTORY/k9-broker-token; its policy has no read on any value."""
 import argparse
 from contextlib import contextmanager
@@ -55,6 +55,7 @@ CONSENT_TEXTS = {
 CONSENT_CURRENT = 'k9-pripojit-3'
 FIELDS = {
     'consent_text': ({'action'}, set()),
+    'methods': ({'action'}, set()),
     'list': ({'action'}, {'provider'}),
     'status': ({'action', 'account_id'}, set()),
     'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id', 'actor'},
@@ -353,21 +354,21 @@ class Broker:
 
     # ---- console actions (route /api-key-account) ----------------------------------------------------------
     def console(self, uid, data):
-        handler = {'consent_text': self.consent_text, 'list': self.list, 'status': self.status, 'store': self.store,
-                   'rotate': self.rotate, 'verify': self.verify, 'remove': self.remove, 'result': self.result,
-                   'work': self.work}.get(data.get('action'))
+        handler = {'consent_text': self.consent_text, 'methods': self.method_list, 'list': self.list,
+                   'status': self.status, 'store': self.store, 'rotate': self.rotate, 'verify': self.verify,
+                   'remove': self.remove, 'result': self.result, 'work': self.work}.get(data.get('action'))
         wire.require(handler is not None)
         # A vault method without its adapter would take the key and end as failed/provider_unreachable ("Poskytovateľ
-        # nie je dostupný."): store and verify answer unsupported_method before the key reaches the vault and before
-        # a worker is asked (architect 9. 12. 05:07Z, variant A). The handler is not called, so no request, account or
-        # consent row is written.
+        # nie je dostupný."): store, rotate and verify answer unsupported_method before the key reaches the vault and
+        # before a worker is asked (architect 9. 12. 05:07Z, variant A; rotate since R6, 2000951). The handler is not
+        # called, so no request, account or consent row is written.
         wire.require(not self.adapter_guard(data), 'unsupported_method')
         return handler(data)
 
     def adapter_guard(self, data):
-        """True when a console store or verify names a vault method whose adapter file is missing. Any other error of
-        the check itself leaves the request to its handler as before and goes to the journal (variant A); the line
-        names the action and the error class, never a field of the request."""
+        """True when a console store, rotate or verify names a vault method whose adapter file is missing. Any other
+        error of the check itself leaves the request to its handler as before and goes to the journal (variant A); the
+        line names the action and the error class, never a field of the request."""
         try:
             method = self.console_method(data)
             return method is not None and self.adapter_missing(method)
@@ -377,20 +378,20 @@ class Broker:
             return False
 
     def console_method(self, data):
-        """The vault method a console store or verify would use, or None where the handler judges the request on its
-        own: any other action, a malformed field, a method outside the table or of another provider, an account that
-        is unknown, removed or still storing, and a database fault, which the journal records."""
+        """The vault method a console store, rotate or verify would use, or None where the handler judges the request
+        on its own: any other action, a malformed field, a method outside the table or of another provider, an account
+        that is unknown, removed or still storing, and a database fault, which the journal records."""
         action = data.get('action')
         if action == 'store':
             provider, method = data.get('provider'), data.get('access_method')
-        elif action == 'verify':
+        elif action in ('verify', 'rotate'):
             try:
                 account = wire.identifier(data.get('account_id'))
                 with self.db.transaction() as cur:
                     row = self.account(cur, account)
             except wire.Refused as exc:
                 if exc.code == 'unavailable':  # the database did not answer the check; the handler reads it again
-                    print('k9-broker: adapter check skipped action=verify code=unavailable', file=sys.stderr,
+                    print('k9-broker: adapter check skipped action=%s code=unavailable' % action, file=sys.stderr,
                           flush=True)
                 return None
             provider, method = row['provider'], row['access_method']
@@ -403,15 +404,22 @@ class Broker:
         """True only when the adapter file the worker would run (k9_runtime.Worker.adapter: <adapters>/<method>) does
         not exist. Any other outcome of the check (an adapter the worker would refuse, a path the broker may not read)
         changes nothing: the worker judges it as before, and an error of the check itself goes to the journal."""
+        return self.adapter_present(method) is False
+
+    def adapter_present(self, method):
+        """The broker's one adapter check, read by the store, rotate and verify guard (adapter_missing) and by the
+        action methods: False when the adapter file the worker would run (<adapters>/<method>) does not exist, True
+        when it does (the worker still judges its type, mode and owner), None when the check itself fails; the journal
+        then names the method and the errno."""
         try:
             (self.adapters / method).lstat()
         except FileNotFoundError:
-            return True
+            return False
         except OSError as error:
             print('k9-broker: adapter check method=%s errno=%s, the worker judges the request as before'
                   % (method, error.errno), file=sys.stderr, flush=True)
-            return False
-        return False
+            return None
+        return True
 
     @staticmethod
     def consent_text(data):
@@ -419,6 +427,23 @@ class Broker:
         the vault is sealed."""
         shape(data)
         return consent_text()
+
+    def method_list(self, data):
+        """Action methods (route contract version 2, Konzola 2000938): every vault_worker_api method of the table
+        (the methods store accepts), sorted, each with adapter_present, the check of the store, rotate and verify
+        guard: true, false, or null when the check fails. No database or vault is read, so it answers even while the
+        vault is sealed; the answer names no account, reference, path or key."""
+        shape(data)
+        listed = []
+        for method in sorted(self.methods):
+            try:
+                adapter = self.adapter_present(method)
+            except Exception as error:
+                print('k9-broker: adapter check failed method=%s error=%s, methods answers null'
+                      % (method, type(error).__name__), file=sys.stderr, flush=True)
+                adapter = None
+            listed.append({'id': method, 'adapter': adapter})
+        return {'methods': listed}
 
     def list(self, data):
         shape(data)
@@ -642,6 +667,11 @@ class Broker:
         self.vault.ready()
         with self.fence(account):
             with self.db.transaction() as cur:
+                # Read again under the fence (2000965): a retry that waited here while the first attempt or the
+                # sweep finished this removal answers as that one did instead of repeating the vault step.
+                prior = self.prior(cur, rid, 'remove', fp)
+                if prior is not None and prior['phase'] == 'done':
+                    return json.loads(prior['response'])
                 cur.execute('SELECT * FROM k9_account WHERE account_id=%s FOR UPDATE', (account,))
                 row = cur.fetchone()
                 wire.require(row is not None and row['state'] != 'storing', 'not_found')
@@ -931,7 +961,10 @@ class Broker:
         return counts
 
     def sweep(self):
-        """Finish removals stopped after their database step and drop stores abandoned for over an hour."""
+        """Finish removals stopped after their database step and drop stores abandoned for over an hour. The
+        candidates are read without a fence; each is read again under its account's fence before the vault is
+        touched, because a removal or store still running holds that fence and is finished once it lets it go
+        (2000965: a removal that finished while the sweep waited for its fence was repeated in the vault)."""
         with self.db.transaction() as cur:
             cur.execute("""SELECT r.request_id, k.account_id, k.secret_ref FROM k9_request r
                            JOIN k9_account k ON k.account_id=r.account_id
@@ -942,11 +975,21 @@ class Broker:
             abandoned = cur.fetchall()
         for row in removals:
             with self.fence(row['account_id']):
+                with self.db.transaction() as cur:
+                    cur.execute('SELECT phase FROM k9_request WHERE request_id=%s FOR UPDATE', (row['request_id'],))
+                    request = cur.fetchone()
+                if request is None or request['phase'] != 'pending':
+                    continue
                 self.vault.remove(row['secret_ref'])
                 with self.db.transaction() as cur:
                     self.finish(cur, row['request_id'], {'account_id': row['account_id'], 'state': 'removed'})
         for row in abandoned:
             with self.fence(row['account_id']):
+                with self.db.transaction() as cur:
+                    cur.execute('SELECT state FROM k9_account WHERE account_id=%s FOR UPDATE', (row['account_id'],))
+                    account = cur.fetchone()
+                if account is None or account['state'] != 'storing':
+                    continue
                 self.vault.remove(row['secret_ref'])
                 with self.db.transaction() as cur:
                     cur.execute("""UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),
@@ -985,7 +1028,9 @@ class Broker:
                     retry = now + 30
                 if not ready:
                     self.reconciled = False
-                    self.vault.refused = 0
+                    # The renewal is due at once when the vault answers ready again (2000924): an unseal or a vault
+                    # restart without a broker restart no longer waits up to RENEW_EVERY for it.
+                    self.vault.due()
                 else:
                     try:
                         self.vault.renew()

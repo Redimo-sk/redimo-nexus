@@ -597,8 +597,10 @@ class Restore(qa.Scenario):
         self.sampler.join(10)
         argv_ok = self.sampler.rounds > 100 and not self.sampler.hits
         answers_ok = not any(item in answer for answer in QA.answers for item in needles + tokens)
+        # --single-transaction: no LOCK TABLES over every view's expansion (+6.8 GB of mariadbd on R6c2, 2001206).
         dump = subprocess.run(['/usr/bin/mariadb-dump', '--no-defaults', '--socket=' + self.sock, '--user=root',
-                               '--all-databases', '--routines', '--triggers', '--events', '--hex-blob', '--force'],
+                               '--all-databases', '--single-transaction', '--routines', '--triggers', '--events',
+                               '--hex-blob', '--force'],
                               capture_output=True, timeout=600)
         dump_ok = len(dump.stdout) > 100000 and b'INSERT INTO `k9_account`' in dump.stdout \
             and not any(item in dump.stdout for item in needles + tokens)

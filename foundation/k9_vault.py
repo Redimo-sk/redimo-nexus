@@ -208,7 +208,7 @@ class Vault:
         self.renew_every = renew_every
         self.next_renewal = 0.0
         # Renewals refused in a row since the last one OpenBao accepted (housekeeping retries the first of them 1 s
-        # apart; it sets 0 again whenever the vault is not ready).
+        # apart; due() sets 0 again whenever the vault is not ready).
         self.refused = 0
         self.lock = threading.Lock()
 
@@ -225,6 +225,15 @@ class Vault:
         if state != 'ready':
             raise wire.Refused(state)
         self.renew()
+
+    def due(self):
+        """Housekeeping calls this whenever the vault is not ready (sealed, a standby, another cluster or no answer):
+        the next renewal is due at once and the refusals count from 0 again, so the first renewal after the vault
+        answers ready goes at once with the quick retries, not up to renew_every later (2000924). It takes the lock
+        of renew, so a renewal running in a request thread ends first; it renews nothing itself (no forced renewal)."""
+        with self.lock:
+            self.next_renewal = 0.0
+            self.refused = 0
 
     def renew(self, force=False):
         """Renew the broker token when it is due or forced. True when OpenBao renewed it, False when it was not due;
