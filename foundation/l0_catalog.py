@@ -69,6 +69,32 @@ def selected_local_connections(cur):
     return {row['provider_key']: row for row in cur.fetchall()}
 
 
+def _agy_stamp():
+    import antigravity_native as native
+    st = native.BIN.lstat()
+    return (native.BIN, st.st_dev, st.st_ino, st.st_uid, st.st_gid, st.st_mode,
+            st.st_size, st.st_mtime_ns, st.st_ctime_ns, native.PIN["elf_sha256"])
+
+
+@lru_cache(maxsize=1)
+def _agy_digest(generation):
+    # Cache only successful hints. The sandbox re-verifies the binary at launch.
+    import antigravity_native as native
+    if not native.installed() or generation != _agy_stamp():
+        raise ValueError("unverified_antigravity")
+    return True
+
+
+def _agy_ready():
+    import antigravity_native as native
+    try:
+        native.trusted_parents(native.BIN)
+        version = _agy_stamp()
+        return _agy_digest(version) and _agy_stamp() == version
+    except (OSError, ValueError):
+        return False
+
+
 def application(name, method=None):
     if vault_api_choice(name, method):
         return None, False, []
@@ -85,6 +111,8 @@ def application(name, method=None):
         return "Groq Code CLI", groq_native.installed(), []
     if name == "mistral":
         return "Mistral Vibe", mistral_native.installed(), []
+    if name == "antigravity":
+        return "Antigravity CLI", _agy_ready(), []
     if name == "gemini":
         return "Gemini CLI", gemini_native.installed(), []
     if name == "meta":

@@ -144,8 +144,13 @@ def main():
     with patch("codex_adapter.available",return_value=False), patch("claude_native.installed",return_value=False):
         slots = owner.state()["l0_providers"]
         assert {slot["provider_key"] for slot in slots} == {
-            "codex","claude","qwen","grok","meta","mistral","deepseek","kimi","groq","cerebras","gemini"}
-        gemini = slots[-1]
+            "codex","claude","qwen","grok","meta","mistral","deepseek","kimi","groq","cerebras","gemini","antigravity"}
+        agy = next(slot for slot in slots if slot["provider_key"] == "antigravity")
+        assert agy["subscription_mode"] and not agy["modes"]
+        method, = agy["access"]["methods"]
+        assert method["flow"] == "official_terminal" and method["id"] == "antigravity_personal"
+        assert method["nexus_mode"] is None
+        gemini = next(slot for slot in slots if slot["provider_key"] == "gemini")
         assert gemini["provider_key"] == "gemini" and gemini["subscription_mode"]
         assert gemini["display_name"] == "Gemini" and gemini["console_url"] == "https://aistudio.google.com/apikey"
         assert {m["billing"] for m in gemini["access"]["methods"]} == {"subscription", "api"}
