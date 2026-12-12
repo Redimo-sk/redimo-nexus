@@ -27,9 +27,14 @@ const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsu
   busy:'Nexus práve mení tento účet. Skús to o chvíľu.',vault_locked:'Trezor je zamknutý. Odomkni ho a skús znova.',
   vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.',
   k9_not_approved:'Pripojenie kľúčom API zatiaľ nie je povolené.'};
-// Adapters of this release refuse an empty model, so the wizard asks for the exact ID before the key is sent.
+// Require the model for work even when a provider can probe the key alone.
 // The patterns are those of the adapters; where the adapter has a list of models the owner chooses from it.
 const modelRules={
+  gemini_vault_api:{label:'Presné ID modelu Gemini',re:/^gemini-[A-Za-z0-9][A-Za-z0-9._-]{0,110}$/,
+    hint:'Zadaj presné ID svojho modelu Gemini a znovu vlož kľúč.'},
+  meta_vault_api:{label:'Model pre tento účet',options:['muse-spark-1.1','muse-spark-1.2','muse-spark-1.3',
+    'muse-wonder','muse-wonder-full','muse-ember'].map(id=>({id,label:id})),
+    hint:'Vyber model Muse a znovu vlož kľúč.',verifyNote:'Meta môže overenie modelu účtovať na tento účet.'},
   qwen_vault_api:{label:'Presné ID modelu Qwen',re:/^qwen[a-z0-9._-]{1,100}$/,hint:'Zadaj presné ID svojho modelu Qwen a znovu vlož kľúč.'},
   cerebras_vault_api:{label:'Presné ID modelu Cerebras',re:/^[A-Za-z0-9][A-Za-z0-9\/._-]{0,119}$/,
     hint:'Zadaj presné ID svojho modelu Cerebras a znovu vlož kľúč.'},

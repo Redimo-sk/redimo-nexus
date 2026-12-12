@@ -36,7 +36,8 @@ const CONSENT=consentEntry('k9-skuska-veta','sk','Kliknutím na Pripojiť súhla
 const slot=(key,name,methods)=>({provider_key:key,display_name:name,selector_label:name,console_url:null,app_installed:true,modes:['subscription'],access:{methods}});
 // Only a vault method (flow vault_worker_api) takes a key; the retired api_key flow must never be used.
 const legacyApi={id:'api_key',flow:'api_key',nexus_mode:'api',label_sk:'Kľúč API'};
-const vaultApi={id:'gemini_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'Gemini API cez trezor'};
+// Generic two-click tests use a synthetic method without a model requirement. Test the real Gemini method under --model-rules.
+const vaultApi={id:'fixture_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'Gemini API cez trezor'};
 const slots=[slot('claude','Claude',[]),slot('codex','Codex',[legacyApi]),slot('gemini','Gemini',[legacyApi,vaultApi])];
 function fixture(){
   const item=[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.'}];
@@ -142,7 +143,7 @@ async function keyFormFacts(page){
 }
 function formChecks(check,form,expectedSubmit='Pripojiť'){
   check(form.label==='Gemini 1','label not proposed '+JSON.stringify(form));
-  check(form.method==='Gemini API cez trezor' && !form.select && form.hidden==='gemini_vault_api','the only vault method not taken by itself '+JSON.stringify(form));
+  check(form.method==='Gemini API cez trezor' && !form.select && form.hidden===vaultApi.id,'the only vault method not taken by itself '+JSON.stringify(form));
   check(form.focus==='credential','cursor not in the key field '+JSON.stringify(form));
   check(!form.checkbox && form.consent && form.submit===expectedSubmit && form.described,'consent is not the click on Pripojiť '+JSON.stringify(form));
 }
@@ -203,7 +204,7 @@ async function runMain(browser,width,failures,lang=null){
     check(!(await secretSeen(page,KEY)),'the key is visible in the DOM, fields, address or storage');
     const withKey=posts.filter(p=>p.body.includes(KEY));
     check(withKey.length===1 && JSON.parse(withKey[0].body).action==='store','the key went into '+withKey.length+' requests');
-    check(withKey.length===1 && JSON.parse(withKey[0].body).access_method==='gemini_vault_api','store did not use the vault method');
+    check(withKey.length===1 && JSON.parse(withKey[0].body).access_method===vaultApi.id,'store did not use the vault method');
     check(withKey.length===1 && JSON.parse(withKey[0].body).label==='Gemini 1','store did not send the proposed label');
     const facts=await page.locator('.nx-wizard-accounts').textContent();
     check(lang || (/Kľúč uložený/.test(facts) && /Spojenie overené/.test(facts) && !/Prístup povolený/.test(facts)),'account facts '+JSON.stringify(facts));
@@ -536,7 +537,7 @@ async function runConsentMutants(browser,failures){
   }
   return `consent mutants caught ${caught}/${consentMutants.length}`;
 }
-const ACC={account_id:'acc-syntheticky-1',provider:'gemini',access_method:'gemini_vault_api',label:'Gemini syntetický',
+const ACC={account_id:'acc-syntheticky-1',provider:'gemini',access_method:vaultApi.id,label:'Gemini syntetický',
   state:'failed',reason:'vault_unavailable',generation:2,key_saved_at:'2026-12-07T19:00:00Z'};
 function rotatingK9(start){
   return (body,st)=>{
@@ -826,7 +827,7 @@ async function runRotate(browser,failures,mutate=null){
     // inactive, with the sentence; no verify, store or rotate goes out.
     const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
     try{
-      k9state.methods=[{id:'gemini_vault_api',adapter:false},{id:'groq_vault_api',adapter:true}];
+      k9state.methods=[{id:vaultApi.id,adapter:false},{id:'groq_vault_api',adapter:true}];
       await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
       await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-providers button[data-provider="gemini"]'),null,{timeout:5000});
       await page.waitForTimeout(200);
@@ -857,7 +858,7 @@ async function runRotate(browser,failures,mutate=null){
     // 2000938: adapter null (K9 could not tell) leaves the method usable; the broker stays the second guard.
     const {ctx,page,errors,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
     try{
-      k9state.methods=[{id:'gemini_vault_api',adapter:null}];
+      k9state.methods=[{id:vaultApi.id,adapter:null}];
       await enterRow(page);
       const v=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
         return {again:li.querySelector('button[data-act=rotate-open]')?.disabled===false,text:document.querySelector('.nx-wizard')?.textContent || ''};});
@@ -1134,10 +1135,13 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
     const assert=require('node:assert/strict');
     const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
     const of=(p,id)=>catalogue.providers[p].methods.find(m=>m.id===id);
+    slots.find(p=>p.provider_key==='gemini').access.methods=[of('gemini','gemini_vault_api')];
+    slots.push(slot('meta','Meta',[of('meta','meta_vault_api')]));
     const other={id:'test_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'Skúšobný spôsob'};
     slots.push(slot('cerebras','Cerebras',[of('cerebras','cerebras_vault_api')]),slot('mistral','Mistral',[of('mistral','mistral_vault_api')]),
       slot('groq','Groq',[of('groq','groq_vault_api'),other]));
-    const cases=[['cerebras','cerebras_vault_api','Presné ID modelu Cerebras',['','-x','a b'],'llama3.1-8b'],
+    const cases=[['gemini','gemini_vault_api','Presné ID modelu Gemini',['','gemini-','models/gemini-test','gemini-a b','gemini-'+'a'.repeat(112)],'gemini-test'],
+      ['cerebras','cerebras_vault_api','Presné ID modelu Cerebras',['','-x','a b'],'llama3.1-8b'],
       ['mistral','mistral_vault_api','Presné ID modelu Mistral',['','a b'],'mistral-small-latest']];
     try{
       for(const [provider,method,label,invalid,good] of cases){
@@ -1163,6 +1167,36 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           const sent=stores();
           assert.equal(sent.length,1);assert.equal(sent[0].access_method,method);assert.equal(sent[0].model,good);
           assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      }
+      {
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
+        try{
+          await start(page);await choose(page,'meta');
+          await page.locator('.nx-wizard-ways input[value="key"]').check();
+          const form=page.locator('.nx-wizard-k9 form');
+          const key=form.locator('input[name=credential]:not(:disabled)');
+          const options=form.locator('select[name=model]');
+          const submit=form.locator('[data-act=store]');
+          const stores=()=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
+          await key.waitFor();
+          const src=await fs.readFile(path.join(assets,'meta_api_native.py'),'utf8');
+          const list=src.match(/^STANDARD_TEXT_MODELS = \{([^}]+)\}/m)?.[1];
+          assert.ok(list);
+          const models=JSON.parse('['+list+']').sort();
+          assert.deepEqual(await choiceIds(options),models);
+          assert.equal(await options.inputValue(),'');
+          await key.fill(KEY);await submit.click();
+          assert.equal(await key.inputValue(),'');assert.equal(stores().length,0);
+          assert.equal(await options.evaluate(m=>m===document.activeElement),true);
+          const wanted=models.at(-1);
+          await options.selectOption(wanted);await key.fill(KEY);await submit.click();
+          await page.waitForFunction(()=>(window.__connected || []).length>0);
+          const sent=stores();
+          assert.equal(sent.length,1);assert.equal(sent[0].access_method,'meta_vault_api');
+          assert.equal(sent[0].model,wanted);assert.equal(sent[0].api_consent,true);
+          assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+          console.log('PASS Gemini exact ID and Meta adapter model list, empty choice blocked, explicit selection stored.');
         }finally{await ctx.close();}
       }
       const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
