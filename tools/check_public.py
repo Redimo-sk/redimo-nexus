@@ -14,6 +14,8 @@ line, # starts a comment) so that its own host names, key names and people never
 A single line may be excused with a marker comment naming the rule and a reason, for example
     some code  # check-public: allow private-ip (loopback test)
 The marker only excuses the named rule on that line.
+One published business address is accepted only in CLA/CLA-individual.md and CLA/CLA-entity.md, because
+the CLA names it for written notices to the maintainer (termination, revocation, the signed copy).
 
 Usage:
   check_public.py [--root DIR] [--deny-file FILE ...] [--git] [--json]
@@ -22,6 +24,7 @@ Usage:
 Exit codes: 0 clean, 1 findings, 2 usage or read error.
 """
 import argparse
+import hashlib
 import ipaddress
 import json
 import os
@@ -42,6 +45,9 @@ IPV6_ULA = re.compile(r"(?i)\bf[cd][0-9a-f]{2}:[0-9a-f:]{2,}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,})")
 EMAIL_OK = re.compile(r"(?i)(^|\.)(example\.(org|com|net)|[a-z0-9-]+\.test|users\.noreply\.github\.com)$")
 NOREPLY = re.compile(r"(?i)^no-?reply@")  # a role address that reaches nobody, e.g. a co-author trailer
+# The published address is kept as the SHA-256 of its lower-case form, so this tool never spells it out.
+PUBLISHED_EMAIL_FILES = {"CLA/CLA-individual.md", "CLA/CLA-entity.md"}
+PUBLISHED_EMAIL_SHA256 = "e8c0c2f207fa44dbf307c5609698e62a248fad8dfd42560e6e3ee4b8a46d75bd"
 
 RULES = [
     ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -102,13 +108,19 @@ def excused(line, rule):
     return bool(m) and rule in [r.strip() for r in m.group(1).split(",")]
 
 
+def published_email(path, address):
+    return (path.replace(os.sep, "/") in PUBLISHED_EMAIL_FILES
+            and hashlib.sha256(address.lower().encode()).hexdigest() == PUBLISHED_EMAIL_SHA256)
+
+
 def check_text(path, text, deny, findings):
     for no, line in enumerate(text.splitlines(), 1):
         hits = []
         for ip in private_ipv4(line):
             hits.append(("private-ip", ip))
         for m in EMAIL.finditer(line):
-            if not EMAIL_OK.search(m.group(1)) and not NOREPLY.match(m.group(0)):
+            if (not EMAIL_OK.search(m.group(1)) and not NOREPLY.match(m.group(0))
+                    and not published_email(path, m.group(0))):
                 hits.append(("email", m.group(0)))
         for rule, rx in RULES:
             m = rx.search(line)
