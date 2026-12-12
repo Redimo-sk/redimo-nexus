@@ -52,6 +52,26 @@ def available():
         return False
 
 
+
+def installation_ready():
+    """Check that the pinned SDK imports in the worker's isolated Python mode."""
+    if not available():
+        return False
+    check = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from cerebras.cloud.sdk import Cerebras, DefaultHttpxClient"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-IBS", "-c", check, str(ROOT)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, timeout=10, check=False,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _worker():
     sys.path.insert(0,str(ROOT))
     from cerebras.cloud.sdk import Cerebras, DefaultHttpxClient
