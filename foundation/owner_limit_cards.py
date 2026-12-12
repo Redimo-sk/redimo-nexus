@@ -58,6 +58,10 @@ def _selected(row):
             and row['bound_at'] <= stamp <= received <= row['now_utc'] < _expires(row))
 
 
+def _terminal(key):
+    return (key.provider, key.mode, key.method) == ('claude', 'subscription', 'claude_manager_terminal')
+
+
 def _bindings(cur, uid):
     thread = require_active_owner(cur)
     rows = []
@@ -69,8 +73,20 @@ def _bindings(cur, uid):
             continue
         key = Selection(uid, thread, r['provider_key'], r['connection_id'], r['generation'],
                         r['seat_id'], r['agent_key'], r['access_mode'], r['access_method'])
+        if _terminal(key):
+            # Local attestation only. Re-check the same holder on scope polling
+            # and before delivery, including replacement under the same CID.
+            import claude_connection as seats
+            try:
+                doc = seats.lease(key.connection, uid, stored=True)
+                r['_terminal_binding'] = seats.usage_binding(doc)
+                r['_terminal_until'] = doc['expires']
+            except (seats.Unavailable, OSError, KeyError, TypeError, ValueError):
+                continue
         active[key] = r
-    return thread, active
+    # Even rejected or duplicate selections reserve their connection IDs.
+    # A K9 list entry without a target must not recreate one as a standalone card.
+    return thread, active, set(counts)
 
 
 def _api_accounts(list_accounts):
@@ -123,7 +139,7 @@ def _api_authorized(key, row, accounts):
             and type(target.get('agent_id')) is int and target['agent_id'] == row.get('agent_id'))
 
 
-def _api_services(accounts, current, services):
+def _api_services(accounts, reserved, services):
     if not accounts:
         return
     from gemini_limits import from_owner_list
@@ -133,7 +149,7 @@ def _api_services(accounts, current, services):
         target = a['target']
         # The account generation is never the selection generation. A K9 label is
         # a connection alias only. A matching name is never a membership proof.
-        if target is not None or any(k.connection == cid for k in current):
+        if target is not None or cid in reserved:
             continue
         label = a['label']
         if not isinstance(label,str) or not label.strip() or '@' in label or len(label)>90:
@@ -146,14 +162,17 @@ def _api_services(accounts, current, services):
             services.append(service)
 
 
-def _lease(active, accounts):
+def _lease(active, accounts, reserved):
     # A heartbeat does not prolong the lifetime of an already-rendered private sample.
     material = sorted((k.provider, k.connection, k.generation, k.method, k.mode, k.seat,
                        k.agent, k.uid, k.thread, str(row['bound_at']), row.get('calendar_id'),
-                       row.get('manual_event')) for k, row in active.items())
-    digest = sha256(json.dumps([material, accounts], sort_keys=True).encode()).hexdigest()
+                       row.get('manual_event'), row.get('_terminal_binding')) for k, row in active.items())
+    digest = sha256(json.dumps([material, accounts, sorted(reserved.intersection(accounts))], sort_keys=True).encode()).hexdigest()
     seconds = min(((_expires(row) - row['now_utc']).total_seconds()
                    for row in active.values()), default=120)
+    for key, row in active.items():
+        if _terminal(key):
+            seconds = min(seconds, row['_terminal_until'] - time.time())
     return dict(revision=digest, ttl_ms=max(0, int(seconds * 1000)))
 
 
@@ -358,9 +377,9 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
     if not authorized():
         raise InactiveOwner()
     with store.cursor(read_committed=True) as cur:
-        thread, initial = _bindings(cur, uid)
+        thread, initial, reserved = _bindings(cur, uid)
         if check_only:
-            return _lease(initial, accounts)
+            return _lease(initial, accounts, reserved)
         native = defaultdict(list)
         for provider, load in (
             ('grok', lambda: overview.grok_limits.studio_services(cur, include_registration=True)),
@@ -416,13 +435,15 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
         if require_active_owner(cur) != thread or not authorized():
             raise InactiveOwner()
         readings = _readiness(cur, thread)
-        current_thread, current = _bindings(cur, uid)
+        current_thread, current, final_reserved = _bindings(cur, uid)
         if current_thread != thread or not authorized():
             raise InactiveOwner()
     services, selected = [], {}
     for key, candidates in delivered.items():
         row = current.get(key)
         if not row or row['bound_at'] != initial[key]['bound_at'] or not _api_authorized(key, row, accounts):
+            continue
+        if _terminal(key) and row['_terminal_binding'] != initial[key]['_terminal_binding']:
             continue
         valid = []
         for candidate in candidates:
@@ -433,6 +454,9 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
             except (TypeError, KeyError, ValueError, OverflowError):
                 continue
         if not valid:
+            if _terminal(key):
+                # No live roster/report or a revoked lease cannot authorize a fallback.
+                continue
             service = _fallback(key, row, readings[key.connection, key.agent])
             if valid_service(service):
                 valid.append(service)
@@ -440,7 +464,7 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
         services.extend(s for s in valid if counts[_address(s)] == 1)
         selected[key.connection] = row
     subscriptions = _groups(services, selected, groups)
-    _api_services(accounts, current, services)
+    _api_services(accounts, reserved | final_reserved, services)
     limits = dict(version=3, services=services, subscriptions=subscriptions)
     return dict(provider_limits=limits, provider_agents=overview._agent_records(list(selected.values()),services),
-                lease=_lease(current, accounts))
+                lease=_lease(current, accounts, final_reserved))

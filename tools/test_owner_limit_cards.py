@@ -206,6 +206,49 @@ class Private(unittest.TestCase):
         with self.assertRaises(cards.InactiveOwner):
             self.read(list_accounts=lambda:next(answers))
 
+    def test_denied_selected_k9_is_not_a_standalone_account(self):
+        row = self.add('qwen', 'api', 'qwen_vault_api')
+        # Broker.view on R6f returns a connection_id and no target object.
+        item = dict(provider='qwen', access_method='qwen_vault_api', state='ready',
+                    generation=44, label='Demo', account_id=str(UUID(int=20)),
+                    connection_id=row['connection_id'])
+        def read(**kwargs):
+            return self.read(list_accounts=lambda: (200, {'accounts':[item]}), **kwargs)
+        baseline = read()
+        self.assertEqual(len(baseline['provider_agents']), 1)
+        self.cur.after = lambda: row.update(api_allowed=0)
+        denied = read()
+        self.assertEqual(denied['provider_limits']['services'], [])
+        self.assertEqual(denied['provider_agents'], [])
+        self.assertNotEqual(baseline['lease']['revision'], read(check_only=True)['revision'])
+        self.assertFalse(read()['provider_limits']['services'])
+        self.cur.after = None
+        row.update(api_allowed=1)
+        self.cur.after = self.cur.rows.clear
+        self.assertFalse(read()['provider_limits']['services'])
+
+    def test_claude_terminal_grant_is_checked_during_delivery_and_scope_poll(self):
+        import claude_connection as seats
+        row = self.add('claude', method='claude_manager_terminal')
+        doc = dict(uid=1001, connection=row['connection_id'], vault_version=1,
+                   mount_id=12, account_pin='a'*64, expires=self.stamp + 75)
+        service = dict(provider_id='claude', connection_id=row['connection_id'],
+                       connection_label='Demo', access_mode='subscription', service_id='claude-code',
+                       service_label='Claude Code', connection_state='connected', windows=[])
+        with patch.object(cards.overview, '_claude_services', return_value=[service]) as load, \
+                patch.object(seats, 'lease', return_value=doc) as local:
+            snapshot = self.read()
+            self.assertEqual(len(snapshot['provider_agents']), 1)
+            self.assertTrue(0 < snapshot['lease']['ttl_ms'] <= 75000)
+            self.cur.after = lambda: doc.update(mount_id=13)
+            self.assertFalse(self.read()['provider_limits']['services'])
+            self.assertNotEqual(snapshot['lease']['revision'], self.read(check_only=True)['revision'])
+            local.side_effect = seats.Unavailable('withdrawn')
+            load.reset_mock()
+            self.assertFalse(self.read()['provider_agents'])
+            load.assert_not_called()
+            local.assert_called_with(row['connection_id'], 1001, stored=True)
+
     def test_k9_target_is_not_account_generation(self):
         r=self.add('gemini','api','gemini_vault_api')
         r['agent_id']=11
