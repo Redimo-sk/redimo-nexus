@@ -471,6 +471,27 @@ class QuotaTest(unittest.TestCase):
         self.assertNotIn(b"ucet-7Q2Z", self.fx.journal())
         self.assertTrue(gone(self.fx.cli_pids()[0]))
 
+    def test_optional_plan_uses_same_profile_and_rechecks_assignment(self):
+        self.signed_in()
+        binding = (1, 2, 3, 4, 5)
+        with mock.patch.object(self.fx.handler, "plan_binding", return_value=binding) as lookup:
+            reply = read_json(ask(self.fx, "kvota_plan"))
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(set(reply), {"window", "observed_at_ms", "end_ms", "plan"})
+        self.assertEqual(reply["plan"], "SuperGrok")
+        self.assertEqual(self.fx.lines("agent_home"), [str(self.fx.auth().parent.parent)])
+        self.assertNotIn("SuperGrok", self.out.getvalue())
+        with mock.patch.object(self.fx.handler, "plan_binding", side_effect=[binding, (9, 2, 3, 4, 5)]):
+            self.assertEqual(read_json(ask(self.fx, "kvota_plan")), {"error": "neplatne_spojenie"})
+
+    def test_optional_plan_drops_untrusted_labels_but_preserves_quota(self):
+        base = {"window": None, "observed_at_ms": 5, "end_ms": None}
+        reply = L.HolderLogin.quota_reply(dict(base, plan="someone@example.invalid"), include_plan=True)
+        self.assertEqual(reply, base)
+        from grok_billing import subscription_plan
+        self.assertEqual(subscription_plan({"subscriptionTier": "SuperGrok"}), "SuperGrok")
+        self.assertIsNone(subscription_plan({"subscriptionTier": "SuperGrok", "subscription_tier": "Ultra"}))
+
     def test_foreign_connection_is_refused_and_starts_nothing(self):
         self.signed_in()
         other = "aaaaaaaa-bbbb-4ccc-8ddd-000000000076"

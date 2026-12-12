@@ -21,6 +21,7 @@ if os.name == 'nt':
 import test_meta_bridge as fixture
 import meta_subscription as sub
 import provider_observations as obs
+import owner_overview
 
 m = fixture.m
 empty = {'version': 3, 'services': []}
@@ -83,10 +84,26 @@ def run():
             slots[s.connection_id] = holder
             return s
         a, b = create(11, 'a'), create(22, 'b')
-        def resolve(selected):
+        looked_up = []
+        def lookup(selected):
+            looked_up.append(selected)
             return slots.get(selected.connection_id)
-        def read(selected):
-            return m.owner_limits_v3(selected, resolve)
+
+        def row(selected):
+            return dict(connection_id=selected.connection_id, generation=selected.generation,
+                        agent_key=selected.agent, seat_id=selected.seat, access_mode=selected.mode,
+                        access_method=selected.method, identity_ok=True, api_allowed=False)
+
+        scope = {('meta', selected.connection_id): row(selected) for selected in (a, b)}
+
+        def read(selected, owner_scope=scope, get_holder=lookup):
+            resolver = m.owner_limits_resolver(selected, get_holder)
+            services = owner_overview._meta_services(owner_scope, selected.thread, resolver)
+            return {'version': 3, 'services': services}
+
+        assert slots[a.connection_id].connection == a.connection_id
+        assert slots[b.connection_id].connection == b.connection_id
+        assert owner_overview._meta_services(scope, a.thread, None) == []
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             both = list(pool.map(read, [a, b]))
         gate = None
@@ -97,8 +114,17 @@ def run():
             assert [v['value'] for v in service['windows']] == [expected, 0]
             assert all(v['scope']['connection_id'] == select.connection_id for v in service['windows'])
         n = len(seen)
+        assert looked_up.count(a) == looked_up.count(b) == 2
+        before = len(looked_up)
         assert read(replace(a, generation=999)) == empty
-        assert m.owner_limits_v3(a, lambda _: slots[b.connection_id]) == empty
+        assert read(a, {('meta', b.connection_id): row(b)}) == empty
+        assert m.owner_limits_resolver(a, lookup)((row(a), row(a))) is None
+        api = replace(a, mode='api', method='meta_vault_api')
+        assert m.owner_limits_resolver(api, lookup)((row(api),)) is None
+        assert len(looked_up) == before
+        _, current = m.owner_limits_resolver(a, lookup)((row(a),))
+        assert current(b) is None and len(looked_up) == before
+        assert read(a, get_holder=lambda _: slots[b.connection_id]) == empty
         assert obs.collect('meta', 'subscription')['status'] == 'unavailable'
         assert len(seen) == n
         store.denied_identity = set()

@@ -85,7 +85,7 @@ class FakeLauncher:
                 except ValueError:
                     continue
                 self.asked.append(req)
-                if req.get("op") == "kvota":
+                if req.get("op") in ("kvota", "kvota_plan"):
                     answer = self.quota()
                 elif req.get("op") == "stav":
                     answer = {"stav": "OVERENE", "dovod": "fixture"}
@@ -258,7 +258,7 @@ def run(prefix):
                              grok_state(roster_c)), flush=True)
                     check(s is not None and s.generation == cid and s.confirmed_action,
                           "control: takeover of the same CID")
-                    check(any(r.get("op") == "kvota" and r.get("connection") == cid for r in launcher.asked),
+                    check(any(r.get("op") == "kvota_plan" and r.get("connection") == cid for r in launcher.asked),
                           "control: the console asked the launcher 'kvota' for the CID", launcher.asked)
                     check(seat_windows(cid).startswith("0:"), "control: no seat_limit_window row", seat_windows(cid))
                     check(rc and all(a["quota"] == "unknown" and "quota_unknown" in a["reasons"] and not a["dispatchable"]
@@ -273,7 +273,7 @@ def run(prefix):
                           "fixture window has the shape of grok_billing.included_window", window)
                     launcher.asked.clear()
                     launcher.quota = lambda: {"window": window, "observed_at_ms": time.time_ns() // 1_000_000,
-                                              "end_ms": end_ms}
+                                              "end_ms": end_ms, "plan": "SuperGrok"}
                     ob.dispatch.sessions.clear()
                     roster = ob.roster()
                     rows = readiness(store)
@@ -281,7 +281,7 @@ def run(prefix):
                     print("EVIDENCE live: windows=%s readiness=%s public=%s"
                           % (seat_windows(cid), [(a["quota"], a["state"], a["reasons"]) for a in rows],
                              grok_state(roster)), flush=True)
-                    check([r for r in launcher.asked if r.get("op") == "kvota"] == [{"op": "kvota", "connection": cid}],
+                    check([r for r in launcher.asked if r.get("op") == "kvota_plan"] == [{"op": "kvota_plan", "connection": cid}],
                           "exactly one 'kvota' request with the CID", launcher.asked)
                     got = seat_windows(cid)
                     check(got.startswith("1:credits/12.5/device_app/"),
@@ -318,12 +318,38 @@ def run(prefix):
                     check(private['lease']['revision'] == owner_limit_cards.snapshot(
                         store, os.getuid(), ob, lambda: True, check_only=True)['revision'],
                         "scope probe keeps the same authorization")
-                    check([r for r in launcher.asked if r.get("op") == "kvota"] == [{"op": "kvota", "connection": cid}],
-                          "reading the owner producer makes no extra launcher call")
+                    import owner_overview
+                    projection = owner_overview.snapshot(store, os.getuid())
+                    services = [v for v in projection["provider_limits"]["services"] if v["provider_id"] == "grok"]
+                    card, = services
+                    check(projection["provider_limits"]["version"] == 3 and card["connection_id"] == cid
+                          and card["connection_state"] == "connected"
+                          and card["context"]["plan"] == {"name": "SuperGrok"},
+                          "V3 owner snapshot projects the provider plan of the exact selected holder")
+                    check(card["windows"][0]["resets_at"].endswith(".456Z")
+                          and not any(f["id"].startswith("nexus.billing.")
+                                      for f in card["context"].get("facts", ())),
+                          "V3 retains exact included window without inferring subscription payment")
+                    check(grok_holder_login.holder_plan(str(uuid.uuid4()),
+                          int(datetime.fromisoformat(card["context"]["measured_at"]).timestamp() * 1000)) is None,
+                          "the cached plan is unavailable to another connection")
+                    check([r for r in launcher.asked if r.get("op") == "kvota_plan"]
+                          == [{"op": "kvota_plan", "connection": cid}],
+                          "rendering the card does not invoke the holder launcher again")
                     s = ob.dispatch.sessions.get("grok")
                     check(s is not None and s.generation == cid and selected() == sel0 == f"{cid}/grok_device"
                           and connections() == conns0, "4. CID, selection and connections unchanged",
                           (selected(), connections()))
+                    with store.cursor() as cur:
+                        agent_readiness.transition(cur, "grok", "subscription", "grok_device", None)
+                    check(selected() == "-", "owner revocation clears the selected connection")
+                    ended = owner_overview.snapshot(store, os.getuid())
+                    after = owner_limit_cards.snapshot(store, os.getuid(), ob, lambda: True)
+                    check(not after['provider_agents'] and not after['provider_limits']['services']
+                          and private['lease']['revision'] != after['lease']['revision'],
+                          "private cards and selection revision follow revocation")
+                    check(not any(v["provider_id"] == "grok" for v in ended["provider_limits"]["services"]),
+                          "the owner snapshot immediately withdraws the plan when authorization is lost")
             finally:
                 if launcher:
                     launcher.close()

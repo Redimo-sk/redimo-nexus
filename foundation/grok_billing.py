@@ -94,6 +94,20 @@ def included_window(result, now):
     return {"kind": "credits", "used_pct": float(used_pct), "resets_at": int(end), "source": "device_app"}
 
 
+PLAN_NAMES = frozenset((
+    "Free", "Plus", "Premium", "Super", "Ultra", "Teams", "Enterprise", "Hobby",
+    "Start", "Pro", "Pro+", "Teams Standard", "Teams Premium", "SuperGrok", "SuperGrok Heavy",
+))
+
+
+def subscription_plan(result):
+    # The pinned ACP and the newer upstream schema use different spellings.
+    tiers = [result[k] for k in ("subscription_tier", "subscriptionTier") if result.get(k) is not None]
+    if tiers and all(isinstance(tier, str) and tier in PLAN_NAMES and tier == tiers[0] for tier in tiers):
+        return tiers[0]
+    return None
+
+
 def billing_details(result, now):
     """Allowlisted context only. Never copy account IDs, history or arbitrary labels."""
     c = result.get("config")
@@ -125,10 +139,8 @@ def billing_details(result, now):
                        ("on_demand_enabled", result.get("on_demand_enabled"))):
         if type(value) is bool:
             out[key] = value
-    tier = result.get("subscription_tier")
-    if isinstance(tier, str) and tier in (
-        "Free", "Plus", "Premium", "Super", "Ultra", "Teams", "Enterprise", "Hobby",
-        "Start", "Pro", "Pro+", "Teams Standard", "Teams Premium", "SuperGrok", "SuperGrok Heavy"):
+    tier = subscription_plan(result)
+    if tier is not None:
         out["plan"] = tier
     return out
 

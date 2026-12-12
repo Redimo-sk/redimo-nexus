@@ -89,7 +89,12 @@ def _v2(service, row, duplicate, include_registration):
         return service
     from grok_account import cached_limit_details
     cid = service['connection_id']
-    d = cached_limit_details(cid, _milliseconds(stamp))
+    measured_ms = _milliseconds(stamp)
+    d = cached_limit_details(cid, measured_ms)
+    if d is None:
+        from grok_holder_login import holder_plan
+        plan = holder_plan(cid, measured_ms)
+        d = {'plan': plan} if plan is not None else None
     if not d:
         return service
     ref = 'grok.' + cid + '.' + stamp.strftime('%Y%m%dT%H%M%S%f')

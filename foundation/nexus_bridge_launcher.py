@@ -24,7 +24,7 @@ Exception (R6a.2, Grok launcher only): a separate socket LOGIN_SOCKET (0660, gro
 service and this registrar) serves the console's Grok device login and sign-in state of the configured holder's
 persistent profile. Before anything is read, the peer must have exactly the uid of CONSOLE_ACCOUNT, resolved once
 at start. One request per connection: one JSON line of at most 512 B within about 2 s, exactly {"op", "connection"}
-with op "login", "stav" or (R6a3c) "kvota"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
+with op "login", "stav", "kvota" or Grok-only "kvota_plan"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
 only from this configuration; the request only has to name the configured connection exactly. The helper
 R6a-CX: a holder object with "provider": "codex" is the Codex profile of the same holder (slot "<name>+codex"); it uses
 the same registrar, starter (bridge_grok_start.py) and helper with the provider in their setup, and the database
@@ -39,7 +39,7 @@ selected and bound in the console card, on the system thread "REDIMO Nexus". Wit
 (no_assignment, holder_waiting is logged once); when bridge_grok_holder names another holder it takes no work and
 logs holder_mismatch. The login path accepts only the connection currently assigned to that holder. A Grok launcher
 with no Grok holder at all stays idle (launcher_idle) instead of exiting with config_empty.
-R6a3c "kvota": only for the configured connection and only while its holder is OVERENE; at most one measurement
+Grok quota: only for the configured connection and only while its holder is OVERENE; at most one measurement
 per holder (a concurrent request gets "prebieha"); the helper ends after QUOTA_SECONDS. The reply is exactly
 {"window", "observed_at_ms", "end_ms"} (Codex holder: {"windows", "observed_at"}) or {"error": "nepripravene"|
 "neplatne_spojenie"|"prebieha"|"vyprsalo"|"zlyhanie"}; the journal gets the code only, never a value.
@@ -615,7 +615,7 @@ def read_request(conn, seconds=LOGIN_READ_SECONDS, limit=LOGIN_REQUEST):
     except (UnicodeError, ValueError):
         raise LoginRefused('denied') from None
     if (rest or not isinstance(request, dict) or set(request) != {'op', 'connection'}
-            or request['op'] not in ('login', 'stav', 'kvota') or not isinstance(request['connection'], str)
+            or request['op'] not in ('login', 'stav', 'kvota', 'kvota_plan') or not isinstance(request['connection'], str)
             or not reg.valid_uuid(request['connection'])):
         raise LoginRefused('denied')
     return request['op'], request['connection']
@@ -754,12 +754,29 @@ class HolderLogin:
                 self.states[(name, cid)] = (cached_at, reply)
         return reply
 
-    def quota(self, cid):
+    @staticmethod
+    def plan_binding(name, cid):
+        """Check the registrar's current durable assignment, even for pinned configurations."""
+        try:
+            item = reg.grok_assignment(unix_login(name))
+        except Exception:
+            raise LoginRefused('neplatne_spojenie') from None
+        if not item or item['connection'] != cid or item['mode'] != 'subscription':
+            raise LoginRefused('neplatne_spojenie')
+        return item['generation'], item['owner'], item['project'], item['thread'], item['agent']
+
+    def quota(self, cid, *, include_plan=False):
         """R6a3c: one live measurement of the holder's included Grok window; only allowlisted values leave."""
         try:
             name = self.holder(cid)
         except LoginRefused as refused:
             raise LoginRefused('neplatne_spojenie' if str(refused) == 'nepripravene' else str(refused)) from None
+        provider = self.cfg.grok[name].get('provider', 'grok')
+        if include_plan and provider != 'grok':
+            raise LoginRefused('denied')
+        binding = self.plan_binding(name, cid) if include_plan else None
+        with self.lock:
+            attempt = self.attempt.get(name)
         try:
             signed_in = self.state(name, cid)['stav'] == 'OVERENE'
         except LoginRefused:
@@ -772,7 +789,7 @@ class HolderLogin:
             self.measuring.add(name)
         child = None
         try:
-            child = self.start(name, 'kvota', cid)
+            child = self.start(name, 'kvota_plan' if include_plan else 'kvota', cid)
             try:
                 event = helper_line(child, QUOTA_SECONDS)
             except LoginRefused as refused:
@@ -781,10 +798,16 @@ class HolderLogin:
             stop(child)
             with self.lock:
                 self.measuring.discard(name)
-        return self.quota_reply(event, self.cfg.grok[name].get('provider', 'grok'))
+        if include_plan:
+            if self.plan_binding(name, cid) != binding:
+                raise LoginRefused('neplatne_spojenie')
+            with self.lock:
+                if self.attempt.get(name) != attempt:
+                    raise LoginRefused('nepripravene')
+        return self.quota_reply(event, provider, include_plan=include_plan)
 
     @staticmethod
-    def quota_reply(event, provider='grok'):
+    def quota_reply(event, provider='grok', *, include_plan=False):
         if set(event) == {'error'}:
             raise LoginRefused('vyprsalo' if event['error'] == 'vyprsalo' else 'zlyhanie')
         if provider == 'codex':
@@ -805,11 +828,20 @@ class HolderLogin:
             and window['kind'] == 'credits' and window['source'] == 'device_app'
             and type(window['used_pct']) in (int, float) and 0 <= window['used_pct'] <= 100
             and type(window['resets_at']) is int and 0 < window['resets_at'] < 253402300800)
-        if (set(event) != {'window', 'observed_at_ms', 'end_ms'} or not good_window
+        keys = {'window', 'observed_at_ms', 'end_ms'}
+        if include_plan and 'plan' in event:
+            keys.add('plan')
+        if (set(event) != keys or not good_window
                 or type(ms) is not int or not 0 < ms < 253402300800000
                 or not (end is None or (type(end) is int and 0 < end < 253402300800000))):
             raise LoginRefused('zlyhanie')
-        return {'window': window, 'observed_at_ms': ms, 'end_ms': end}
+        reply = {'window': window, 'observed_at_ms': ms, 'end_ms': end}
+        if 'plan' in keys:
+            from grok_billing import subscription_plan
+            plan = subscription_plan({'subscription_tier': event['plan']})
+            if plan is not None:
+                reply['plan'] = plan
+        return reply
 
     @staticmethod
     def verdict(event):
@@ -872,19 +904,19 @@ class HolderLogin:
                 if peer_uid(conn) != self.console_uid:
                     raise LoginRefused('denied')
                 op, cid = read_request(conn)
-                if op == 'kvota':
-                    reply = self.quota(cid)
+                if op in ('kvota', 'kvota_plan'):
+                    reply = self.quota(cid, include_plan=op == 'kvota_plan')
                 else:
                     name = self.holder(cid)
                     reply = self.login(name, cid, conn) if op == 'login' else self.state(name, cid)
             except LoginRefused as refused:
                 reply = {'error': str(refused)}
             except (ProviderStartError, RuntimeError, OSError, ValueError, KeyError) as problem:
-                reply = {'error': 'zlyhanie' if op == 'kvota' else 'nedostupne'}
+                reply = {'error': 'zlyhanie' if op in ('kvota', 'kvota_plan') else 'nedostupne'}
                 log('holder_login_unavailable', code=type(problem).__name__)
             # Codes and lengths only: never the link or the code.
             log('holder_login', op=op, holder=name,
-                result=reply.get('stav') or reply.get('error') or ('ok' if op == 'kvota' else None))
+                result=reply.get('stav') or reply.get('error') or ('ok' if op in ('kvota', 'kvota_plan') else None))
             try:
                 conn.sendall((json.dumps(reply) + '\n').encode('ascii'))
             except OSError:

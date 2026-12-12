@@ -186,6 +186,11 @@ class MetaLink:
             os.close(self._fd)
             raise
 
+    @property
+    def connection(self):
+        """Keep the message cursor bound to this holder's authorized connection."""
+        return self.selection.connection_id
+
     def _check(self, work):
         s = self.selection
         if self._closed or self._stopping.is_set() or (self.bridge.connection, self.bridge.session) != (s.connection_id, s.session):
@@ -342,3 +347,34 @@ def owner_limits_v3(expected, current_link):
     if current_link(expected) is not link or link.selection != expected:
         return empty
     return snapshot
+
+
+def owner_limits_resolver(selected, lookup_current):
+    """Build the Meta producer callback for one server-selected K7 lease.
+
+    The console provides the exact dispatch Selection and an authoritative lookup
+    for the current owner. On each call lookup_current must check the owner grant
+    and lease and return the existing MetaLink or None. It must not open a holder.
+    """
+    if not isinstance(selected, Selection):
+        raise ValueError('invalid_meta_selection')
+
+    def current_link(expected):
+        if expected != selected:
+            return None
+        return lookup_current(selected)
+
+    def resolve(eligible):
+        rows = [row for row in eligible if row['connection_id'] == selected.connection_id]
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        if (row['generation'], row['agent_key'], row['seat_id'], row['access_mode'],
+                row['access_method']) != (selected.generation, selected.agent, selected.seat,
+                                          selected.mode, selected.method):
+            return None
+        if not row['identity_ok'] or (selected.mode == 'api' and not row['api_allowed']):
+            return None
+        return selected, current_link
+
+    return resolve
