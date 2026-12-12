@@ -1093,6 +1093,10 @@ html[data-theme=hc] #nx-checklist-trigger {background:Canvas; color:ButtonText; 
     color: var(--studio-title, var(--ink));
     font-weight: var(--rd-optics-heading-weight, var(--rd-weight-semibold));
   }
+  body.nexus-console .nx-agent-readiness > div > article > button:has(+ button) {
+    margin-inline-end: var(--rd-control-gap);
+    margin-block-end: var(--rd-control-gap);
+  }
   body.nexus-console .nx-limits-grid { gap: var(--rd-space-sm); }
   body.nexus-console .nx-limits-card { padding: var(--rd-space-sm) var(--rd-agenda-padding); }
   body.nexus-console .nx-limits :is(.nx-limits-byline,.nx-limits-footer,.nx-limits-facts,
@@ -1103,6 +1107,9 @@ html[data-theme=hc] #nx-checklist-trigger {background:Canvas; color:ButtonText; 
 }
 @supports (backdrop-filter: blur(1px)) {
   @media screen and (min-width: 900px) and (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+    html:not([data-theme=hc]) body.nexus-console :is(.nx-limits-card,.nx-agent-readiness > div > article) {
+      background-color: var(--rd-reading-pane, var(--sheet));
+    }
     html:not([data-theme=hc]) body.nexus-console :is(.nx-agent-card,dialog.nx-wizard) {
       background-color: var(--rd-reading-pane, var(--sheet));
       backdrop-filter: blur(var(--rd-space-md));
