@@ -9,6 +9,7 @@ import queue
 import struct
 import subprocess
 import shutil
+import socket
 import threading
 import provider_prepare
 import time
@@ -21,6 +22,47 @@ FILES = ("config.json","model.bin","tokenizer.json","vocabulary.json","preproces
 
 LEGACY = Path("/opt/redimo-nexus-speech")
 MANAGED = Path("/opt/redimo-nexus/providers/speech-sk")
+# P8 R6c (12. 12. 2026): the installed service reaches its recognizer only through this socket; systemd starts the
+# worker with its own account, no supplementary groups, no capabilities and no network (redimo-nexus-speech@.service).
+SOCKET = Path("/run/redimo-nexus-speech.sock")
+
+
+class SocketWorker:
+    """One worker behind redimo-nexus-speech.socket, used like the earlier child process: the connection is its input
+    and output, closing it ends the worker."""
+
+    def __init__(self, path, deadline):
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(max(0.1, deadline-time.monotonic()))
+            connection.connect(str(path))
+            connection.settimeout(None)
+        except BaseException:
+            connection.close()
+            raise
+        self.connection = connection
+        self.stdin = connection.makefile("wb")
+        self.stdout = connection.makefile("rb")
+        self.returncode = None
+
+    def ended(self):
+        if self.returncode is None:
+            self.returncode = 0
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        if self.returncode is None:
+            self.returncode = -9
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def wait(self, timeout=None):
+        self.connection.close()
+        return self.returncode
 
 
 def managed_installed():
@@ -31,8 +73,11 @@ def managed_installed():
 
 
 class Dictation:
-    def __init__(self, runtime=None, model=None):
+    def __init__(self, runtime=None, model=None, socket_path=None):
         self.runtime, self.model = runtime, model
+        # The service (no arguments) always uses the socket, never a child process. A given runtime without a socket
+        # starts the worker directly (development and tests).
+        self.socket = socket_path if socket_path is not None else (SOCKET if runtime is None else None)
         self.lock = threading.Lock()
         self.busy = threading.Lock()
         self.identity = None
@@ -64,6 +109,9 @@ class Dictation:
 
     def start(self, deadline):
         self.stop()
+        if self.socket is not None:
+            self.spawned(SocketWorker(self.socket, deadline), deadline)
+            return
         # No tokens or provider environment inherited by the worker.
         env = {k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","LANG") if k in os.environ}
         env.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1",
@@ -72,11 +120,18 @@ class Dictation:
         process = subprocess.Popen([str(runtime),"-I",str(Path(__file__).with_name("speech_worker.py")),
                                     "serve",str(model)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL,env=env,close_fds=True)
+        self.spawned(process, deadline)
+
+    def spawned(self, process, deadline):
         replies = queue.Queue()
 
         def read():
-            for line in process.stdout:
-                replies.put(line)
+            try:
+                for line in process.stdout:
+                    replies.put(line)
+            except (OSError,ValueError):
+                pass
+            getattr(process, "ended", lambda: None)()
             replies.put(None)
         threading.Thread(target=read,daemon=True).start()
         self.process, self.replies = process, replies

@@ -188,6 +188,7 @@ def system_changes(old_sums, new_sums):
 INSTALLED_AS = {
     "redimo-nexus-github-worker.service": "etc/systemd/system/redimo-nexus-github@.service",
     "redimo-nexus-prepare-worker.service": "etc/systemd/system/redimo-nexus-prepare@.service",
+    "redimo-nexus-speech-worker.service": "etc/systemd/system/redimo-nexus-speech@.service",
     "redimo-nexus-owner-password-worker.service": "etc/systemd/system/redimo-nexus-owner-password@.service",
     "redimo-nexus-k9-worker.service": "etc/systemd/system/redimo-nexus-k9-worker@.service",
     "redimo-nexus-k9-worker.socket": "etc/systemd/system/redimo-nexus-k9-worker@.socket",

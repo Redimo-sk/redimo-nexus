@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Started by redimo-nexus-speech@.service for one connection (P8 R6c, 12. 12. 2026). The same recognizer as before:
+# the installed Slovak model, loaded once, then one recording per request until the console closes the connection.
+set -eu
+root=/opt/redimo-nexus-speech
+[ -e "$root" ] || [ -L "$root" ] || root=/opt/redimo-nexus/providers/speech-sk
+exec "$root/venv/bin/python" -I /opt/redimo-nexus/current/speech_worker.py serve "$root/model"

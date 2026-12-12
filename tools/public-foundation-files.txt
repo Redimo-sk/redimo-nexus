@@ -296,6 +296,7 @@ nexus-browser-login.sh
 nexus-menu.css
 nexus-menu.js
 nexus-pripojit
+nexus-speech-worker
 nexus.py
 nexus_backup.py
 nexus_mcp.py
@@ -389,6 +390,8 @@ redimo-nexus-provider-check.timer
 redimo-nexus-pty-control.service
 redimo-nexus-pty-control.socket
 redimo-nexus-pty.service
+redimo-nexus-speech-worker.service
+redimo-nexus-speech.socket
 redimo-nexus-task-core.service
 redimo-nexus-update.service
 redimo-nexus-update.timer
