@@ -47,7 +47,7 @@ class ReleaseClass(unittest.TestCase):
         self.assertEqual(release_class(SUMS, SUMS, UNITS, UNITS + [unit("0002", "contract")])["class"], 3)
 
     def test_system_files_are_class_3(self):
-        for name in ("redimo-nexus.service", "redimo-nexus-task-core.service", "x.timer", "x.socket", "lan-tls.conf"):
+        for name in ("redimo-nexus.service", "redimo-nexus-task-core.service", "x.timer", "x.socket", "redimo-nexus-speech.slice", "lan-tls.conf"):
             v = release_class(SUMS, changed(**{name: B}), UNITS, UNITS)
             self.assertEqual(v["class"], 3, name)
 
