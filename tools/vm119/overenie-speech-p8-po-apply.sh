@@ -34,7 +34,11 @@ grep -q "^0::$slice_cg/" "/proc/$pid/cgroup" || stop "worker $pid is not in the 
 status=/proc/$pid/status
 uid=$(awk '/^Uid:/{print $2}' "$status")
 [ "$uid" -ge 61184 ] && [ "$uid" -le 65519 ] || stop "worker uid $uid is not a dynamic user"
-[ -z "$(awk '/^Groups:/{$1="";print}' "$status" | tr -d ' ')" ] || stop "worker has supplementary groups"
+# systemd lists the primary group of a DynamicUser service as its only group (setgroups with that GID); any
+# other group is a supplementary group.
+gid=$(awk '/^Gid:/{print $2}' "$status")
+groups=$(awk '/^Groups:/{$1="";print}' "$status" | tr -s ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
+[ -z "$groups" ] || [ "$groups" = "$gid " ] || stop "worker has supplementary groups: $groups(gid $gid)"
 [ "$(awk '/^CapBnd:/{print $2}' "$status")" = 0000000000000000 ] || stop "worker capability bounding set not empty"
 [ "$(awk '/^NoNewPrivs:/{print $2}' "$status")" = 1 ] || stop "worker without NoNewPrivs"
 [ "$(awk '/^Seccomp:/{print $2}' "$status")" = 2 ] || stop "worker without seccomp filter"
