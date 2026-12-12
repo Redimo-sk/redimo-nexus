@@ -154,14 +154,45 @@ def _qwen_services(scope):
 
 
 def private_vault_snapshot(store, uid, onboarding, authorized, *, check_only=False,
-                           list_accounts=None):
-    """Project Qwen metadata only for the existing private, paired-owner route."""
+                           list_accounts=None, authorize_deepseek=None, grant_revision=None):
+    """Use only the existing private, paired-owner route. All hooks are server-side.
+
+    For wallet data the controller must supply both hooks. authorize_deepseek(key,
+    binding) checks the selected owner, grant and wallet attribution each time.
+    grant_revision() returns a non-secret local revision of the owner's grants,
+    changing on revocation, reissue and reassignment. It must not contact a provider.
+    Neither an API grant nor a successful probe is a wallet grant.
+    """
+    from hashlib import sha256
     from copy import copy
     import owner_limit_cards as cards
 
     qwen = ("qwen", "api", "qwen_vault_api")
-    if type(uid) is not int or uid <= 0 or not authorized():
-        raise InactiveOwner()
+    deepseek = ("deepseek", "api", "deepseek_vault_api")
+    enabled = callable(authorize_deepseek) and callable(grant_revision)
+
+    delivered = []
+
+    def revision():
+        if type(uid) is not int or uid <= 0 or not authorized():
+            raise InactiveOwner()
+        if not enabled:
+            return None
+        try:
+            value = grant_revision()
+        except Exception:
+            raise InactiveOwner() from None
+        if type(value) is not str or not value.strip() or len(value) > 128:
+            raise InactiveOwner()
+        return value
+
+    def permitted(key, binding):
+        try:
+            return authorize_deepseek(key, binding) is True
+        except Exception:
+            return False
+
+    initial = revision()
 
     def read_qwen(key):
         # The private handler has already matched one ready K9 account.
@@ -171,12 +202,30 @@ def private_vault_snapshot(store, uid, onboarding, authorized, *, check_only=Fal
         row = qwen_limits.service(key.connection, key.method, state="ready")
         return key, [dict(row, connection_state="connected", generation=key.generation)]
 
+    def read_deepseek(key):
+        if (not enabled or (key.provider, key.mode, key.method) != deepseek or key.uid != uid):
+            return key, []
+        import deepseek_limits
+        binding = deepseek_limits.Binding(key.connection, key.generation, key.method)
+
+        def current(candidate):
+            return (candidate == binding and revision() == initial
+                    and permitted(key, binding) and revision() == initial)
+
+        service = deepseek_limits.read_selected_k9_v3(binding, connected=True, authorize=current)
+        if service is None:
+            return key, []
+        delivered.append((key, binding))
+        return key, [service]
+
     # Overlay readers only for this request. Never replace a live reader or mutate
     # the dispatcher's state. The private handler checks the K9 and SQL scope twice.
     dispatch = onboarding.dispatch
     original = dict(dispatch.owner_card_sources)
     readers = original.copy()
     readers.setdefault(qwen, read_qwen)
+    if enabled:
+        readers.setdefault(deepseek, read_deepseek)
     local = copy(onboarding)
     local.dispatch = copy(dispatch)
     local.dispatch.owner_card_sources = readers
@@ -186,6 +235,14 @@ def private_vault_snapshot(store, uid, onboarding, authorized, *, check_only=Fal
     if (dispatch is not onboarding.dispatch or live.keys() != original.keys()
             or any(live.get(k) is not v for k, v in original.items())):
         raise InactiveOwner()
+    if not enabled:
+        return result
+    if revision() != initial:
+        raise InactiveOwner()
+    if delivered and (not all(permitted(k, b) for k, b in delivered) or revision() != initial):
+        raise InactiveOwner()
+    lease = result if check_only else result["lease"]
+    lease["revision"] = sha256(json.dumps([lease["revision"], initial]).encode()).hexdigest()
     return result
 
 

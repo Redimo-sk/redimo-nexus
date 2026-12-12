@@ -23,7 +23,7 @@ import k9_protocol as wire
 import local_vault
 
 PROBE_PROMPT = 'Reply with the single word OK.'
-LIMITS = {'probe': 60, 'work': 300}
+LIMITS = {'probe': 60, 'work': 300, 'balance': 20}
 MAX_OUTPUT = 262144
 MAX_PROMPT = 600000
 
@@ -104,9 +104,14 @@ class Worker:
         account = wire.identifier(data.get('account_id'))
         ticket = wire.identifier(data.get('ticket'))
         model = data.get('model')
+        if action == 'balance':
+            wire.require(self.provider == 'deepseek' and model == '' and
+                         set(data) == {'action', 'account_id', 'ticket', 'connection_id', 'model'})
         wire.require(model == '' or (isinstance(model, str) and wire.MODEL.fullmatch(model)))
         if action == 'probe':
             prompt, connection = PROBE_PROMPT, ''
+        elif action == 'balance':
+            prompt, connection = '', wire.identifier(data.get('connection_id'))
         else:
             prompt, connection = data.get('prompt'), wire.identifier(data.get('connection_id'))
             wire.require(isinstance(prompt, str) and 1 <= len(prompt) <= MAX_PROMPT)
@@ -120,7 +125,8 @@ class Worker:
         consumed = False
         try:
             wire.require(len(fields) == 6 and fields[2] == self.principal and fields[3] == self.provider
-                         and fields[4] in self.methods and fields[5] == account, 'unavailable')
+                         and fields[4] in self.methods and fields[5] == account
+                         and (action != 'balance' or fields[4] == 'deepseek_vault_api'), 'unavailable')
             key = local_vault.read_lease(ref)
         except (local_vault.VaultError, OSError, ValueError, KeyError, TypeError):
             key = None
