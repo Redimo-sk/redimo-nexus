@@ -760,10 +760,12 @@ class HolderLogin:
         try:
             item = reg.grok_assignment(unix_login(name))
         except Exception:
-            raise LoginRefused('neplatne_spojenie') from None
-        if not item or item['connection'] != cid or item['mode'] != 'subscription':
+            return None
+        if item is None:
+            return None
+        if item['connection'] != cid:
             raise LoginRefused('neplatne_spojenie')
-        return item['generation'], item['owner'], item['project'], item['thread'], item['agent']
+        return item['mode'], item['generation'], item['owner'], item['project'], item['thread'], item['agent']
 
     def quota(self, cid, *, include_plan=False):
         """R6a3c: one live measurement of the holder's included Grok window; only allowlisted values leave."""
@@ -775,6 +777,10 @@ class HolderLogin:
         if include_plan and provider != 'grok':
             raise LoginRefused('denied')
         binding = self.plan_binding(name, cid) if include_plan else None
+        if include_plan and binding is None and self.cfg.grok[name]['connection'] != cid:
+            # Dynamic holders have no quota authorization without a current assignment.
+            raise LoginRefused('neplatne_spojenie')
+        read_plan = binding is not None and binding[0] == 'subscription'
         with self.lock:
             attempt = self.attempt.get(name)
         try:
@@ -789,7 +795,7 @@ class HolderLogin:
             self.measuring.add(name)
         child = None
         try:
-            child = self.start(name, 'kvota_plan' if include_plan else 'kvota', cid)
+            child = self.start(name, 'kvota_plan' if read_plan else 'kvota', cid)
             try:
                 event = helper_line(child, QUOTA_SECONDS)
             except LoginRefused as refused:
@@ -804,7 +810,7 @@ class HolderLogin:
             with self.lock:
                 if self.attempt.get(name) != attempt:
                     raise LoginRefused('nepripravene')
-        return self.quota_reply(event, provider, include_plan=include_plan)
+        return self.quota_reply(event, provider, include_plan=read_plan)
 
     @staticmethod
     def quota_reply(event, provider='grok', *, include_plan=False):

@@ -473,7 +473,7 @@ class QuotaTest(unittest.TestCase):
 
     def test_optional_plan_uses_same_profile_and_rechecks_assignment(self):
         self.signed_in()
-        binding = (1, 2, 3, 4, 5)
+        binding = ("subscription", 1, 2, 3, 4, 5)
         with mock.patch.object(self.fx.handler, "plan_binding", return_value=binding) as lookup:
             reply = read_json(ask(self.fx, "kvota_plan"))
         self.assertEqual(lookup.call_count, 2)
@@ -481,7 +481,50 @@ class QuotaTest(unittest.TestCase):
         self.assertEqual(reply["plan"], "SuperGrok")
         self.assertEqual(self.fx.lines("agent_home"), [str(self.fx.auth().parent.parent)])
         self.assertNotIn("SuperGrok", self.out.getvalue())
-        with mock.patch.object(self.fx.handler, "plan_binding", side_effect=[binding, (9, 2, 3, 4, 5)]):
+        with mock.patch.object(self.fx.handler, "plan_binding", side_effect=[binding, ("subscription", 9, 2, 3, 4, 5)]):
+            self.assertEqual(read_json(ask(self.fx, "kvota_plan")), {"error": "neplatne_spojenie"})
+
+    @staticmethod
+    def assignment(mode="subscription", generation=3, connection=CID):
+        return dict(mode=mode, generation=generation, connection=connection,
+                    owner=2, project=4, thread=5, agent=6)
+
+    def test_static_holder_without_plan_binding_keeps_legacy_window(self):
+        self.signed_in()
+        with mock.patch.object(L, "unix_login", return_value="holder"), mock.patch.object(L.reg, "grok_assignment") as assign:
+            for outcome in (None, OSError("fixture: registrar unavailable"), self.assignment(mode="api")):
+                with self.subTest(outcome=type(outcome)):
+                    if isinstance(outcome, Exception):
+                        assign.side_effect = outcome
+                    else:
+                        assign.side_effect = None
+                        assign.return_value = outcome
+                    reply = read_json(ask(self.fx, "kvota_plan"))
+                    self.assertEqual(set(reply), {"window", "observed_at_ms", "end_ms"})
+                    self.assertEqual(reply["window"]["used_pct"], 12.3)
+        self.assertEqual(self.fx.lines("calls").count("agent"), 3)
+
+    def test_dynamic_holder_requires_current_assignment_for_quota_and_plan(self):
+        self.signed_in()
+        self.fx.cfg.grok["holder"]["connection"] = None
+        with mock.patch.object(L, "unix_login", return_value="holder"), mock.patch.object(L.reg, "grok_assignment") as assign:
+            assign.return_value = self.assignment()
+            self.assertEqual(read_json(ask(self.fx, "kvota_plan"))["plan"], "SuperGrok")
+            assign.side_effect = [self.assignment(), self.assignment(), None]
+            self.assertEqual(read_json(ask(self.fx, "kvota_plan")), {"error": "neplatne_spojenie"})
+            assign.side_effect = None
+            assign.return_value = None
+            before = len(self.fx.helpers)
+            self.assertEqual(read_json(ask(self.fx, "kvota_plan")), {"error": "neplatne_spojenie"})
+            self.assertEqual(len(self.fx.helpers), before)
+
+    def test_static_holder_rejects_foreign_or_revoked_binding(self):
+        self.signed_in()
+        with mock.patch.object(L, "unix_login", return_value="holder"), mock.patch.object(L.reg, "grok_assignment") as assign:
+            assign.return_value = self.assignment(connection="aaaaaaaa-bbbb-4ccc-8ddd-000000000076")
+            self.assertEqual(read_json(ask(self.fx, "kvota_plan")), {"error": "neplatne_spojenie"})
+            self.assertEqual(self.fx.helpers, [])
+            assign.side_effect = [self.assignment(), None]
             self.assertEqual(read_json(ask(self.fx, "kvota_plan")), {"error": "neplatne_spojenie"})
 
     def test_optional_plan_drops_untrusted_labels_but_preserves_quota(self):
