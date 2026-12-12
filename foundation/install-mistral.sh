@@ -6,7 +6,12 @@ set -euo pipefail
 umask 022
 dest=/opt/redimo-nexus/providers/mistral-vibe-3.2.0
 base=/opt/redimo-nexus/providers
-[[ $# == 0 && $EUID == 0 && $(uname -m) == x86_64 ]] || exit 1
+wheelhouse=
+if (( $# )); then
+    [[ $# == 2 && $1 == --wheelhouse && -d $2 ]] || { echo "Usage: $0 [--wheelhouse DIRECTORY]" >&2; exit 2; }
+    wheelhouse=$(realpath -e -- "$2")
+fi
+[[ $EUID == 0 && $(uname -m) == x86_64 ]] || exit 1
 [[ $(/usr/bin/python3 -sE -c 'import sys; print(sys.version_info[:2])') == '(3, 12)' ]] || exit 1
 for dir in /opt /opt/redimo-nexus "$base"; do
     mkdir -p -- "$dir"
@@ -122,10 +127,40 @@ uvicorn==0.46.0 --hash=sha256:bbebbcbed972d162afca128605223022bedd345b7bc7855ce6
 watchfiles==1.3.0 --hash=sha256:b5768b49e426fd5b550b012c866db347cdf15c398ef98dc557b6e6b72fa74cd1
 websockets==16.0 --hash=sha256:9b5aca38b67492ef518a8ab76851862488a478602229112c4b0d58d63a7a4d5c
 WHEEL_LOCK
-/usr/bin/python3 -I -m venv package
 # Each selected wheel hash is present in Mistral's v3.2.0 uv.lock, or is the
 # project's own published cp312 ABI3 Linux x86_64 wheel. No source build.
-env -i HOME="$stage/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PIP_CONFIG_FILE=/dev/null   "$stage/package/bin/python" -I -m pip --isolated install     --disable-pip-version-check --quiet --no-compile --no-deps --only-binary=:all:     --require-hashes --index-url https://pypi.org/simple -r requirements.txt
+source_args=(--index-url https://pypi.org/simple)
+if [[ -n $wheelhouse ]]; then
+    # Feed pip only the verified local wheels. Keep cache HTML and index settings out.
+    mkdir wheels
+    /usr/bin/python3 -I - "$wheelhouse" <<'PY'
+import hashlib
+from pathlib import Path
+import shutil
+import sys
+
+expected = {line.rsplit(" --hash=sha256:", 1)[1]
+            for line in Path("requirements.txt").read_text().splitlines()}
+for wheel in Path(sys.argv[1]).glob("*.whl"):
+    if wheel.is_symlink() or not wheel.is_file():
+        sys.exit("Invalid wheelhouse entry")
+    copy = Path("wheels") / wheel.name
+    shutil.copyfile(wheel, copy)
+    with copy.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest not in expected:
+        sys.exit("Unexpected or duplicate wheel")
+    expected.remove(digest)
+if expected:
+    sys.exit("Incomplete wheelhouse")
+PY
+    source_args=(--no-index --no-cache-dir --find-links "$stage/wheels")
+fi
+/usr/bin/python3 -I -m venv package
+env -i HOME="$stage/home" PATH=/usr/bin:/bin LANG=C.UTF-8 PIP_CONFIG_FILE=/dev/null \
+    "$stage/package/bin/python" -I -m pip --isolated install \
+    --disable-pip-version-check --quiet --no-compile --no-deps --only-binary=:all: \
+    --require-hashes "${source_args[@]}" -r requirements.txt
 cd package
 echo 'e62e7e397ef2e83196a155644d0130f07658884ade2f971975de0b69d7dda635  lib/python3.12/site-packages/vibe/_bin/vibe-rs' | sha256sum -c -
 env -i HOME="$stage/home" PATH="$stage/package/bin:/usr/bin:/bin" PYTHONDONTWRITEBYTECODE=1   bin/vibe --version | grep -Fx 'vibe 3.2.0'
