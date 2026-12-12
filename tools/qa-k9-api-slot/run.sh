@@ -35,8 +35,11 @@ python3 -IB - "$2" "$tmp/product" <<'PY'
 from pathlib import Path
 import hashlib,sys,tarfile
 out=Path(sys.argv[2])
-expected={name:digest for digest,name in (r.split('  ',1) for r in Path('BASE.sha256').read_text().splitlines())}
 with tarfile.open(sys.argv[1]) as archive:
+    revision=archive.pax_headers.get('comment')
+    index={'92fd8d29a29c7b6c5b261f84e2552f499f7bbfd0':'BASE.sha256',
+           'e6fb02901beedfccc871e9077a04401fbe32327e':'BASE-0092.sha256'}[revision]
+    expected={name:digest for digest,name in (r.split('  ',1) for r in Path(index).read_text().splitlines())}
     for member in archive:
         if member.name not in expected:
             continue
@@ -48,7 +51,7 @@ with tarfile.open(sys.argv[1]) as archive:
         f.write_bytes(data)
         f.chmod(0o700 if member.mode&0o111 else 0o600)
 assert not expected
-print('BASE 92fd8d29 verified')
+print('BASE',revision[:8],'verified')
 PY
 if [[ -n $3 ]]; then
   mkdir "$tmp/software"
@@ -85,8 +88,17 @@ for i in {1..80}; do if db -e 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep 
 db -e 'SELECT VERSION(),@@skip_networking'
 python3 -IB foundation/nexus_migrate.py apply --clean --socket "$q/s" --client "$B/bin/mariadb" >"$q/migrate" 2>&1 || { echo "Schema migration failed."; exit 1; }
 echo MIGRATED
+if [[ -f foundation/k9-model-change.sql ]]; then
+  old_scope=$(db nexus -e "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='k9_work_scope'")
+  [[ $old_scope == *,agent_id ]]
+fi
 db nexus < "$tmp/slot.sql"
 db nexus < "$tmp/slot.sql"
 echo INSTALLED-TWICE
+if [[ -n ${old_scope:-} ]]; then
+  new_scope=$(db nexus -e "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='k9_work_scope'")
+  [[ $new_scope = "$old_scope" ]]
+  echo PRESERVED-0092-COLUMNS
+fi
 sed -n '/^SET @terms=/,/^CALL readiness_bind_selected_managers();/p' tools/test-xai-account-lifecycle.sh | db nexus >/dev/null
 python3 -Bu "$tmp/test-slot.py" "$q/s"

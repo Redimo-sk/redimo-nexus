@@ -332,3 +332,426 @@ for role,statement,err in [('qak9','DELETE FROM k9_api_slot WHERE FALSE',1142),
     else:
         raise AssertionError('role-grant')
 print('PASS no direct slot mutation by the broker or console, no bind or release by the console')
+
+# 2001357 / 0095 v2: the old broker supplies request and consent formatting only.
+# Perform the exact proposed transaction order on this isolated database without a vault.
+IDENTITY_SENTENCE = ('identity-1','sk',hashlib.sha256(b'isolated identity confirmation').hexdigest())
+def approve(c,r,approval=None,actor=ACTOR,sentence=IDENTITY_SENTENCE):
+    return one(c,'CALL k9_xai_slot_approve(%s,%s,%s,%s,%s,%s,%s,%s)',
+               (r[0],r[2],r[1],approval or r[1],actor,*sentence))
+
+def issue(c,r,approval=None,cid=None):
+    return one(c,'CALL k9_xai_slot_issue(%s,%s,%s,%s,%s)',(r[0],r[2],r[1],approval or r[1],cid or uid()))
+
+def start_store(c,actor=ACTOR):
+    r=(uid(),uid(),1,'grok','xai_vault_api')
+    c.execute("""INSERT INTO k9_account(account_id,provider,access_method,worker,secret_ref,label,state,
+        generation,kv_version,key_saved_at,verified_at,created_at,state_changed_at)
+        VALUES(%s,'grok','xai_vault_api','nxv-grok',%s,'QA','storing',1,0,NULL,NULL,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))""",
+        (r[0],':'.join(('bao',CLUSTER,'nxv-grok','grok','xai_vault_api',r[0]))))
+    consent(c,r,'pending',actor)
+    return r
+
+def next_request(c,r,confirmed=False):
+    nr=(r[0],uid(),r[2]+1,*r[3:])
+    consent(c,nr,'pending')
+    if confirmed: assert approve(c,nr)=={'approved':1}
+    return nr
+
+def saved(c,r):
+    if r[2]>1:
+        c.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
+         WHERE account_id=%s AND state='active'""",(r[0],))
+    c.execute("""UPDATE k9_account SET state='key_saved',generation=%s,kv_version=%s,
+      key_saved_at=UTC_TIMESTAMP(3),verified_at=NULL,reason=NULL,access_granted_at=NULL
+      WHERE account_id=%s AND generation=%s""",(r[2],r[2],r[0],max(1,r[2]-1)))
+    assert c.rowcount==1
+
+def publish(c,r,approval=None):
+    proposed=uid()
+    created=issue(c,r,approval,proposed)
+    assert created==dict(issued=1,connection_id=proposed) and issue(c,r,approval)==created
+    row=bind(c,r,cid=proposed)
+    assert row['bound']==1 and row['connection_id']==proposed and bind(c,r)==row
+    c.execute('UPDATE k9_account SET access_granted_at=UTC_TIMESTAMP(3) WHERE account_id=%s',(r[0],))
+    if approval:
+        Broker.finish(c,approval,dict(state='key_saved',account_id=r[0],generation=r[2],bound=True))
+    else: finish(c,r)
+    assert issue(c,r,approval)==created
+    return row
+
+def count_for(c,table,r):
+    return one(c,'SELECT COUNT(*) AS n FROM '+table+' WHERE account_id=%s',(r[0],))['n']
+
+def local_state(r):
+    with tx() as c:
+        return one(c,"""SELECT h.id AS identity_id,h.state AS identity_state,h.is_active AS active,h.valid_to,
+                 (h.approved_by=ap.actor AND h.approved_at=ap.approved_at AND h.secret_ref=k.secret_ref) AS proof,
+                 a.status AS agent_status,a.is_active AS agent_active,s.status AS seat_status,
+                 p.is_active AS app_active,sub.is_active AS subscription_active,s.id AS seat_id,
+                 sub.id AS subscription_id,p.id AS app_id,a.id AS agent_id,p.auth_state,p.signed_in_seat_id,
+                 h.gateway,h.trust_level_code,h.auth_method,a.agent_kind,sub.billing_kind,rc.quota_policy
+          FROM k9_xai_issued z JOIN k9_identity_approval ap ON ap.approval_request_id=z.approval_request_id
+          JOIN k9_account k ON k.account_id=z.account_id JOIN identity h ON h.id=z.identity_id
+          JOIN agent a ON a.id=z.agent_id JOIN seat s ON s.id=z.seat_id
+          JOIN subscription sub ON sub.id=z.subscription_id JOIN app_client p ON p.id=z.app_id
+          JOIN readiness_connection rc ON rc.connection_id=z.connection_id
+          WHERE z.account_id=%s AND z.account_generation=%s""", (r[0],r[2]))
+
+def is_retired(r):
+    state=local_state(r)
+    assert state['identity_state']=='retired' and state['active']==0 and state['valid_to'] is not None
+    assert state['agent_status']==state['seat_status']=='retired'
+    assert not any(state[x] for x in ('agent_active','app_active','subscription_active','signed_in_seat_id'))
+
+with tx('qak9') as c:
+    no=start_store(c)
+with tx('qak9') as c:
+    saved(c,no)
+    assert issue(c,no)==dict(issued=0,connection_id=None) and bind(c,no)['bound']==0
+    finish(c,no)
+with tx() as c:
+    for table in ('k9_identity_approval','k9_xai_issued','xai_k9_account_binding','k9_connection'):
+        assert count_for(c,table,no)==0
+assert card(no) is None
+print('PASS no identity approval means no issue, no implicit bind')
+
+for args in (('unix:1000:other',IDENTITY_SENTENCE),(ACTOR,('identity-1','sk','f'*64+'1')),
+             (ACTOR,('identity-1','en_US','a'*64)),(ACTOR,('bad version','sk','a'*64))):
+    denied('k9_slot_consent_required' if args[0]!=ACTOR else 'k9_slot_invalid_request',
+           lambda c:approve(c,start_store(c),actor=args[0],sentence=args[1]))
+denied('k9_slot_consent_required',lambda c:approve(c,start_store(c,actor='unix:1000:other')))
+denied('k9_slot_account_changed',lambda c:approve(c,account(c,phase='pending')))
+denied('k9_slot_account_changed',lambda c:approve(c,no))
+def conflicting_approval(c):
+    r=start_store(c)
+    assert approve(c,r)==dict(approved=1)
+    approve(c,r,sentence=('identity-1','sk','1'*64))
+denied('k9_slot_consent_required',conflicting_approval)
+print('PASS wrong actor, consent actor, text metadata, method, late and conflicting approval refused')
+
+def confirmed_store():
+    with tx('qak9') as c:
+        r=start_store(c)
+        assert approve(c,r)==approve(c,r)==dict(approved=1)
+    with tx() as c:
+        assert count_for(c,'k9_identity_approval',r)==1
+        assert count_for(c,'k9_xai_issued',r)==count_for(c,'xai_k9_account_binding',r)==0
+    denied('k9_slot_account_changed',lambda c:issue(c,r))
+    with tx('qak9') as c:
+        saved(c,r)
+        row=publish(c,r)
+    state=local_state(r)
+    assert state['proof']==state['active']==1 and state['identity_state']=='active'
+    assert state['auth_method']=='vault_helper' and state['gateway']=='none' and state['trust_level_code']=='D4'
+    assert state['agent_kind']=='worker' and state['billing_kind']=='usage' and state['signed_in_seat_id'] is None
+    assert state['quota_policy']=='official_api_unpublished'
+    assert card(r)['is_active']==0
+    admitted(card(r),False)
+    with tx('qak9') as c: verify(c,r)
+    admitted(card(r))
+    return r,row
+xa,xa1=confirmed_store()
+xb,xb1=confirmed_store()
+a1_state,b1_state=local_state(xa),local_state(xb)
+xb_saved=card(xb)
+assets=('identity_id','agent_id','app_id','seat_id','subscription_id')
+assert all(a1_state[k]!=b1_state[k] for k in assets)
+assert baseline()==before and selected(grok)==grok_before
+with tx('qak9') as c:
+    assert issue(c,xa,xb[1])==dict(issued=0,connection_id=None)
+    assert issue(c,(xa[0],xb[1],*xa[2:]),xa[1])==dict(issued=0,connection_id=None)
+print('PASS two explicit xAI stores, tx1 has no target, tx2 proof, account separation and Grok subscription')
+
+def skip(r):
+    with tx('qak9') as c: nr=next_request(c,r)
+    with tx('qak9') as c:
+        saved(c,nr)
+        if r[3]=='grok':
+            assert issue(c,nr)==dict(issued=0,connection_id=None)
+            assert bind(c,nr)['bound']==0
+        finish(c,nr)
+    assert card(nr) is None
+    return nr
+xa2=skip(xa)
+admitted(dict(xa1,account_id=xa[0]),False)
+with tx('qak9') as c:
+    abandoned=next_request(c,xa2,True)
+    xa3=next_request(c,xa2,True)
+def mismatched(c):
+    saved(c,xa3)
+    assert issue(c,xa3,abandoned[1])['issued']==0
+    assert bind(c,xa3)['bound']==0
+    assert issue(c,xa3)['issued']==1
+    bind(c,xa3,cluster=uid())
+denied('k9_slot_account_changed',mismatched)
+with tx() as c:
+    assert count_for(c,'k9_xai_issued',xa)==count_for(c,'xai_k9_account_binding',xa)==1
+assert local_state(xa)==a1_state
+with tx('qak9') as c:
+    saved(c,xa3)
+    xa3_row=publish(c,xa3)
+    verify(c,xa3)
+assert xa3_row['connection_generation']>xa1['connection_generation'] and xa3_row['connection_id']!=xa1['connection_id']
+assert all(local_state(xa3)[k]==a1_state[k] for k in assets)
+assert local_state(xa3)['proof']==1 and local_state(xa3)['signed_in_seat_id'] is None
+denied('k9_slot_consent_required',lambda c:issue(c,abandoned))
+admitted(card(xa3))
+with tx('qak9') as c: assert remove(c,xa3,xa3_row['connection_id'])['released']==1
+with tx('qak9') as c: assert release(c,xa3,xa3_row['connection_id'])['released']==1
+is_retired(xa3)
+denied('k9_slot_release_conflict',lambda c:release(c,xa3,None))
+admitted(dict(xa3_row,account_id=xa[0]),False)
+assert card(xb)==xb_saved and local_state(xb)==b1_state and baseline()==before and selected(grok)==grok_before
+admitted(xb_saved)
+with tx() as c:
+    assert count_for(c,'k9_xai_issued',xa)==count_for(c,'xai_k9_account_binding',xa)==2
+print('PASS Z6 xAI gap 1 to 3, rollback after issue, exact approval, retire A including identity, preserve B')
+
+with tx('qak9') as c:
+    nr1=account(c,'groq')
+    nr1_row=bind(c,nr1)
+nr2=skip(nr1)
+with tx('qak9') as c: nr3=next_request(c,nr2)
+with tx('qak9') as c:
+    saved(c,nr3)
+    nr3_row=bind(c,nr3)
+    finish(c,nr3)
+assert nr1_row['agent_id']==nr3_row['agent_id'] and nr1_row['connection_generation']<nr3_row['connection_generation']
+nr4=skip(nr3)
+with tx('qak9') as c: assert remove(c,nr4,None)['released']==1
+assert selected(nr3_row['connection_id'])['status']=='retired'
+print('PASS Z6 non-xAI gap 1 to 3, deferred 4 release with NULL')
+
+def set_removed(c,r):
+    c.execute("UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3) WHERE account_id=%s",(r[0],))
+
+def invalid_active_release(c):
+    set_removed(c,xb)
+    release(c,xb,None)
+denied('k9_slot_release_conflict',invalid_active_release)
+denied('k9_slot_release_conflict',lambda c:remove(c,xb,xa3_row['connection_id']))
+denied('k9_slot_release_conflict',lambda c:remove(c,no,uid()))
+denied('k9_slot_release_conflict',lambda c:release(c,no,None))
+def orphan_noop(c):
+    r=start_store(c)
+    approve(c,r)
+    saved(c,r)
+    assert issue(c,r)['issued']==1
+    remove(c,r,None)
+denied('k9_slot_release_conflict',orphan_noop)
+with tx('qak9') as c:
+    deferred=start_store(c)
+    approve(c,deferred)
+with tx('qak9') as c:
+    saved(c,deferred)
+    finish(c,deferred)
+    for never in (no,deferred,account(c,'deepseek')):
+        assert remove(c,never,None)=={'released':1}
+        assert release(c,never,None)=={'released':1}
+with tx() as c:
+    for never in (no,deferred):
+        for table in ('k9_api_slot','k9_xai_issued','xai_k9_account_binding','k9_connection'):
+            assert count_for(c,table,never)==0
+    assert count_for(c,'k9_identity_approval',deferred)==1
+print('PASS removal of never-bound saved keys, orphan issue rejected, approval history remains')
+assert local_state(xb)==b1_state and card(xb)==xb_saved
+
+xd,xd_row=confirmed_store()
+xd2=skip(xd)
+xd3=skip(xd2)
+def selection_swapped(c):
+    new=uid()
+    c.execute("""INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows,quota_policy)
+        SELECT %s,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows,quota_policy
+        FROM readiness_connection WHERE connection_id=%s""",(new,xd_row['connection_id']))
+    c.execute('UPDATE readiness_selected SET connection_id=%s WHERE agent_id=%s',(new,xd_row['agent_id']))
+    assert c.rowcount==1
+def displaced_release(c):
+    selection_swapped(c)
+    remove(c,xd3,None)
+def displaced_issue(c):
+    selection_swapped(c)
+    r=next_request(c,xd3,True)
+    saved(c,r)
+    issue(c,r)
+def foreign_source(c):
+    c.execute("UPDATE agent SET source='other' WHERE id=%s",(xd_row['agent_id'],))
+    assert c.rowcount==1
+    remove(c,xd3,None)
+denied('k9_slot_release_conflict',displaced_release,'root')
+denied('k9_slot_selection_changed',displaced_issue,'root')
+denied('k9_slot_release_conflict',foreign_source,'root')
+denied('k9_slot_release_conflict',lambda c:remove(c,xd2,None))
+denied('k9_slot_release_conflict',lambda c:remove(c,xd3,xd_row['connection_id']))
+denied('k9_slot_release_conflict',lambda c:release(c,xd3,None))
+with tx('qak9') as c: assert remove(c,xd3,None)['released']==1
+is_retired(xd)
+assert selected(xd_row['connection_id'])['connection_id'] is None
+with tx('qak9') as c: assert release(c,xd3,None)['released']==1
+is_retired(xd)
+admitted(xb_saved)
+assert local_state(xb)==b1_state and card(xb)==xb_saved and selected(grok)==grok_before
+print('PASS delayed xAI release after gaps, reject changed selection/source, active binding, wrong account/CID/generation')
+
+with tx('qak9') as c:
+    external=account(c,'grok')
+external_cid=fixture.publish_target(external[0],broker)
+with tx('qak9') as c:
+    assert bind(c,external)['connection_id']==external_cid
+external2=skip(external)
+denied('k9_slot_release_conflict',lambda c:remove(c,external2,None))
+def external_rotation(c):
+    r=next_request(c,external2,True)
+    saved(c,r)
+    issue(c,r)
+denied('k9_slot_existing_binding',external_rotation)
+assert selected(external_cid)['connection_id']==external_cid and selected(external_cid)['status']=='active'
+print('PASS external issuer asset cannot be recycled or retired through deferred release')
+
+def changed_origin(c):
+    c.execute("UPDATE agent SET source='qa_external' WHERE id=%s",(xb_saved['agent_id'],))
+    assert c.rowcount==1
+    assert one(c,'SELECT 1 FROM owner_k9_api_slots WHERE account_id=%s',(xb[0],)) is None
+    assert one(c,'SELECT is_active FROM k9_work_scope WHERE connection_id=%s',(xb_saved['connection_id'],))['is_active']==0
+    bind(c,xb)
+denied('k9_slot_existing_binding',changed_origin,'root')
+assert card(xb)==xb_saved and selected(grok)==grok_before
+def without_first(c):
+    q=start_store(c)
+    approve(c,q)
+    saved(c,q)
+    c.execute("UPDATE owner_thread SET thread_key='qa-other' WHERE thread_key='first'")
+    assert c.rowcount==1
+    issue(c,q)
+denied('k9_slot_consent_required',without_first,'root')
+def grok_absent(c):
+    q=start_store(c)
+    approve(c,q)
+    saved(c,q)
+    c.execute("UPDATE provider SET is_active=0 WHERE provider_key='grok'")
+    assert c.rowcount==1
+    issue(c,q)
+denied('k9_slot_unavailable',grok_absent,'root')
+
+with tx('qak9') as c:
+    withdraw=start_store(c)
+    approve(c,withdraw)
+def late_withdraw(c):
+    one(c,"SELECT state FROM k9_account WHERE account_id=%s",(withdraw[0],))
+    decision(0)
+    saved(c,withdraw)
+    issue(c,withdraw)
+denied('k9_slot_consent_required',late_withdraw)
+assert card(xb) is None and scope(xb_saved)['is_active']==0
+admitted(xb_saved,False)
+decision(1)
+assert card(xb)==xb_saved and selected(grok)==grok_before
+print('PASS foreign origin, first thread missing, revoked owner after tx1 despite old snapshot, 0077 work gate closed')
+
+def denied_sql(role,stmt,error):
+    try:
+        with tx(role) as c:
+            c.execute(stmt)
+    except pymysql.MySQLError as err:
+        assert err.args[0]==error,err.args[0]
+    else:
+        raise AssertionError('role-grant')
+for role in ('qak9','qaowner'):
+    for table in ('k9_identity_approval','k9_xai_issued','xai_k9_account_binding','identity'):
+        denied_sql(role,'DELETE FROM '+table+' WHERE FALSE',1142)
+        denied_sql(role,'INSERT INTO '+table+' SELECT * FROM '+table+' WHERE FALSE',1142)
+    for table in ('k9_identity_approval','k9_xai_issued','k9_xai_owned'):
+        denied_sql(role,'SELECT 1 FROM '+table+' WHERE FALSE',1142)
+    denied_sql(role,'CALL k9_xai_slot_check(NULL,NULL,NULL,NULL,@a,@b,@c,@d)',1370)
+denied_sql('qaowner','CALL k9_xai_slot_approve(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)',1370)
+denied_sql('qaowner','CALL k9_xai_slot_issue(NULL,NULL,NULL,NULL,NULL)',1370)
+print('PASS private approval, private issue, no direct DML or new console execution privileges')
+
+with tx('qak9') as c:
+    race_x=start_store(c)
+    approve(c,race_x)
+barrier_x=Barrier(2,timeout=10)
+def race_commit(n):
+    with tx('qak9') as c:
+        one(c,'SELECT state FROM k9_account WHERE account_id=%s',(race_x[0],))
+        barrier_x.wait()
+        locked=one(c,'SELECT state FROM k9_account WHERE account_id=%s FOR UPDATE',(race_x[0],))
+        if locked['state']=='storing':
+            saved(c,race_x)
+            return publish(c,race_x)
+        original=issue(c,race_x)
+        assert original['issued']==1
+        return bind(c,race_x,cid=original['connection_id'])
+with ThreadPoolExecutor(2) as pool:
+    race1,race2=pool.map(race_commit,range(2))
+assert race1==race2
+with tx() as c:
+    for table in ('k9_identity_approval','k9_xai_issued','xai_k9_account_binding','k9_connection'):
+        assert count_for(c,table,race_x)==1
+print('PASS concurrent xAI tx2 with stale snapshots returns one worker, one identity and one CID')
+
+# Only this temporary QA database models the action extension planned in 0096.
+with tx() as c:
+    c.execute("ALTER TABLE k9_request MODIFY action ENUM('store','rotate','verify','remove','connect') NOT NULL")
+print('FIXTURE connect enum only, not a 0096 implementation')
+def begin_connect(c,r,action='connect'):
+    rid=uid()
+    Broker.begin(c,rid,action,hashlib.sha256(rid.encode()).hexdigest(),r[0])
+    return rid
+def invalid_connect(c,case):
+    r=account(c,'grok',phase='pending' if case=='pending' else 'done')
+    if case=='duplicate':
+        consent(c,(r[0],uid(),*r[2:]))
+    if case=='bad_done':
+        Broker.finish(c,r[1],dict(state='key_saved',generation=r[2]+1,account_id=r[0]))
+    if case=='wrong_holder':
+        r=account(c,'grok',actor='unix:1000:other')
+    rid=begin_connect(c,r,'verify' if case=='verify' else 'connect')
+    approve(c,r,rid)
+for case in ('pending','duplicate','bad_done','wrong_holder','verify'):
+    denied('k9_slot_consent_required',lambda c:invalid_connect(c,case))
+for state in ('key_saved','ready','failed'):
+    with tx('qak9') as c:
+        cr=account(c,'grok',state=state)
+    assert card(cr) is None
+    with tx('qak9') as c:
+        rid=begin_connect(c,cr)
+        assert issue(c,cr,rid)['issued']==0 and bind(c,cr)['bound']==0
+        assert approve(c,cr,rid)==dict(approved=1)
+        assert issue(c,cr,cr[1])['issued']==0
+        publish(c,cr,rid)
+    assert card(cr)['is_active']==0 and card(cr)['state']=='key_saved'
+    admitted(card(cr),False)
+    with tx('qak9') as c:
+        assert issue(c,cr,rid)['issued']==1
+    denied('k9_slot_existing_binding',lambda c:approve(c,cr,begin_connect(c,cr)))
+assert baseline()==before and selected(grok)==grok_before and local_state(xb)==b1_state and card(xb)==xb_saved
+admitted(xb_saved)
+print('PASS explicit connect of saved, ready, failed states without inherited readiness; malformed or competing consent denied')
+print('PASS exact manager roster, personal Grok, xAI B and project permissions unchanged after all scenarios')
+
+for choice in ('grok','deepseek'):
+    if choice=='grok':
+        shared,shared_row=confirmed_store()
+    else:
+        with tx('qak9') as c:
+            shared=account(c,choice)
+            shared_row=bind(c,shared)
+    sid=selected(shared_row['connection_id'])['seat_id']
+    with tx('qak9') as c:
+        assert one(c,'SELECT agent_id FROM k9_work_scope WHERE connection_id=%s',(shared_row['connection_id'],))['agent_id']==shared_row['agent_id']
+        # Establish a snapshot before someone else starts using the subscription.
+        with tx() as other:
+            other.execute("""INSERT INTO seat(seat_key,subscription_id,provider_id,product,status,source,owner_person_id,created_by)
+                SELECT UUID(),subscription_id,provider_id,product,'active','qa_other',owner_person_id,'qa_other'
+                FROM seat WHERE id=%s""",(sid,))
+            assert other.rowcount==1
+            sibling=other.lastrowid
+        assert remove(c,shared,shared_row['connection_id'])['released']==1
+    with tx() as c:
+        assert one(c,"""SELECT s.status AS st,s.is_active AS active,sub.is_active AS billing FROM seat s
+                      JOIN subscription sub ON sub.id=s.subscription_id WHERE s.id=%s""",(sibling,))==dict(st='active',active=1,billing=1)
+        assert one(c,"SELECT status FROM seat WHERE id=%s",(sid,))['status']=='retired'
+assert card(xb)==xb_saved and selected(grok)==grok_before and baseline()==before
+print('PASS work scope exposes the exact agent, shared xAI and non-xAI subscriptions survive a late sibling seat')
