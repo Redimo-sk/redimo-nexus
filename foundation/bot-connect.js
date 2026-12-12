@@ -27,9 +27,22 @@ const redirectTexts = {
   stale: 'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
   unknown: 'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
   ownerMissing: 'Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.',
-  removeWarning: 'Bot sa potom cez túto adresu nebude môcť prihlásiť.'
+  removeWarning: 'Bot sa potom cez túto adresu nebude môcť prihlásiť.',
+  canonical: 'Brána si adresu ukladá v jednotnom zápise, napríklad s lomkou na konci. Bot sa prihlási, len ak pošle adresu presne takto. Ak je to tá istá adresa, akú ti dal poskytovateľ bota, môžeš ju vložiť v tomto tvare:',
+  useCanonical: 'Vložiť túto adresu'
 };
 const redirectSources = {env: 'Nastavené v konfigurácii Nexusu. Tu sa nedá odstrániť.', wizard: 'Nastavené v sprievodcovi'};
+
+// The gateway stores an address only in its canonical form (WHATWG serialisation, as the gateway's pydantic AnyUrl):
+// lower-case host, no default port, "/" for an empty path. The wizard never rewrites the field by itself; it shows
+// the canonical form and inserts it only when the owner chooses to (2001291, 2001161 deviation 2).
+function redirectCanonical(uri) {
+  try {
+    return new URL(uri).href;
+  } catch {
+    return null;
+  }
+}
 
 // The gateway's rule for a return address (exact match later, so nothing is normalised).
 function redirectValid(uri) {
@@ -168,6 +181,15 @@ export function openBotConnect({opener, request}) {
   const redirectError = add(redirectFields, 'p');
   redirectError.id = 'nx-bot-connect-redirect-error';
   redirectError.setAttribute('role', 'alert');
+  const redirectProposal = add(redirectFields, 'div');
+  redirectProposal.className = 'nx-bot-connect-proposal';
+  redirectProposal.hidden = true;
+  const redirectProposalUri = add(redirectProposal, 'bdi');
+  redirectProposalUri.id = 'nx-bot-connect-redirect-proposal';
+  redirectProposalUri.dataset.userContent = '';
+  redirectProposalUri.setAttribute('translate', 'no');
+  const redirectUse = button(redirectProposal, redirectTexts.useCanonical);
+  redirectUse.setAttribute('aria-describedby', redirectError.id + ' ' + redirectProposalUri.id);
   const redirectSubmit = button(redirectFields, 'Vyskúšať a uložiť');
   redirectSubmit.type = 'submit';
 
@@ -388,17 +410,25 @@ export function openBotConnect({opener, request}) {
     return (redirect?.entries ?? []).filter(entry => entry.source === 'wizard').map(entry => entry.uri);
   }
 
-  function showRedirectError(text) {
+  function showRedirectError(text, proposal = '') {
     redirectError.textContent = text;
+    redirectProposalUri.textContent = proposal;
+    redirectProposal.hidden = !proposal;
     if (text) {
       redirectInput.setAttribute('aria-invalid', 'true');
-      redirectInput.setAttribute('aria-describedby', redirectError.id);
+      redirectInput.setAttribute('aria-describedby', proposal ? redirectError.id + ' ' + redirectProposalUri.id : redirectError.id);
     } else {
       redirectInput.removeAttribute('aria-invalid');
       redirectInput.removeAttribute('aria-describedby');
     }
   }
   redirectInput.addEventListener('input', () => showRedirectError(''));
+  // Only the owner's click puts the canonical form into the field; saving stays on "Vyskúšať a uložiť".
+  redirectUse.addEventListener('click', () => {
+    redirectInput.value = redirectProposalUri.textContent;
+    showRedirectError('');
+    redirectInput.focus();
+  });
 
   function updateRedirectHint() {
     const selected = types.querySelector('input:checked')?.value;
@@ -463,6 +493,13 @@ export function openBotConnect({opener, request}) {
     if (!redirectValid(uri)) {
       showRedirectError(redirectTexts.invalid);
       redirectInput.focus();
+      return;
+    }
+    const canonical = redirectCanonical(uri);
+    if (canonical !== uri) {
+      // The gateway would refuse it (zly-redirect): propose, never send or rewrite.
+      showRedirectError(redirectTexts.canonical, canonical ?? '');
+      redirectUse.focus();
       return;
     }
     const uris = wizardUris();

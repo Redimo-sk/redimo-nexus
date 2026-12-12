@@ -4,11 +4,13 @@
 // of bot_connect.py (redirect {entries:[{uri,source}],revision}; POST action redirect; 409 bot_redirect_missing).
 // Checks at 1440 and 375 CSS px: no address -> the Grok Bot hint is tied to Pripojiť and create gives the catalog
 // sentence with focus on the address field while the bot list stays; an exact https address is saved only with
-// test 'passed' and shown with its source; http is refused at the field without a request; a failed test keeps
+// test 'passed' and shown with its source; http is refused at the field without a request; a non-canonical address
+// (bare host, upper-case host, :443) is not sent and not rewritten: the canonical form is proposed and goes into the
+// field only on 'Vložiť túto adresu', then it is sent unchanged; a failed test keeps
 // the list; the node configuration's address has no remove button; removal asks twice; stale revision, a lost
 // answer (504) and a success without the test are said and the list is read again; 403 hides the wizard; the AX
 // tree names the field and buttons; every new sentence is in the cs and en catalogs; dark and forced colours
-// >= 4.5:1. Mutants: http accepted, saved without the test, 409 hiding the bots, remove without confirmation.
+// >= 4.5:1. Mutants: http accepted, non-canonical sent, silent rewrite, saved without the test, 409 hiding the bots, remove without confirmation.
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
@@ -22,7 +24,8 @@ const T={missing:'Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu náv
   failed:'Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.',passed:'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
   owner:'Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.',
   removed:'Adresa návratu je odstránená.',stale:'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
-  unknown:'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.'};
+  unknown:'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
+  canonical:'Brána si adresu ukladá v jednotnom zápise, napríklad s lomkou na konci. Bot sa prihlási, len ak pošle adresu presne takto. Ak je to tá istá adresa, akú ti dal poskytovateľ bota, môžeš ju vložiť v tomto tvare:'};
 
 // Fake console API with the wizard's state; srv.next forces one answer to the next redirect POST.
 function fake(run,{env=[],wizard=[],failing=[]}={}){
@@ -88,6 +91,26 @@ async function runFlow(browser,width,failures,mutate=null){
     check(posts(run).length===0,'http address sent to the server');
     check(await p.locator('#nx-bot-connect-redirect-error').textContent()===T.invalid,'http not refused at the field');
     check(await field(p).getAttribute('aria-invalid')==='true','field not marked invalid');
+    // non-canonical addresses: proposed, never sent, never rewritten by the wizard itself.
+    const proposal=p.locator('#nx-bot-connect-redirect-proposal');
+    const use=p.getByRole('button',{name:'Vložiť túto adresu'});
+    for(const [typed,canon] of [['https://Bot.Example.NET/oauth/callback',GOOD],['https://bot.example.net:443/oauth/callback',GOOD],
+                                ['https://bot.example.net','https://bot.example.net/']]){
+      await field(p).fill(typed);
+      await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+      await settle(page);
+      check(posts(run).length===0,'non-canonical address sent: '+typed);
+      check(await p.locator('#nx-bot-connect-redirect-error').textContent()===T.canonical,'canonical sentence not said for '+typed);
+      check(await proposal.isVisible() && await proposal.textContent()===canon,'proposal for '+typed+': '+await proposal.textContent());
+      check(await field(p).inputValue()===typed,'field rewritten without the owner: '+await field(p).inputValue());
+      check(((await field(p).getAttribute('aria-describedby'))||'').split(' ').includes('nx-bot-connect-redirect-proposal'),'proposal not tied to the field');
+      check(await page.evaluate(()=>document.activeElement?.textContent)==='Vložiť túto adresu','focus not on the proposal button');
+    }
+    await run.click(use);
+    await settle(page);
+    check(await field(p).inputValue()==='https://bot.example.net/','proposal not inserted on the click');
+    check(posts(run).length===0,'insert sent the address');
+    check(await proposal.isHidden() && await p.locator('#nx-bot-connect-redirect-error').textContent()==='','proposal kept after insert');
     // exact https saved with test passed and its source.
     await field(p).fill(GOOD);
     await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
@@ -176,8 +199,10 @@ async function runContrast(browser,mode,failures){
     await H.openPanel(run);
     const p=H.panel(run.page);
     await p.locator('#nx-bot-connect-redirect-title').scrollIntoViewIfNeeded();
-    await field(p).fill('http://x');
+    // the canonical proposal shows the error sentence, the address and its button at once
+    await field(p).fill('https://X.example');
     await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+    await p.locator('#nx-bot-connect-redirect-proposal').waitFor({timeout:4000});
     const low=(await run.page.evaluate(H.contrastProbe)).filter(r=>r.ratio<4.5);
     if(low.length)failures.push('contrast '+mode+': '+JSON.stringify(low.slice(0,4)));
   }finally{await run.ctx.close();}
@@ -187,7 +212,8 @@ async function catalog(failures){
   const js=await fs.readFile(path.join(assets,'bot-connect.js'),'utf8');
   const block=js.slice(js.indexOf('const redirectTexts'),js.indexOf('// The gateway\'s rule'));
   const extra=['Adresa návratu OAuth','Adresu návratu ti dá poskytovateľ bota. Bot typu Grok Bot sa bez nej neprihlási.',
-    'Zatiaľ nie je nastavená žiadna adresa návratu.','Nová adresa návratu','Vyskúšať a uložiť','Odstrániť','Naozaj odstrániť','Nastavené v sprievodcovi'];
+    'Zatiaľ nie je nastavená žiadna adresa návratu.','Nová adresa návratu','Vyskúšať a uložiť','Odstrániť','Naozaj odstrániť','Nastavené v sprievodcovi',
+    'Vložiť túto adresu'];
   const texts=[...block.matchAll(/'([^']{6,})'/g)].map(m=>m[1]).concat(extra);
   if(texts.length<16)failures.push('catalog: sentences not found in bot-connect.js '+texts.length);
   for(const lang of JSON.parse(await fs.readFile(path.join(assets,'console-locales.json'),'utf8')).filter(l=>l!=='sk')){
@@ -200,6 +226,8 @@ async function catalog(failures){
 const mutants=[
   ['bez vlastníka ako stratená odpoveď',s=>s.replace("error.code === 'gateway_owner_missing'","error.code === 'x-none'")],
   ['odstránenie bez dôsledku',s=>s.replace("const warning = add(target.parentElement, 'p', redirectTexts.removeWarning);","const warning = add(target.parentElement, 'span', '');")],
+  ['nekanonická adresa odoslaná',s=>s.replace('if (canonical !== uri) {','if (false) {')],
+  ['tichý prepis',s=>s.replace('const uri = redirectInput.value;\n    if (!redirectValid(uri)) {','const uri = redirectCanonical(redirectInput.value) ?? redirectInput.value;\n    if (!redirectValid(uri)) {')],
   ['http prijaté',s=>s.replace("!uri.startsWith('https://')) return false;","false) return false;").replace("url.protocol === 'https:' &&","")],
   ['uloženie bez skúšky',s=>s.replace("data?.test !== 'passed' || ","")],
   ['409 skryje botov',s=>s.replace("announce(redirectTexts.missing, source);\n      if (!redirectForm.hidden) redirectInput.focus();\n      return;","announce(redirectTexts.missing, source);\n      hideBots();\n      return;")],
@@ -228,6 +256,6 @@ if(require.main===module)(async()=>{
     }
     if(caught!==mutants.length)failures.push(`mutants caught ${caught}/${mutants.length}`);
     if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} redirect wizard checks`);process.exitCode=1;}
-    else console.log(`PASS redirect wizard: no address -> hint at Pripojiť and the 409 sentence with focus on the field, list kept; https saved only with test passed, source shown; http refused at the field without a request; failed test, success without test, lost answer and stale revision keep the list and are said; env address without remove; removal asks twice; 403 hides the wizard; catalog cs/en and others; dark and forced >= 4.5:1; 1440/375; mutants caught ${caught}/${mutants.length}`);
+    else console.log(`PASS redirect wizard: no address -> hint at Pripojiť and the 409 sentence with focus on the field, list kept; https saved only with test passed, source shown; http refused at the field without a request; non-canonical proposed, inserted only on click, never sent or rewritten; failed test, success without test, lost answer and stale revision keep the list and are said; env address without remove; removal asks twice; 403 hides the wizard; catalog cs/en and others; dark and forced >= 4.5:1; 1440/375; mutants caught ${caught}/${mutants.length}`);
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
