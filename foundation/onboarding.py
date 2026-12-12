@@ -460,6 +460,9 @@ class Onboarding:
                 if not row or (row['access_mode'], row['access_method']) != route:
                     return
                 cid = str(uuid.UUID(row['connection_id']))
+                # An addressed status read must never trigger adoption of a replacement.
+                if verified_cid is not None and cid != verified_cid:
+                    return
                 current = self.dispatch.sessions.get(provider)
                 if current is not None and current.confirmed_action and current.generation == cid:
                     return
@@ -537,18 +540,24 @@ class Onboarding:
         """Grok device login and state of the holder's persistent profile through the bridge launcher."""
         if not isinstance(owner_session, str) or not owner_session:
             raise SetupConflict('agent_connection_changed')
+        observed = self.holder_login.pending_id()
         binding = self.holder_binding(data, optional=action == 'status')
         if binding is None:
             # R6a.3: nothing selected yet; a harmless "not ready" that writes and creates nothing.
             return dict(HOLDER_NOT_READY)
         cid, generation = binding
         if action == 'status':
-            state = self.holder_login.status(owner_session, cid, generation)
+            state = self.holder_login.status(owner_session, cid, generation, observed=observed)
             if state.get('holder_verified') is True:
+                if self.holder_binding(data) != (cid, generation):
+                    raise SetupConflict('agent_connection_changed')
                 # The card shows "Relácia je pripravená." – the console takes the selection over the same way.
                 self._adopt_grok_from_card(cid)
         else:
-            state = self.holder_login.begin(owner_session, cid, generation)
+            state = self.holder_login.begin(owner_session, cid, generation, observed=observed)
+        # The launcher may have blocked while the owner changed the selection.
+        if self.holder_binding(data) != (cid, generation):
+            raise SetupConflict('agent_connection_changed')
         return {'provider': 'grok', 'mode': 'subscription', **state, 'connection_id': cid}
 
     def holder_select(self, data):
@@ -683,19 +692,25 @@ class Onboarding:
         holder_device does it for Grok. A launcher not ready for Codex is 'idle' in status, not an error."""
         if not isinstance(owner_session, str) or not owner_session:
             raise SetupConflict('agent_connection_changed')
+        observed = self.codex_holder_login.pending_id()
         cid, generation = self.codex_binding()
         if action == 'status':
             try:
-                state = self.codex_holder_login.status(owner_session, cid, generation)
+                state = self.codex_holder_login.status(owner_session, cid, generation, observed=observed)
             except grok_holder_login.Unavailable as problem:
                 if not str(problem).endswith('_not_ready'):
                     raise
                 state = {'ready': False, 'login_state': 'idle', 'holder_verified': False}
             if state.get('holder_verified') is True:
+                if self.codex_binding() != (cid, generation):
+                    raise SetupConflict('agent_connection_changed')
                 # R6a-CX: the card has just read OVERENE for the selected CID: take the selection over.
                 self._adopt_from_card('codex', cid)
         else:
-            state = self.codex_holder_login.begin(owner_session, cid, generation)
+            state = self.codex_holder_login.begin(owner_session, cid, generation, observed=observed)
+        # The launcher may have blocked while the owner changed the selection.
+        if self.codex_binding() != (cid, generation):
+            raise SetupConflict('agent_connection_changed')
         return {'provider': 'codex', 'mode': 'subscription', **state, 'connection_id': cid}
 
     def holder_disconnect(self, data):

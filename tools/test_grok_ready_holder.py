@@ -347,7 +347,7 @@ class CardStatusTest(Base):
         ob = card()
         self.fake_refresh(ob)
         self.patch(console.HolderLogin, "status",
-                   lambda login, owner, cid, gen: {"ready": True, "login_state": "ready", "holder_verified": True})
+                   lambda login, owner, cid, gen, *, observed: {"ready": True, "login_state": "ready", "holder_verified": True})
         out = ob.holder_device("status", {}, "owner-a")
         self.assertEqual(out["connection_id"], CID)
         s = ob.dispatch.sessions["grok"]
@@ -360,11 +360,11 @@ class CardStatusTest(Base):
         ob = card()
         self.fake_refresh(ob)
         self.patch(console.HolderLogin, "status",
-                   lambda login, owner, cid, gen: {"ready": False, "login_state": "idle", "holder_verified": False})
+                   lambda login, owner, cid, gen, *, observed: {"ready": False, "login_state": "idle", "holder_verified": False})
         ob.holder_device("status", {}, "owner-a")
         self.assertEqual(ob.dispatch.sessions, {})
         self.patch(console.HolderLogin, "status",
-                   lambda login, owner, cid, gen: {"ready": True, "login_state": "ready", "holder_verified": True})
+                   lambda login, owner, cid, gen, *, observed: {"ready": True, "login_state": "ready", "holder_verified": True})
         with ob.lock:
             out = ob.holder_device("status", {}, "owner-a")
         self.assertTrue(out["holder_verified"])
@@ -374,7 +374,7 @@ class CardStatusTest(Base):
         ob = card()
         self.fake_refresh(ob, effect=RuntimeError("x"))
         self.patch(console.HolderLogin, "status",
-                   lambda login, owner, cid, gen: {"ready": True, "login_state": "ready", "holder_verified": True})
+                   lambda login, owner, cid, gen, *, observed: {"ready": True, "login_state": "ready", "holder_verified": True})
         out = ob.holder_device("status", {}, "owner-a")
         self.assertTrue(out["ready"])
         self.assertEqual(ob.dispatch.sessions, {})
