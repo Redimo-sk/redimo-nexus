@@ -73,7 +73,7 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(response.status===403)throw await ownerAccessError(response);
     if(response.status===502 && data.action==='login' && data.provider==='codex' && data.access_method==='chatgpt_device')
-      throw Error('Nexus nedostal potvrdenie o spustení prihlásenia do Codexu. Zvoľ „Obnoviť stav“.');
+      throw Error('Nevieme, či sa prihlásenie do Codexu začalo, lebo Nexus nedostal odpoveď. Najprv obnov stav, aby sa nespustil druhý pokus. Karta ukáže, ako to dopadlo.');
     if (!response.ok) throw Error(response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
       'Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.');
     return response.json();
@@ -105,10 +105,12 @@ function showOnboarding(parent,chat,providerKey) {
   }
   function codexStep(selected,session,state) {
     if(selected.provider!=='codex' || selected.access_method!=='chatgpt_device' || session.holder_verified)return '';
+    // The first click only selects the personal profile (the answer carries its connection_id); the second one
+    // starts the device login. Both sentences come from the console catalogue (psychological review 12. 12.).
     if(session.connection_id && (state==='personal_profile_required' || state==='idle'))
-      return 'Pripojenie je vybrané. O prihlasovací kód požiadaš tlačidlom „Prihlásiť cez ChatGPT“.';
+      return 'Profil je pripravený, prihlásenie sa ešte nezačalo. Klikni ešte raz na Prihlásiť cez ChatGPT. Zobrazí sa kód, ktorý potvrdíš na stránke poskytovateľa.';
     return state==='personal_profile_required' ?
-      'Najprv zvoľ „Prihlásiť cez ChatGPT“ a vyberieš tým pripojenie pre Codex. O kód požiadaš v ďalšom kroku.' : '';
+      'Codex ešte nemá v Nexuse pripravený tvoj profil. Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne. Druhým kliknutím sa zobrazí kód na potvrdenie.' : '';
   }
   function watchLogin(rev,selected,initialState,message) {
     stopWatching();

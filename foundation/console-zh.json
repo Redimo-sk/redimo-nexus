@@ -810,5 +810,8 @@
   "Nexus prijal priveľa požiadaviek. Skús to o chvíľu.": "Nexus received too many requests. Try again shortly.",
   "Brána botov je dočasne nedostupná.": "The bot gateway is temporarily unavailable.",
   "Pripojenia botov sa nepodarilo spracovať.": "The bot connections could not be processed.",
-  "Pracuje sa…": "Working…"
+  "Pracuje sa…": "Working…",
+  "Codex ešte nemá v Nexuse pripravený tvoj profil. Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne. Druhým kliknutím sa zobrazí kód na potvrdenie.": "Codex 尚未在 Nexus 中准备好你的配置文件。第一次点击“通过 ChatGPT 登录”只会准备它，还不会开始登录。第二次点击会显示一个待确认的代码。",
+  "Profil je pripravený, prihlásenie sa ešte nezačalo. Klikni ešte raz na Prihlásiť cez ChatGPT. Zobrazí sa kód, ktorý potvrdíš na stránke poskytovateľa.": "配置文件已准备好，登录尚未开始。请再点击一次“通过 ChatGPT 登录”。将显示一个代码，请在提供商页面上确认。",
+  "Nevieme, či sa prihlásenie do Codexu začalo, lebo Nexus nedostal odpoveď. Najprv obnov stav, aby sa nespustil druhý pokus. Karta ukáže, ako to dopadlo.": "我们不知道 Codex 登录是否已开始，因为 Nexus 没有收到回复。请先刷新状态，以免启动第二次尝试。卡片会显示结果。"
 }

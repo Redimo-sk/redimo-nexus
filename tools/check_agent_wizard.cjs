@@ -1115,15 +1115,15 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           const state=panel.locator('[data-login-state]');
           const challenge=panel.locator('[data-challenge]');
           await login.waitFor({timeout:10000});
-          assert.match(await state.innerText(),/Najprv.*Prihlásiť cez ChatGPT.*pripojenie.*ďalšom kroku/);
+          assert.match(await state.innerText(),/Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne\. Druhým kliknutím sa zobrazí kód na potvrdenie\./);
           assert.equal(logins,0);
           await login.click();
-          await state.filter({hasText:'Pripojenie je vybrané'}).waitFor({timeout:10000});
-          assert.match(await state.innerText(),/prihlasovací kód.*Prihlásiť cez ChatGPT/);
+          await state.filter({hasText:'Profil je pripravený, prihlásenie sa ešte nezačalo.'}).waitFor({timeout:10000});
+          assert.match(await state.innerText(),/Klikni ešte raz na Prihlásiť cez ChatGPT\. Zobrazí sa kód, ktorý potvrdíš na stránke poskytovateľa\./);
           assert.equal(logins,1);assert.equal(await challenge.count(),0);
           // A focus change re-reads status only. The selected profile is now idle.
           await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-          await panel.locator('[data-login-state="idle"]').filter({hasText:'Pripojenie je vybrané'}).waitFor({timeout:10000});
+          await panel.locator('[data-login-state="idle"]').filter({hasText:'Profil je pripravený'}).waitFor({timeout:10000});
           assert.equal(logins,1);assert.equal(await challenge.count(),0);
           await login.click();
           if(available){
@@ -1131,12 +1131,18 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
             assert.equal(await login.count(),0);
             assert.equal(await challenge.locator('a').getAttribute('href'),'https://auth.openai.com/codex/device');
           }else{
-            await panel.getByText(/Nexus nedostal potvrdenie.*Obnoviť stav/).waitFor({timeout:10000});
+            await panel.getByText(/Nevieme, či sa prihlásenie do Codexu začalo.*Najprv obnov stav, aby sa nespustil druhý pokus\./).waitFor({timeout:10000});
             assert.equal(await challenge.count(),0);
             assert.doesNotMatch(await panel.innerText(),/dostupný limit/);
           }
           assert.equal(logins,2);assert.equal(errors.length,0);assert.ok(!(await panel.innerText()).includes(id));
           assert.equal(posts.some(p=>p.path==='/codex-profile'),false);
+          // All three sentences are in every console catalogue (the console translates by the Slovak text).
+          for(const lang of ['en','cs','de','pl','hu','fr','es','it','ru','zh','ar']){
+            const dict=JSON.parse(await fs.readFile(path.join(assets,'console-'+lang+'.json'),'utf8'));
+            for(const re of [/^Codex ešte nemá v Nexuse pripravený tvoj profil\./,/^Profil je pripravený, prihlásenie sa ešte nezačalo\./,/^Nevieme, či sa prihlásenie do Codexu začalo/])
+              assert.equal(Object.keys(dict).filter(k=>re.test(k) && dict[k]).length,1,'catalogue '+lang);
+          }
           console.log('PASS Codex steps',browser.version(),available?'challenge':'HTTP 502',logins,'explicit login requests');
         }finally{await ctx.close();}
       }
