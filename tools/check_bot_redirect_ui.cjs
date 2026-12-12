@@ -5,8 +5,8 @@
 // Checks at 1440 and 375 CSS px: no address -> the Grok Bot hint is tied to Pripojiť and create gives the catalog
 // sentence with focus on the address field while the bot list stays; an exact https address is saved only with
 // test 'passed' and shown with its source; http is refused at the field without a request; a non-canonical address
-// (bare host, upper-case host, :443) is not sent and not rewritten: the canonical form is proposed and goes into the
-// field only on 'Vložiť túto adresu', then it is sent unchanged; a failed test keeps
+// (bare host, upper-case host, :443) goes to the gateway as typed and is never rewritten: the gateway's navrh is
+// offered and goes into the field only on 'Vložiť túto adresu', then it is sent unchanged; a failed test keeps
 // the list; the node configuration's address has no remove button; removal asks twice; stale revision, a lost
 // answer (504) and a success without the test are said and the list is read again; 403 hides the wizard; the AX
 // tree names the field and buttons; every new sentence is in the cs and en catalogs; dark and forced colours
@@ -48,6 +48,9 @@ function fake(run,{env=[],wizard=[],failing=[]}={}){
     if(body.action==='redirect'){
       if(state.next){const n=state.next;state.next=null;return n;}
       if(body.revision!==redirect().revision)return {status:409,body:{error:'stale_revision'}};
+      // the gateway keeps only the canonical form and names it (zly-redirect with navrh, 2001161)
+      const odd=body.uris.findIndex(u=>new URL(u).href!==u);
+      if(odd>=0)return {status:400,body:{error:'invalid_redirect',index:odd,navrh:new URL(body.uris[odd]).href}};
       const fresh=body.uris.findIndex(u=>!state.wizard.includes(u) && failing.includes(u));
       if(fresh>=0)return {status:422,body:{error:'redirect_test_failed',index:fresh}};
       state.wizard=[...body.uris];state.rev++;
@@ -101,15 +104,18 @@ async function runFlow(browser,width,failures,mutate=null){
     check(posts(run).length===0,'http address sent to the server');
     check(await p.locator('#nx-bot-connect-redirect-error').textContent()===T.invalid,'http not refused at the field');
     check(await field(p).getAttribute('aria-invalid')==='true','field not marked invalid');
-    // non-canonical addresses: proposed, never sent, never rewritten by the wizard itself.
+    // non-canonical addresses: sent as typed, the gateway's navrh offered, never rewritten by the wizard itself.
     const proposal=p.locator('#nx-bot-connect-redirect-proposal');
     const use=p.getByRole('button',{name:'Vložiť túto adresu'});
     for(const [typed,canon] of [['https://Bot.Example.NET/oauth/callback',GOOD],['https://bot.example.net:443/oauth/callback',GOOD],
                                 ['https://bot.example.net','https://bot.example.net/']]){
+      const before=posts(run).length;
       await field(p).fill(typed);
       await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+      await proposal.waitFor({timeout:4000}).catch(()=>{});
       await settle(page);
-      check(posts(run).length===0,'non-canonical address sent: '+typed);
+      check(posts(run).length===before+1 && posts(run).at(-1).uris.at(-1)===typed,'non-canonical address not sent as typed: '+typed);
+      check(state.wizard.length===0,'non-canonical address saved: '+typed);
       check(await p.locator('#nx-bot-connect-redirect-error').textContent()===T.canonical,'canonical sentence not said for '+typed);
       check(await proposal.isVisible() && await proposal.textContent()===canon,'proposal for '+typed+': '+await proposal.textContent());
       check(await field(p).inputValue()===typed,'field rewritten without the owner: '+await field(p).inputValue());
@@ -119,7 +125,7 @@ async function runFlow(browser,width,failures,mutate=null){
     await run.click(use);
     await settle(page);
     check(await field(p).inputValue()==='https://bot.example.net/','proposal not inserted on the click');
-    check(posts(run).length===0,'insert sent the address');
+    check(posts(run).length===3,'insert sent the address');
     check(await proposal.isHidden() && await p.locator('#nx-bot-connect-redirect-error').textContent()==='','proposal kept after insert');
     // exact https saved with test passed and its source.
     await field(p).fill(GOOD);
@@ -261,7 +267,7 @@ async function runLocale(browser,failures){
     state.next={status:422,body:{error:'redirect_test_failed',index:1}};
     await form.locator('input[type=url]').fill('https://bot.example.net/oauth/en');
     await form.evaluate(f=>f.requestSubmit());
-    const r5="The sign-in test with address 2 did not pass, nothing was saved. Check this address, ideally against the bot's application, and try again.";
+    const r5="The sign-in test with address 2 failed and nothing was saved. Check this address, ideally against the bot app, and try again.";
     check(await read(r5)===r5,'R5 not translated: '+await error.textContent());
     await error.evaluate(e=>{e.textContent='Adresa 3. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.';});
     const r8='Address 3 is in the list twice. Remove one occurrence and save again.';
@@ -304,8 +310,8 @@ async function catalog(failures){
 const mutants=[
   ['bez vlastníka ako stratená odpoveď',s=>s.replace("error.code === 'gateway_owner_missing'","error.code === 'x-none'")],
   ['odstránenie bez dôsledku',s=>s.replace("const warning = add(target.parentElement, 'p', redirectTexts.removeWarning);","const warning = add(target.parentElement, 'span', '');")],
-  ['nekanonická adresa odoslaná',s=>s.replace('if (canonical !== uri) {','if (false) {')],
-  ['tichý prepis',s=>s.replace('const uri = redirectInput.value;\n    if (!redirectValid(uri)) {','const uri = redirectCanonical(redirectInput.value) ?? redirectInput.value;\n    if (!redirectValid(uri)) {')],
+  ['vlastný výpočet v prehliadači',s=>s.replace('const uri = redirectInput.value;\n    if (!redirectValid(uri)) {','const uri = redirectInput.value;\n    if (new URL(uri).href !== uri) { showRedirectError(redirectTexts.canonical, new URL(uri).href); return; }\n    if (!redirectValid(uri)) {')],
+  ['tichý prepis',s=>s.replace('showRedirectError(redirectTexts.canonical, proposal);','redirectInput.value = proposal;\n        showRedirectError(redirectTexts.canonical, proposal);')],
   ['http prijaté',s=>s.replace("!uri.startsWith('https://')) return false;","false) return false;").replace("url.protocol === 'https:' &&","")],
   ['uloženie bez skúšky',s=>s.replace("data?.test !== 'passed' || ","")],
   ['409 skryje botov',s=>s.replace("announce(redirectTexts.missing, source);\n      if (!redirectForm.hidden) redirectInput.focus();\n      return;","announce(redirectTexts.missing, source);\n      hideBots();\n      return;")],
@@ -340,6 +346,6 @@ if(require.main===module)(async()=>{
     }
     if(caught!==mutants.length)failures.push(`mutants caught ${caught}/${mutants.length}`);
     if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} redirect wizard checks`);process.exitCode=1;}
-    else console.log(`PASS redirect wizard: no address -> hint at Pripojiť and the 409 sentence with focus on the field, list kept; https saved only with test passed, source shown; http refused at the field without a request; non-canonical proposed, inserted only on click, never sent or rewritten; failed test, success without test, lost answer and stale revision keep the list and are said; env address without remove; removal asks twice; 403 hides the wizard; catalog cs/en and others; dark and forced >= 4.5:1; 1440/375; mutants caught ${caught}/${mutants.length}`);
+    else console.log(`PASS redirect wizard: no address -> hint at Pripojiť and the 409 sentence with focus on the field, list kept; https saved only with test passed, source shown; http refused at the field without a request; non-canonical sent as typed, the gateway navrh offered and inserted only on click, never rewritten; failed test, success without test, lost answer and stale revision keep the list and are said; env address without remove; removal asks twice; 403 hides the wizard; catalog cs/en and others; dark and forced >= 4.5:1; 1440/375; mutants caught ${caught}/${mutants.length}`);
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -36,16 +36,9 @@ const redirectTexts = {
 };
 const redirectSources = {env: 'Nastavené v konfigurácii Nexusu. Tu sa nedá odstrániť.', wizard: 'Nastavené v sprievodcovi'};
 
-// The gateway stores an address only in its canonical form (WHATWG serialisation, as the gateway's pydantic AnyUrl):
-// lower-case host, no default port, "/" for an empty path. The wizard never rewrites the field by itself; it shows
-// the canonical form and inserts it only when the owner chooses to (2001291, 2001161 deviation 2).
-function redirectCanonical(uri) {
-  try {
-    return new URL(uri).href;
-  } catch {
-    return null;
-  }
-}
+// The gateway stores an address only in its canonical form and names it in the field navrh of its refusal
+// (2001161). The wizard computes no form of its own: it offers the gateway's and never rewrites the field by
+// itself (2001291, 2001344, agreement of the console thread with Grok Boti).
 
 // The gateway's rule for a return address (exact match later, so nothing is normalised).
 function redirectValid(uri) {
@@ -510,13 +503,6 @@ export function openBotConnect({opener, request}) {
     if (!redirectValid(uri)) {
       showRedirectError(redirectTexts.invalid);
       redirectInput.focus();
-      return;
-    }
-    const canonical = redirectCanonical(uri);
-    if (canonical !== uri) {
-      // The gateway would refuse it (zly-redirect): propose, never send or rewrite.
-      showRedirectError(redirectTexts.canonical, canonical ?? '');
-      redirectUse.focus();
       return;
     }
     const uris = wizardUris();
