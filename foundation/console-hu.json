@@ -519,6 +519,7 @@
   "Schvaľujem stiahnutie a prípravu prepisu": "Jóváhagyom az átírás letöltését és előkészítését",
   "Prípravu sa nepodarilo spustiť. Stlač mikrofón na opätovné overenie.": "Az előkészítés nem indult el. Nyomja meg újra a mikrofont.",
   "Uvoľni na serveri aspoň 3 GiB a stlač mikrofón znova.": "Szabadítson fel legalább 3 GiB helyet a szerveren, majd nyomja meg újra a mikrofont.",
+  "Server má teraz málo voľnej pamäte na prepis. Skús mikrofón o chvíľu znova alebo požiadaj správcu o viac pamäte.": "A szerveren most kevés a szabad memória az átíráshoz. Próbáld újra a mikrofont kicsit később, vagy kérj több memóriát a rendszergazdától.",
   "Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.": "Kérjen meg egy rendszergazdát a helyi modul ellenőrzésére vagy telepítésére az útmutató alapján.",
   "Otvoriť návod na diktovanie": "Diktálási útmutató megnyitása",
   "Kalendár sa nepodarilo načítať.": "A naptár betöltése nem sikerült.",

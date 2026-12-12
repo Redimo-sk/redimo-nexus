@@ -94,7 +94,7 @@ if [[ ! -f $state/owner ]]; then
     if getent passwd nxv-github >/dev/null || getent group nxv-github >/dev/null; then
         echo "Názov účtu alebo skupiny pre GitHub je už obsadený."; exit 1
     fi
-    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-provider-check.{timer,service} /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-speech{.socket,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
+    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-provider-check.{timer,service} /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-speech{.socket,.slice,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
         [[ ! -e $target && ! -L $target ]] || { echo "Existujúca inštalácia vyžaduje kontrolu."; exit 1; }
     done
     if getent passwd nexus-console >/dev/null || getent group nexus-owners >/dev/null || getent passwd nexus-update >/dev/null || getent group nexus-update >/dev/null; then
@@ -178,6 +178,7 @@ install -m 0644 "$target/redimo-nexus-prepare.socket" /etc/systemd/system/redimo
 install -m 0644 "$target/redimo-nexus-prepare-worker.service" /etc/systemd/system/redimo-nexus-prepare@.service
 # P8 R6c (12. 12. 2026): the Slovak recognizer runs as its own minimal-rights unit, never as a child of the console.
 install -m 0644 "$target/redimo-nexus-speech.socket" /etc/systemd/system/redimo-nexus-speech.socket
+install -m 0644 "$target/redimo-nexus-speech.slice" /etc/systemd/system/redimo-nexus-speech.slice
 install -m 0644 "$target/redimo-nexus-speech-worker.service" /etc/systemd/system/redimo-nexus-speech@.service
 for name in service timer; do
     install -m 0644 "$target/redimo-nexus-update.$name" "/etc/systemd/system/redimo-nexus-update.$name"

@@ -27,6 +27,10 @@ MANAGED = Path("/opt/redimo-nexus/providers/speech-sk")
 SOCKET = Path("/run/redimo-nexus-speech.sock")
 
 
+class LowMemory(OSError):
+    """The worker had too little free memory to load the model or to recognize; nothing was recognized."""
+
+
 class SocketWorker:
     """One worker behind redimo-nexus-speech.socket, used like the earlier child process: the connection is its input
     and output, closing it ends the worker."""
@@ -82,6 +86,7 @@ class Dictation:
         self.busy = threading.Lock()
         self.identity = None
         self.state = "absent"
+        self.reason = None
         self.last = 0
         self.process = None
         self.replies = None
@@ -137,6 +142,8 @@ class Dictation:
         self.process, self.replies = process, replies
         try:
             ready = self.answer(deadline)
+            if ready == {"error": "low_memory"}:
+                raise LowMemory()
             if not isinstance(ready,dict) or ready.get("ready") is not True:
                 raise ValueError()
         except BaseException:
@@ -192,6 +199,9 @@ class Dictation:
             return {"ready": True}
         self.send(len(body).to_bytes(4,"big")+bytes(body),deadline)
         result = self.answer(deadline)
+        if result == {"error": "low_memory"}:
+            # Not recognized for lack of memory; the worker stays up with the model loaded.
+            raise LowMemory()
         if result == {"error": "invalid_audio"}:
             # A recording the worker cannot read; the worker stays up with the model loaded.
             raise ValueError()
@@ -201,14 +211,18 @@ class Dictation:
         return result
 
     def probe(self, identity):
+        reason = None
         try:
             with self.busy:
                 usable = self.worker("probe",b"").get("ready") is True
+        except LowMemory:
+            usable, reason = False, "low_memory"
         except (OSError,ValueError,subprocess.SubprocessError):
             usable = False
         with self.lock:
             if self.identity == identity:
                 self.state = "ready" if usable else "unavailable"
+                self.reason = reason
                 self.last = time.monotonic()
 
     def status(self):
@@ -228,6 +242,8 @@ class Dictation:
                     "max_seconds":MAX_SECONDS,"max_bytes":MAX_BYTES,"format":"wav-pcm16-mono-16000"}
 
     def preparation(self):
+        if self.state == "unavailable" and self.reason == "low_memory":
+            return "low_memory"
         stage = provider_prepare.status("dictation-sk")
         if stage not in ("available","failed"):
             return stage
@@ -264,7 +280,7 @@ class Dictation:
                 stage=provider_prepare.request_install("dictation-sk")
             return reply(202 if stage in ("pending","available","installed") else 503,{"preparation":stage})
         if self.status()["state"]!="ready":
-            return reply(503,{"error":"dictation_unavailable"})
+            return reply(503,{"error":"dictation_low_memory" if self.reason=="low_memory" else "dictation_unavailable"})
         if h.headers.get("Transfer-Encoding") is not None or len(h.headers.get_all("Content-Length",[]))!=1:
             return reply(411,{"error":"length_required"})
         if h.headers.get_content_type()!="audio/wav":
@@ -309,6 +325,8 @@ class Dictation:
                 result=self.worker("decode",payload)
             except subprocess.TimeoutExpired:
                 return reply(504,{"error":"dictation_timeout"})
+            except LowMemory:
+                return reply(503,{"error":"dictation_low_memory"})
             except (ValueError,subprocess.SubprocessError,OSError):
                 return reply(503,{"error":"dictation_unavailable"})
             return reply(200,result)

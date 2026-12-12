@@ -51,7 +51,12 @@ async function run(){
     await mic(project).click();await project.getByText(/Uvoľni na serveri/).waitFor();
     await project.getByRole('link',{name:/návod/}).waitFor();
     assert.deepEqual(await page.evaluate(()=>counts),{mic:0,requests:2});
-    console.log('PASS Chrome shared composers, resource notice, approval, pending/failure/retry, verified status, draft and microphone privacy.');
+    // P8 R6c (12. 12.): too little free memory on the server is said plainly, without a download offer.
+    await page.evaluate(()=>phase='low_memory');
+    await mic(first).click();await first.getByText(/málo voľnej pamäte na prepis/).waitFor();
+    assert.equal(await first.getByRole('button',{name:/Schvaľujem/}).count(),0);
+    assert.deepEqual(await page.evaluate(()=>counts),{mic:0,requests:2});
+    console.log('PASS Chrome shared composers, resource notice, approval, pending/failure/retry, verified status, low memory, draft and microphone privacy.');
   }finally{await browser.close();}
 }
 run().catch(e=>{console.error(e.message);process.exitCode=1;});

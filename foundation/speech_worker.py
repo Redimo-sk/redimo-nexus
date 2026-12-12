@@ -7,9 +7,37 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import struct
 import sys
 import wave
+
+
+# P8 R6c (12. 12. 2026): the worker never pushes the machine into the out-of-memory killer. It loads the model only
+# with room for the model and one recognition (8. 12.: 1704 MiB after start, 2147 MiB at the peak of a recognition),
+# and recognizes only with room for that peak. Otherwise it answers {"error":"low_memory"}.
+LOAD_MIB = 2560
+DECODE_MIB = 640
+
+
+def available_mib():
+    try:
+        with open(os.environ.get("NEXUS_SPEECH_MEMINFO", "/proc/meminfo")) as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def low_memory(need):
+    free = available_mib()
+    if free is not None and free < need:
+        # stderr goes to the journal; stdout is the connection to the service.
+        print("speech_worker: low_memory available=%d MiB need=%d MiB" % (free, need), file=sys.stderr, flush=True)
+        return True
+    return False
 
 
 def disable_network():
@@ -79,8 +107,13 @@ def serve(model):
     # Owner's request of 8. 12.: dictation is fully active from the first press, so the model is loaded once and stays
     # loaded. One request is a 4-byte length and a WAV body, one reply is one JSON line. A closed input ends the worker.
     source = sys.stdin.buffer
+    # 0 (default, owner's request of 8. 12.): the model stays loaded. A positive number ends the worker after that many
+    # seconds without a request; the service starts a new one, which loads the model again, for the next recording.
+    idle = int(os.environ.get("NEXUS_SPEECH_IDLE_SECONDS", "0") or 0)
     print(json.dumps({"ready": True}), flush=True)
     while True:
+        if idle > 0 and not select.select([source], [], [], idle)[0]:
+            return None
         head = source.read(4)
         if not head:
             return None
@@ -94,7 +127,7 @@ def serve(model):
             reply = {"error": "invalid_audio"}
         else:
             # A failure of the recognizer itself ends the worker; the service starts a new one.
-            reply = transcribe(model, audio)
+            reply = {"error": "low_memory"} if low_memory(DECODE_MIB) else transcribe(model, audio)
         print(json.dumps(reply, ensure_ascii=True), flush=True)
 
 
@@ -102,6 +135,8 @@ def run():
     disable_network()
     from faster_whisper import WhisperModel
     mode, directory = sys.argv[1:]
+    if mode in ("probe", "serve") and low_memory(LOAD_MIB):
+        return {"error": "low_memory"}
     model = WhisperModel(str(Path(directory)), device="cpu", compute_type="int8",
                          cpu_threads=4, local_files_only=True, num_workers=1)
     if mode == "probe":

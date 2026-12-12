@@ -392,6 +392,7 @@ redimo-nexus-pty-control.socket
 redimo-nexus-pty.service
 redimo-nexus-speech-worker.service
 redimo-nexus-speech.socket
+redimo-nexus-speech.slice
 redimo-nexus-task-core.service
 redimo-nexus-update.service
 redimo-nexus-update.timer

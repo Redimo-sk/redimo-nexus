@@ -519,6 +519,7 @@
   "Schvaľujem stiahnutie a prípravu prepisu": "Approve download and setup of transcription",
   "Prípravu sa nepodarilo spustiť. Stlač mikrofón na opätovné overenie.": "Could not start preparation. Press the microphone to check again.",
   "Uvoľni na serveri aspoň 3 GiB a stlač mikrofón znova.": "Free at least 3 GiB on the server and press the microphone again.",
+  "Server má teraz málo voľnej pamäte na prepis. Skús mikrofón o chvíľu znova alebo požiadaj správcu o viac pamäte.": "The server is low on free memory for transcription right now. Try the microphone again shortly or ask an administrator for more memory.",
   "Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.": "Ask an administrator to check the local module or install it using the guide.",
   "Otvoriť návod na diktovanie": "Open dictation guide",
   "Kalendár sa nepodarilo načítať.": "Could not load the calendar.",

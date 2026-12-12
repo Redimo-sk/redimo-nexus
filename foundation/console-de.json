@@ -519,6 +519,7 @@
   "Schvaľujem stiahnutie a prípravu prepisu": "Download und Einrichtung der Transkription genehmigen",
   "Prípravu sa nepodarilo spustiť. Stlač mikrofón na opätovné overenie.": "Vorbereitung konnte nicht starten. Zum Prüfen das Mikrofon drücken.",
   "Uvoľni na serveri aspoň 3 GiB a stlač mikrofón znova.": "Gib mindestens 3 GiB auf dem Server frei und drücke das Mikrofon erneut.",
+  "Server má teraz málo voľnej pamäte na prepis. Skús mikrofón o chvíľu znova alebo požiadaj správcu o viac pamäte.": "Der Server hat gerade zu wenig freien Speicher für die Transkription. Versuche das Mikrofon gleich noch einmal oder bitte die Verwaltung um mehr Speicher.",
   "Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.": "Bitte die Administration, das lokale Modul zu prüfen oder nach Anleitung zu installieren.",
   "Otvoriť návod na diktovanie": "Diktieranleitung öffnen",
   "Kalendár sa nepodarilo načítať.": "Der Kalender konnte nicht geladen werden.",
