@@ -2,10 +2,10 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """K9 broker (UID nexus-k9): API-key accounts whose value lives only in the Nexus OpenBao.
 
-Console socket (peer nexus-console only): list, status, store, rotate, verify, remove and result for the route
-/api-key-account, and work for k9_client. Readers socket (peers nxv-<provider> only): lease and consume of one
-broker ticket. A key arrives only in store or rotate; it is written to OpenBao with CAS and dropped. It is never
-logged, put in the database, returned or passed on. The broker token comes only from
+Console socket (peer nexus-console only): consent_text, methods, list, status, store, rotate, verify, remove and
+result for the route /api-key-account, and work for k9_client. Readers socket (peers nxv-<provider> only): lease
+and consume of one broker ticket. A key arrives only in store or rotate; it is written to OpenBao with CAS and
+dropped. It is never logged, put in the database, returned or passed on. The broker token comes only from
 $CREDENTIALS_DIRECTORY/k9-broker-token; its policy has no read on any value."""
 import argparse
 from contextlib import contextmanager
@@ -55,6 +55,7 @@ CONSENT_TEXTS = {
 CONSENT_CURRENT = 'k9-pripojit-3'
 FIELDS = {
     'consent_text': ({'action'}, set()),
+    'methods': ({'action'}, set()),
     'list': ({'action'}, {'provider'}),
     'status': ({'action', 'account_id'}, set()),
     'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id', 'actor'},
@@ -353,9 +354,9 @@ class Broker:
 
     # ---- console actions (route /api-key-account) ----------------------------------------------------------
     def console(self, uid, data):
-        handler = {'consent_text': self.consent_text, 'list': self.list, 'status': self.status, 'store': self.store,
-                   'rotate': self.rotate, 'verify': self.verify, 'remove': self.remove, 'result': self.result,
-                   'work': self.work}.get(data.get('action'))
+        handler = {'consent_text': self.consent_text, 'methods': self.method_list, 'list': self.list,
+                   'status': self.status, 'store': self.store, 'rotate': self.rotate, 'verify': self.verify,
+                   'remove': self.remove, 'result': self.result, 'work': self.work}.get(data.get('action'))
         wire.require(handler is not None)
         # A vault method without its adapter would take the key and end as failed/provider_unreachable ("Poskytovateľ
         # nie je dostupný."): store and verify answer unsupported_method before the key reaches the vault and before
@@ -403,15 +404,22 @@ class Broker:
         """True only when the adapter file the worker would run (k9_runtime.Worker.adapter: <adapters>/<method>) does
         not exist. Any other outcome of the check (an adapter the worker would refuse, a path the broker may not read)
         changes nothing: the worker judges it as before, and an error of the check itself goes to the journal."""
+        return self.adapter_present(method) is False
+
+    def adapter_present(self, method):
+        """The broker's one adapter check, read by the store and verify guard (adapter_missing) and by the action
+        methods: False when the adapter file the worker would run (<adapters>/<method>) does not exist, True when it
+        does (the worker still judges its type, mode and owner), None when the check itself fails; the journal then
+        names the method and the errno."""
         try:
             (self.adapters / method).lstat()
         except FileNotFoundError:
-            return True
+            return False
         except OSError as error:
             print('k9-broker: adapter check method=%s errno=%s, the worker judges the request as before'
                   % (method, error.errno), file=sys.stderr, flush=True)
-            return False
-        return False
+            return None
+        return True
 
     @staticmethod
     def consent_text(data):
@@ -419,6 +427,23 @@ class Broker:
         the vault is sealed."""
         shape(data)
         return consent_text()
+
+    def method_list(self, data):
+        """Action methods (route contract version 2, Konzola 2000938): every vault_worker_api method of the table
+        (the methods store accepts), sorted, each with adapter_present, the check of the store and verify guard:
+        true, false, or null when the check fails. No database or vault is read, so it answers even while the vault
+        is sealed; the answer names no account, reference, path or key."""
+        shape(data)
+        listed = []
+        for method in sorted(self.methods):
+            try:
+                adapter = self.adapter_present(method)
+            except Exception as error:
+                print('k9-broker: adapter check failed method=%s error=%s, methods answers null'
+                      % (method, type(error).__name__), file=sys.stderr, flush=True)
+                adapter = None
+            listed.append({'id': method, 'adapter': adapter})
+        return {'methods': listed}
 
     def list(self, data):
         shape(data)

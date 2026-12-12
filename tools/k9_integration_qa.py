@@ -830,6 +830,26 @@ class Scenario:
         # Evidence for Konzola (route contract): the answer exactly as the wizard receives it.
         print('DOKLAD consent_text HTTP 200 ' + json.dumps(sentence, ensure_ascii=False, sort_keys=True), flush=True)
         self.expect({'action': 'consent_text', 'lang': 'en'}, 400, 'invalid_request')
+        # Route contract version 2 (architect 12. 12., Konzola 2000938): methods lists every vault method of the
+        # table with the broker's one adapter check; an adapter taken away shows false at once and store of its
+        # method is refused before the vault (unsupported_method), put back it shows true again.
+        installed = [{'id': method, 'adapter': True} for method in sorted(m for m, _ in OVERLAY.values())]
+        listed = self.expect({'action': 'methods'}, 200)
+        assert listed == {'methods': installed}, listed
+        print('DOKLAD methods HTTP 200 ' + json.dumps(listed, sort_keys=True), flush=True)
+        self.expect({'action': 'methods', 'provider': 'groq'}, 400, 'invalid_request')
+        groq = OVERLAY['groq'][0]
+        aside = ADAPTERS.parent / 'k9-adapter-aside'
+        (ADAPTERS / groq).rename(aside)
+        try:
+            listed = self.expect({'action': 'methods'}, 200)
+            assert listed == {'methods': [dict(item, adapter=item['id'] != groq) for item in installed]}, listed
+            self.expect({'action': 'store', 'provider': 'groq', 'access_method': groq, 'label': 'Bez adaptéra',
+                         'credential': QA.canaries['tmp'], **CONSENT, 'request_id': str(uuid.uuid4())}, 400,
+                        'unsupported_method')
+        finally:
+            aside.rename(ADAPTERS / groq)
+        assert self.expect({'action': 'methods'}, 200) == {'methods': installed}
         assert self.expect({'action': 'list'}, 200) == {'accounts': []}
         for raw in (b'', b'not json', b'[1]', b'"list"'):
             assert self.api(raw=raw) == (400, {'error': 'invalid_request'}), raw
@@ -896,6 +916,8 @@ class Scenario:
         assert self.sql('SELECT COUNT(*) FROM k9_consent') == '0'
         denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-groq', None, self.root), 404)
         print('PASS scenario 9 (route): consent_text serves version, language, text and SHA-256 of the sentence; '
+              'methods lists the vault methods with the adapter check (an adapter taken away: false, store of its '
+              'method unsupported_method); '
               'shapes, invalid_request, unsupported_method, consent_required (api_consent, consent_version, '
               'consent_lang, consent_sha256), consent_stale 409 for another version, language or text, a '
               'browser-named actor refused, label_invalid, not_found, result unknown; nothing stored in OpenBao or '
@@ -1140,6 +1162,7 @@ class Scenario:
         # Each service checks its peer UID itself, even for a caller that can open the socket.
         lease = {'action': 'lease', 'ticket': str(uuid.uuid4())}
         assert self.rpc_as('root', RUN / 'console.sock', {'action': 'list'}) == {'refused': 'unavailable'}
+        assert self.rpc_as('root', RUN / 'console.sock', {'action': 'methods'}) == {'refused': 'unavailable'}
         assert self.rpc_as('nexus-k9', RUN / 'readers.sock', lease) == {'refused': 'unavailable'}
         assert self.rpc_as('nxv-groq', RUN / 'readers.sock', lease) == {'error': 'not_found'}
         assert self.rpc_as('root', RUN / 'worker-claude.sock', {'action': 'stop', 'account_id': account_a}) \
@@ -1219,6 +1242,8 @@ class Scenario:
         view = self.status(account_b)
         assert view['state'] == locked and 'reason' not in view, view
         assert {entry['state'] for entry in self.expect({'action': 'list'}, 200)['accounts']} == {locked}
+        assert self.expect({'action': 'methods'}, 200) == {'methods': [
+            {'id': method, 'adapter': True} for method in sorted(m for m, _ in OVERLAY.values())]}
         assert self.work(connection, generation, 'Zapečatený trezor') == {'error': locked}
         assert self.sql("SELECT COUNT(*) FROM k9_account WHERE label='Zapečatené'") == '0'
         self.bao.unseal(self.key)
@@ -1230,8 +1255,8 @@ class Scenario:
         assert self.last_key() == sha(QA.canaries['b2'])
         self.no_leases()
         print('PASS scenarios 5 and 10 (sealed): store, verify, rotate, remove 423 vault_locked, status and list '
-              'show vault_locked, work and a lease while sealed refused with vault_locked; after unsealing verify '
-              'and work succeed with the stored key', flush=True)
+              'show vault_locked, methods answers, work and a lease while sealed refused with vault_locked; after '
+              'unsealing verify and work succeed with the stored key', flush=True)
 
     def vault_restart(self, account_b, connection, generation):
         """An OpenBao restart recreates its socket without the ACL: the broker answers vault_unavailable until its

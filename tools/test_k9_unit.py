@@ -838,6 +838,140 @@ class AdapterGuard(unittest.TestCase):
         self.assertEqual([row['access_method'] for row in broker.db.consents], ['groq_vault_api'])
 
 
+class MethodsAction(unittest.TestCase):
+    """methods (route contract version 2, architect 12. 12. for Konzola 2000938): every vault method of the table with
+    whether the adapter file the worker would run exists, from the broker's one adapter check (adapter_present), which
+    also guards store and verify: true, false, or null when the check itself fails. No database, vault, account,
+    reference, path or key; a body with any other field is invalid_request."""
+
+    TABLE = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'},
+             'kimi_vault_api': {'provider': 'kimi', 'env': None},
+             'anthropic_vault_api': {'provider': 'claude', 'env': 'ANTHROPIC_API_KEY'}}
+    PROVIDER = {method: spec['provider'] for method, spec in TABLE.items()}
+
+    def broker(self, adapters):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db = broker.vault = None  # methods reads neither: any use would fail the test
+        broker.methods = dict(self.TABLE)
+        broker.adapters = adapters
+        broker.store = lambda data: {'handled': 'store'}
+        broker.verify = lambda data: {'handled': 'verify'}
+        return broker
+
+    def ask(self, broker, data):
+        """The answer of console() and what the journal got meanwhile."""
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            answer = broker.console(0, dict(data))
+        return answer, journal.getvalue()
+
+    def store(self, broker, method):
+        """What console() makes of a store of the method: the handler, or the code it refused with."""
+        try:
+            return self.ask(broker, {'action': 'store', 'provider': self.PROVIDER[method], 'access_method': method,
+                                     'credential': KEY})[0]['handled']
+        except wire.Refused as exc:
+            return exc.code
+
+    def test_every_method_of_the_table_with_its_adapter(self):
+        broker = self.broker(installed_adapters(self, 'groq_vault_api', 'anthropic_vault_api'))
+        answer, journal = self.ask(broker, {'action': 'methods'})
+        self.assertEqual(answer, {'methods': [{'id': 'anthropic_vault_api', 'adapter': True},
+                                              {'id': 'groq_vault_api', 'adapter': True},
+                                              {'id': 'kimi_vault_api', 'adapter': False}]})
+        self.assertEqual(journal, '')
+        # The method listed without its adapter is the one the guard refuses; the others reach the handler.
+        for item in answer['methods']:
+            self.assertEqual(self.store(broker, item['id']),
+                             'unsupported_method' if item['adapter'] is False else 'store', item)
+        # The check runs at every request: an adapter installed or taken away shows at once.
+        (broker.adapters / 'kimi_vault_api').write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
+        (broker.adapters / 'groq_vault_api').unlink()
+        self.assertEqual(self.ask(broker, {'action': 'methods'})[0]['methods'],
+                         [{'id': 'anthropic_vault_api', 'adapter': True}, {'id': 'groq_vault_api', 'adapter': False},
+                          {'id': 'kimi_vault_api', 'adapter': True}])
+        self.assertEqual((self.store(broker, 'groq_vault_api'), self.store(broker, 'kimi_vault_api')),
+                         ('unsupported_method', 'store'))
+        # Without an adapter folder no method has its adapter.
+        broker.adapters = broker.adapters.parent / 'none'
+        self.assertEqual({item['adapter'] for item in self.ask(broker, {'action': 'methods'})[0]['methods']}, {False})
+
+    def test_methods_and_the_guard_read_one_check(self):
+        """adapter comes from no second list: whatever the one check answers, methods and the guard follow it."""
+        broker = self.broker(installed_adapters(self))
+        states = {'anthropic_vault_api': True, 'groq_vault_api': None, 'kimi_vault_api': False}
+        with mock.patch.object(k9_broker.Broker, 'adapter_present', lambda self, method: states[method]):
+            answer, journal = self.ask(broker, {'action': 'methods'})
+            self.assertEqual(answer, {'methods': [{'id': method, 'adapter': states[method]}
+                                                  for method in sorted(states)]})
+            for method, state in states.items():
+                self.assertEqual(broker.adapter_missing(method), state is False, method)
+                self.assertEqual(self.store(broker, method), 'unsupported_method' if state is False else 'store',
+                                 method)
+        self.assertEqual(journal, '')
+
+    def test_an_error_of_the_check_is_null(self):
+        # The adapter folder is a file: every check fails (ENOTDIR), every method is null and the journal names each.
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        folder = Path(holder.name) / 'adapters'
+        folder.write_text('x', encoding='utf-8')
+        answer, journal = self.ask(self.broker(folder), {'action': 'methods'})
+        self.assertEqual(answer, {'methods': [{'id': method, 'adapter': None} for method in sorted(self.TABLE)]})
+        line = 'k9-broker: adapter check method=%s errno=%d, the worker judges the request as before'
+        self.assertEqual(journal.splitlines(), [line % (method, errno.ENOTDIR) for method in sorted(self.TABLE)])
+        # A path the broker may not read is null too; the guard leaves such a store to the worker, as before.
+        broker = self.broker(installed_adapters(self, 'groq_vault_api'))
+        with mock.patch.object(type(broker.adapters), 'lstat', side_effect=PermissionError(13, 'denied')):
+            answer, journal = self.ask(broker, {'action': 'methods'})
+            self.assertEqual({item['adapter'] for item in answer['methods']}, {None})
+            self.assertEqual(self.store(broker, 'kimi_vault_api'), 'store')
+        self.assertEqual(len(journal.splitlines()), len(self.TABLE))
+        # Any other error of one method's check makes only that method null; the journal names its class only.
+        real = k9_broker.Broker.adapter_present
+
+        def present(self, method):
+            if method == 'kimi_vault_api':
+                raise RuntimeError(KEY)
+            return real(self, method)
+
+        with mock.patch.object(k9_broker.Broker, 'adapter_present', present):
+            answer, journal = self.ask(broker, {'action': 'methods'})
+        self.assertEqual(answer, {'methods': [{'id': 'anthropic_vault_api', 'adapter': False},
+                                              {'id': 'groq_vault_api', 'adapter': True},
+                                              {'id': 'kimi_vault_api', 'adapter': None}]})
+        self.assertEqual(journal, 'k9-broker: adapter check failed method=kimi_vault_api error=RuntimeError, '
+                                  'methods answers null\n')
+
+    def test_shape_and_nothing_secret(self):
+        broker = self.broker(installed_adapters(self, 'groq_vault_api'))
+        for data in ({'action': 'methods', 'provider': 'groq'}, {'action': 'methods', 'credential': KEY},
+                     {'action': 'methods', 'account_id': str(uuid.uuid4())}, {'action': 'methods', 'actor': 'x'}):
+            with self.assertRaises(wire.Refused) as caught:
+                self.ask(broker, data)
+            self.assertEqual(caught.exception.code, 'invalid_request', data)
+        answer, _ = self.ask(broker, {'action': 'methods'})
+        self.assertEqual(set(answer), {'methods'})
+        self.assertEqual([item['id'] for item in answer['methods']], sorted(self.TABLE))
+        for item in answer['methods']:
+            self.assertEqual(set(item), {'id', 'adapter'})
+            self.assertIn(item['adapter'], (True, False, None))
+        text = json.dumps(answer)
+        for mark in (KEY, 'bao:', str(broker.adapters), '/etc/', '/run/', 'account', 'provider', 'env', 'API_KEY'):
+            self.assertNotIn(mark, text)
+
+    def test_the_route_forwards_methods_like_every_read(self):
+        """The console forwards methods like list and consent_text: no actor added, a body naming one refused, and
+        an unreachable broker is vault_unavailable. The owner check of nexus.py runs before the body is read."""
+        self.assertIn('methods', k9_console.ACTIONS)
+        self.assertNotIn('methods', k9_console.CONSENTED)
+        self.assertEqual(k9_console.handle({'action': 'methods'}, socket_path='/nonexistent/k9.sock'),
+                         (424, {'error': 'vault_unavailable'}))
+        self.assertEqual(k9_console.handle({'action': 'methods', 'actor': 'unix:0:root'},
+                                           socket_path='/nonexistent/k9.sock'), (400, {'error': 'invalid_request'}))
+        self.assertEqual(k9_broker.FIELDS['methods'], ({'action'}, set()))
+
+
 class FakeVersions:
     def __init__(self, current, versions):
         self.current, self.doc, self.writes = current, versions, []
