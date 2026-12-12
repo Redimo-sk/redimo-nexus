@@ -1,4 +1,5 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
 # Used by the personal installer only after strict SSH host verification.
 function Start-NexusGraphicalSsh([string[]]$RemoteArguments) {
     $start=New-NexusNativeProcessInfo $ssh (@($options)+$RemoteArguments)
