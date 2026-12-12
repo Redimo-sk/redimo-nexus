@@ -640,6 +640,13 @@ class QuotaDetailTest(unittest.TestCase):
         for secret in (SUBJECT, EMAIL, "SuperGrok", "ucet-7Q2Z"):
             self.assertNotIn(secret, log)
             self.assertNotIn(secret.encode(), self.fx.journal())
+        # R7 2001247: the registration leaves only in the reply; no file of the holder tree (profile, owner state,
+        # helper journal, CLI notes) holds it. scenario.json is the input of the synthetic CLI itself.
+        for path in self.fx.dir.rglob("*"):
+            if path.is_file() and not path.is_symlink() and path.name != "scenario.json":
+                data = path.read_bytes()
+                for secret in (SUBJECT, EMAIL):
+                    self.assertNotIn(secret.encode(), data, str(path))
         self.assertTrue(gone(self.fx.cli_pids()[0]))
 
     def test_binding_change_or_revocation_during_measurement_drops_the_window(self):
