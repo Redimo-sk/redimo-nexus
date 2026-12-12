@@ -93,6 +93,7 @@ function claim(id){const token={};claims.set(id,token);return token;}
 function current(id,token){return claims.get(id)===token;}
 // A list is K9's word only as a whole: every row an object with its own non-empty account_id (no duplicates) and a
 // state the wizard knows. Anything else is refused as a whole and changes no row (R7 after R6c2, round 1).
+// When K9 adds a new account state, extend k9States too: until then the wizard refuses every list that has it.
 function wholeList(list){
   if(!Array.isArray(list))return false;
   const ids=new Set();
