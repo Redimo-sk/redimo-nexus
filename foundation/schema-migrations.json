@@ -796,6 +796,14 @@
     "reason": "Only the columns this unit adds are filled, once: a pinned account of release 5 gets confirmed_model = model with origin migrated and the sha256 of the release 5 k9-methods.json; the condition confirmed_model IS NULL makes it repeatable and model, model_revision, generation and state are never touched."
    }
   ]
+ },
+ {
+  "id": "0095",
+  "file": "k9-api-slot.sql",
+  "kind": "expand",
+  "sha256": "cf138ddc9742d04f71a04d78b345daf0d92edcc8c93d006bc636a99772ff3a3f",
+  "rerunnable": true,
+  "rollback": "Forward-only expand. Restore the previous application (R6f4): the broker stages no API worker per K9 account and calls neither k9_api_slot_bind nor k9_api_slot_release. Nothing is removed (No-Delete): the table k9_api_slot with its rows and data_class rows, the procedures k9_api_slot_bind and k9_api_slot_release with their EXECUTE grants to nexus_k9, the views k9_api_slot_current, k9_xai_slot_current and owner_k9_api_slots with SELECT to nexus_owner_console, and the agent, seat, subscription and app rows of a staged worker stay; the previous application does not use them. The replaced view k9_work_scope keeps its columns, their order and its rows; is_active is stricter only for xai_vault_api without a current xAI slot and for accounts with a k9_api_slot row, which only 0095 creates."
  }
  ]
 }

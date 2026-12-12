@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
--- 2001357. Number the unit at integration (NNNN). No backfill on install.
+-- 2001357, unit 0095. No backfill on install.
 -- One local worker per API account, never a personal manager. K9 owns the transaction.
 USE nexus;
 CREATE TABLE IF NOT EXISTS k9_api_slot (
