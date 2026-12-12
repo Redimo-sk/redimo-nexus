@@ -834,7 +834,7 @@ const rotateMutants=[
   ['uncertain rotate not resolved by result',"if(unsure){","if(false){"],
   ['verify click leaves the row as it was',"update(item.account_id,{state:'verifying',reason:null});",""],
   ['an unsure row is unlocked without K9',"if(open)update(id,{state:'verifying',unsure:true});",""],
-  ['a list that did not arrive empties the rows',"if(read){s.k9=true;s.accountsRead=true;s.accounts=answer.body.accounts;}","s.accounts=read ? answer.body.accounts : [];"],
+  ['a list that did not arrive empties the rows',"if(known){s.k9=true;s.accountsRead=true;s.accounts=list;}","s.accounts=list || [];"],
   ['an incomplete list unlocks the row',"const known=Boolean(row) && typeof row.state==='string' && Object.hasOwn(k9States,row.state);","const known=Boolean(list);"],
   ['ready from the list after a lost answer is not connected',"if(known && row?.state==='ready'){","if(known && row?.state==='ready' && !why){"],
   ['a second Zistiť stav while one runs',"if(settling.has(item.account_id) || ask.disabled)return;ask.disabled=true;",""],
