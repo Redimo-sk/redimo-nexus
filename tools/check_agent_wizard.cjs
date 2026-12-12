@@ -754,10 +754,11 @@ async function runRotate(browser,failures,mutate=null){
       await enterRow(page);
       const other={...ACC,account_id:'acc-syntheticky-2',label:'Iný účet'};
       k9state.verifyAbort=true;
-      k9state.listQueue=[{json:{accounts:[]}},{json:{accounts:[other]}},{json:{accounts:[{...ACC,state:'neznamy'}]}},{json:{accounts:[{...ACC,state:undefined}]}}];
+      k9state.listQueue=[{json:{accounts:[]}},{json:{accounts:[other]}},{json:{accounts:[{...ACC,state:'neznamy'}]}},{json:{accounts:[{...ACC,state:undefined}]}},
+        {json:{accounts:[{...ACC,state:'ready'},{...ACC,state:'verifying'}]}},{json:{accounts:[{...ACC,state:'failed'},null]}}];
       await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
       const base=k9state.lists || 0;
-      for(const [i,name] of [[0,'empty list'],[1,'list without the account'],[2,'unknown state'],[3,'no state']]){
+      for(const [i,name] of [[0,'empty list'],[1,'list without the account'],[2,'unknown state'],[3,'no state'],[4,'duplicate account ready and verifying'],[5,'broken neighbour row']]){
         if(i>0)await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').click({timeout:3000}).catch(()=>{});
         await until(page,()=>(k9state.lists || 0)>=base+i+1);
         await page.waitForTimeout(200);
@@ -765,6 +766,8 @@ async function runRotate(browser,failures,mutate=null){
         check(v.label===ACC.label && v.state==='Overuje sa spojenie' && v.rotateOff && v.settle && /nepodarilo zistiť/.test(v.status),
           `incomplete list (${name}): the row is not kept locked `+JSON.stringify(v));
       }
+      const early=await page.evaluate(()=>(window.__connected || []).length);
+      check(early===0,'incomplete list: nx-agent-connected sent '+early);
       k9state.accounts[0].state='failed';k9state.accounts[0].reason='provider_rejected_key';
       await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').click();
       await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overenie zlyhalo',null,{timeout:8000}).catch(()=>{});
@@ -882,7 +885,8 @@ const rotateMutants=[
   ['verify click leaves the row as it was',"update(item.account_id,{state:'verifying',reason:null});",""],
   ['an unsure row is unlocked without K9',"if(open)update(id,{state:'verifying',unsure:true});",""],
   ['a list that did not arrive empties the rows',"if(known){s.k9=true;s.accountsRead=true;s.accounts=list;}","s.accounts=list || [];"],
-  ['an incomplete list unlocks the row',"const known=Boolean(row) && typeof row.state==='string' && Object.hasOwn(k9States,row.state);","const known=Boolean(list);"],
+  ['an incomplete list unlocks the row',"const row=wholeList(list) ? list.find(item=>item.account_id===id) : undefined;","const row=list?.find(item=>item?.account_id===id);"],
+  ['a duplicate account in the list is taken',"    if(ids.has(item.account_id))return false;\n",""],
   ['ready from the list after a lost answer is not connected',"if(known && row?.state==='ready'){","if(known && row?.state==='ready' && !why){"],
   ['a second Zistiť stav while one runs',"if(settling.has(item.account_id) || ask.disabled)return;ask.disabled=true;",""],
   ['K9 adapter false ignored',"function adapterOff(id){return s.adapters?.get(id)===false;}","function adapterOff(id){return false;}"],

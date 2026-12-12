@@ -91,6 +91,19 @@ function readAdapters(answer){
 const claims=new Map(),settling=new Map();
 function claim(id){const token={};claims.set(id,token);return token;}
 function current(id,token){return claims.get(id)===token;}
+// A list is K9's word only as a whole: every row an object with its own non-empty account_id (no duplicates) and a
+// state the wizard knows. Anything else is refused as a whole and changes no row (R7 after R6c2, round 1).
+function wholeList(list){
+  if(!Array.isArray(list))return false;
+  const ids=new Set();
+  for(const item of list){
+    if(!item || typeof item!=='object' || typeof item.account_id!=='string' || !item.account_id)return false;
+    if(ids.has(item.account_id))return false;
+    ids.add(item.account_id);
+    if(typeof item.state!=='string' || !Object.hasOwn(k9States,item.state))return false;
+  }
+  return true;
+}
 
 // K9 answers carry an error code in the body; the shared request() keeps it only for 404, so K9 has its own call.
 async function k9(data){
@@ -111,7 +124,7 @@ async function loadAccounts(mine){
   s.adapters=readAdapters(methods);
   s.k9=!answer.status || answer.status!==404;
   s.accountsRead=Array.isArray(answer.body?.accounts);
-  s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts : [];
+  s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts.filter(item=>item && typeof item==='object') : [];
   if(answer.error)s.notice=answer.error;
 }
 // After an answer that did not arrive (the request broke off), a refusal or a wait that ran out, K9's own list says
@@ -124,10 +137,11 @@ async function settle(id,host,mine,why){
   try{answer=await k9({action:'list'});}finally{if(settling.get(id)===token)settling.delete(id);}
   if(!live(mine) || !current(id,token))return;
   const list=Array.isArray(answer.body?.accounts) ? answer.body.accounts : null;
-  const row=list?.find(item=>item?.account_id===id);
-  // Only a list that names this account in a known state is K9's word on it. An empty list, a list without the
-  // account or with a state the wizard does not know keeps the row locked (R7 after R6c, finding 1).
-  const known=Boolean(row) && typeof row.state==='string' && Object.hasOwn(k9States,row.state);
+  // Only a whole list that names this account is K9's word on it. An empty list, a list without the account, a list
+  // with a duplicate account, a broken row or a state the wizard does not know keeps the row locked (R7 after R6c,
+  // finding 1; R7 after R6c2, round 1).
+  const row=wholeList(list) ? list.find(item=>item.account_id===id) : undefined;
+  const known=Boolean(row);
   if(known){s.k9=true;s.accountsRead=true;s.accounts=list;}
   const open=!known || row?.state==='verifying';
   if(open)update(id,{state:'verifying',unsure:true});
