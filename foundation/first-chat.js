@@ -332,7 +332,7 @@ function renderFirstChat(item, heading, detail) {
     if(!active)return;
     const credential=active.node.querySelector('input[name=credential]');
     if(credential)credential.value='';
-    active.ui.migration(false);parking.append(active.node);active=null;
+    active.ui.migration(false,null,true);parking.append(active.node);active=null;
   }
   const wizard=showSetupFlow(setupPanel,{
     park,snapshot,messagePrepared:sync,nominations:keys=>messageComposer.nominations(keys),
@@ -345,7 +345,7 @@ function renderFirstChat(item, heading, detail) {
           openAntigravityTerminal:async(source,id)=>ownerTerminal?.openAntigravityTerminal(source,id) ?? false,
           openClaudeSignIn:(...args)=>ownerTerminal?.openClaudeSignIn(...args),openClaudeManagerTerminal:(source,purpose)=>ownerTerminal?.openManager(source,purpose),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
-          allowsProvider:provider=>wizard.allowsProvider(provider)},key);
+          allowsProvider:provider=>wizard.allowsProvider(provider)},key,methods!==null);
         account={node,ui};accounts.set(key,account);
       }else parent.append(account.node);
       active=account;active.ui.migration(migration,methods);return active.ui;

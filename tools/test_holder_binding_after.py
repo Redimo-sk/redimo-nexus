@@ -24,6 +24,8 @@ class ChangeWhileWaiting(unittest.TestCase):
             ob = mod.card(base.db)
             holder = ob.codex_holder_login if mod is codex else ob.holder_login
             request = dict(mod.CODEX if mod is codex else mod.GROK, action=action)
+            if action == 'login':
+                request['connection_id'] = mod.CID
             entered = []
             def read(owner, cid, gen, *, observed=None):
                 self.assertEqual(cid,mod.CID)

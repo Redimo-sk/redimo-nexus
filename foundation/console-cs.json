@@ -848,5 +848,6 @@
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Jiné připojení ještě není dokončené. Dokončete ho tlačítkem Pokračovat v rozpracovaném připojení, nebo počkejte, až vyprší (nejvýše 15 minut).",
   "Pokračovať v rozpracovanom pripojení": "Pokračovat v rozpracovaném připojení",
   "Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.": "Plán se neodeslal. Nic se nespustilo. Vybraný účet Codex zatím není připraven přijímat plány. Dokončete jeho připojení a pošlete plán znovu.",
-  "Neodoslané – po pripojení Codexa pošli znova": "Neodesláno – po připojení Codexu pošlete znovu"
+  "Neodoslané – po pripojení Codexa pošli znova": "Neodesláno – po připojení Codexu pošlete znovu",
+  "Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.": "Vybraný účet se mezitím změnil, například v jiném okně. Nic se neodpojilo ani nespustilo. Obnovte stav a zkontrolujte, který účet je teď vybraný."
 }

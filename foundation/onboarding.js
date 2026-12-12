@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-function showOnboarding(parent,chat,providerKey) {
+function showOnboarding(parent,chat,providerKey,filteredMount=false) {
   const panel = add(parent,'section');
   panel.className='first-provider';
   const slots = new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot]));
@@ -89,6 +89,17 @@ function showOnboarding(parent,chat,providerKey) {
     if (!response.ok) throw Error(response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
       'Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.');
     return response.json();
+  }
+  function selectionChanged(){
+    stopWatching();
+    ++generation;
+    displayed=null;taskView=false;
+    controls.replaceChildren();results.replaceChildren();accountStatus.textContent='';
+    const notice=add(controls,'p','Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.');
+    notice.setAttribute('role','status');
+    notice.tabIndex=-1;
+    action(controls,'Obnoviť stav',()=>refresh());
+    if(!panel.closest('[hidden]'))notice.focus();
   }
   function action(box,label,fn) {
     const b = button(box,label,async()=>{
@@ -837,26 +848,45 @@ function showOnboarding(parent,chat,providerKey) {
     if(device && !step && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
     let continueLogin;
     if (session.ready || session.account_verified || (method.id!=='chatgpt_device' && (device && state==='pending' && !challenge && method.id!=='grok_device'))) {
-      action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
+      action(actions,'Odpojiť účet',async()=>{
+        if(rev!==generation || !panel.isConnected)return;
+        taskView=false;
+        if(!holder){await call({action:'disconnect',...selected});await refresh();return;}
+        if(!session.connection_id){await refresh();return;}
+        stopWatching();
+        let problem;
+        try {
+          await call({action:'disconnect',...selected,connection_id:session.connection_id});
+        } catch(e) {problem=e;}
+        if(rev!==generation || !panel.isConnected)return;
+        if(problem && denied(problem)){
+          controls.replaceChildren();results.replaceChildren();
+          action(controls,'Obnoviť stav',()=>refresh());
+          throw problem;
+        }
+        if(problem?.code==='agent_connection_changed'){selectionChanged();return;}
+        await refresh();
+        if(problem)throw problem;
+      });
     } else if (device && state!=='pending' && !session.holder_verified) {
       // R6a.2: a verified holder profile (OVERENE) never offers a second login.
       continueLogin=action(actions,loginLabel(),async()=>{
+        if(rev!==generation || !panel.isConnected)return;
         stopWatching();
         let auth;
         try {
-          auth=await call({action:'login',...selected});
+          // Only a first choice is unaddressed. Never infer the account from another tab.
+          auth=await call({action:'login',...selected,...(holder?{connection_id:session.connection_id ?? null}:{})});
         } catch(e) {
           if(rev!==generation || !panel.isConnected)return;
           if(holder && denied(e))throw e;
-          if(holder && e.code==='agent_connection_changed'){
-            controls.querySelector('[data-challenge]')?.remove();
-            await refresh();
-            return;
-          }
+          if(holder && e.code==='agent_connection_changed'){selectionChanged();return;}
           await refresh();
           throw e;
         }
         if (rev!==generation || !panel.isConnected) return;
+        if(holder && ((session.connection_id && auth.connection_id!==session.connection_id) ||
+            (!session.connection_id && (auth.url || auth.code)))){await refresh();return;}
         // R6a.3: a just created selection (or a verified profile) has no code; show its state and the login again.
         if (!auth.url || !auth.code) { await refresh(auth); return; }
         if(holder && !hasHolderCode(auth)){await refresh();return;}
@@ -1018,10 +1048,22 @@ function showOnboarding(parent,chat,providerKey) {
     const previous=sessionStorage.getItem(modeKey);
     if(previous && methods.has(previous))mode.value=previous;
   }catch{}
-  refreshMode();
+  const selectedHolder=()=>holderCode({provider:providerKey,access_method:methods.get(mode.value)?.id});
+  let holderParked=false;
+  // A filtered mount calls migration synchronously. Read the selected holder only once.
+  if(!filteredMount || !selectedHolder())refreshMode();
   return {
-    migration(enabled,filter=null){
-      if(allowedMethod!==filter){
+    migration(enabled,filter=null,parking=false){
+      if(parking && selectedHolder()){
+        holderParked=true;
+        ++generation;stopWatching();
+        clearTimeout(installTimer);++installRevision;loginAfterInstall=null;
+        migration=false;taskView=false;displayed=null;
+        controls.replaceChildren();results.replaceChildren();accountStatus.textContent='';
+        return;
+      }
+      if(holderParked || allowedMethod!==filter){
+        holderParked=false;
         allowedMethod=filter;
         setModes(mode.value);
         if(allowedMethod && !mode.value && methods.size===1)mode.value=methods.keys().next().value;

@@ -294,7 +294,7 @@ def run(prefix):
                     check(launcher.asked == [], "selection asked the launcher nothing", launcher.asked)
                     # --- 2. holder inserted by root; without the system thread: thread_missing ----------------------
                     sql(f"USE nexus; INSERT INTO bridge_grok_holder(login_name) VALUES('{HOLDER}')")
-                    answer = ob.invoke(dict(CARD), owner_session="owner-a")
+                    answer = ob.invoke(dict(CARD, connection_id=cid), owner_session="owner-a")
                     print("EVIDENCE login 2 (holder) -> %r; bind=%r" % (answer, binds[-1:]), flush=True)
                     check(binds[-1] == ("codex", "thread_missing") and answer.get("connection_id") == cid
                           and answer.get("login_state") == "idle",
@@ -307,7 +307,7 @@ def run(prefix):
                     done = subprocess.run(["sh", str(FOUNDATION / "install-canonical-thread.sh"), str(sock), str(steps)],
                                           env=env, capture_output=True, text=True)
                     check(done.returncode == 0, "install-canonical-thread.sh succeeded", done.stderr[-800:])
-                    answer = ob.invoke(dict(CARD), owner_session="owner-a")
+                    answer = ob.invoke(dict(CARD, connection_id=cid), owner_session="owner-a")
                     print("EVIDENCE login 3 -> %r; bind=%r; launch rows=%s; launcher=%r"
                           % (answer, binds[-1:], launch_rows(cid), launcher.asked), flush=True)
                     check(binds[-1] == ("codex", "bound") and launch_rows(cid) == "1",

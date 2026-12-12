@@ -17,13 +17,14 @@ function button(p,text,fn){const n=add(p,'button',text);n.addEventListener('clic
 const ownerAccessError=async response=>Object.assign(Error('no access'),{status:response.status});
 const make=label=>({ready:false,login_state:'pending',connection_id:label,url:'https://mock.invalid/'+label,code:'QA-'+label});
 const send=(d,s=200)=>new Response(JSON.stringify(d),{status:s});
-const calls=[],queue=[];
+const calls=[],queue=[],writes=[];
 let current=make('A'),snapshot=null,resolveLate=null;
 const chat={snapshot:()=>snapshot || Promise.resolve({attempts:[]}),connectionState:()=>{}};
 window.fetch=async (url,options)=>{
   if(url!=='/provider')throw Error('invalid route');
   const data=JSON.parse(options.body);calls.push(data.action);
-  if(data.provider!==nameKey || 'connection_id' in data)throw Error('wrong shape');
+  if(data.provider!==nameKey || (data.action==='status' && 'connection_id' in data))throw Error('wrong shape');
+  if(data.action!=='status')writes.push([data.action,data.connection_id]);
   return queue.length?queue.shift()():send(current);
 };
 const tick=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
@@ -52,6 +53,23 @@ async function main(){
       p.on('pageerror',()=>errors.push('page error'));
       const refresh=p.getByRole('button',{name:'Obnoviť stav'});
       const challenge=p.locator('[data-challenge]');
+      const recover=async(label,expected)=>{
+        const notice=p.locator('[role=status]').filter({hasText:'Vybraný účet sa medzitým zmenil'});
+        await notice.waitFor();
+        assert.equal(await notice.evaluate(el=>document.activeElement===el && el.nextElementSibling?.tagName==='BUTTON'),true);
+        assert.equal(await notice.innerText(),'Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.');
+        assert.equal(await p.locator('[data-challenge] a').count(),0);
+        assert.equal(await p.evaluate(()=>calls.at(-1)),label);
+        assert.equal(await p.evaluate(()=>timers.size),0);
+        await p.keyboard.press('Tab');
+        assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+        await p.keyboard.press('Enter');
+        await p.evaluate(()=>tick());
+        assert.equal(await notice.count(),0);
+        assert.equal(await p.evaluate(()=>calls.at(-1)),'status');
+        assert.deepEqual(await p.evaluate(()=>writes.at(-1)),[label,expected]);
+        checks.push(provider+' '+label+' conflict focus and manual refresh');
+      };
       const step=async(label,expected)=>{
         await p.evaluate(()=>tick());
         assert.equal(await challenge.count(),expected?1:0,provider+' '+label+' count');
@@ -126,6 +144,28 @@ async function main(){
       await step('late login conflict','H');
       assert.equal(await p.evaluate(()=>calls.filter(x=>x==='login').length),2);
       assert.equal(await p.evaluate(()=>calls.some(c=>c!=='status'&&c!=='login')),false);
+      assert.deepEqual(await p.evaluate(()=>writes),[['login','X'],['login','X']]);
+      await setIdle();
+      await p.evaluate(()=>{current={...make('B'),ready:true};queue.push(()=>send({error:'agent_connection_changed'},409));});
+      await login.click();
+      await step('late login from X cannot start B');
+      await recover('login','X');
+      const disconnect=p.getByRole('button',{name:'Odpojiť účet'});
+      await disconnect.waitFor();
+      await p.evaluate(()=>{current={...make('C'),ready:true};queue.push(()=>send({error:'agent_connection_changed'},409));});
+      await disconnect.click();
+      await step('late disconnect of B cannot remove C');
+      await recover('disconnect','B');
+      await p.evaluate(()=>{current={ready:false,login_state:'idle'};queue.push(()=>send({ready:false,removed:true}));});
+      await disconnect.click();
+      await step('disconnect exactly C');
+      await p.evaluate(()=>{queue.push(()=>send({ready:false,connection_id:'D',login_state:'idle'}));});
+      await login.click();
+      await step('empty selection');
+      await p.evaluate(()=>{queue.push(()=>send({...make('Z')}));});
+      await login.click();
+      await step('reject login answer for another connection');
+      assert.deepEqual(await p.evaluate(()=>writes.slice(2)),[['login','X'],['disconnect','B'],['disconnect','C'],['login',null],['login','D']]);
       await ctx.close();
     }
     assert.deepEqual(errors,[]);

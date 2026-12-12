@@ -855,5 +855,6 @@
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Another connection is not finished yet. Finish it with Continue the unfinished connection, or wait until it expires (at most 15 minutes).",
   "Pokračovať v rozpracovanom pripojení": "Continue the unfinished connection",
   "Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.": "The plan was not sent. Nothing was started. The selected Codex account is not ready to receive plans yet. Finish connecting it and send the plan again.",
-  "Neodoslané – po pripojení Codexa pošli znova": "Not sent – send again after Codex is connected"
+  "Neodoslané – po pripojení Codexa pošli znova": "Not sent – send again after Codex is connected",
+  "Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.": "The selected account changed in the meantime, for example in another window. Nothing was disconnected or started. Refresh the status and check which account is selected now."
 }
