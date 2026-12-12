@@ -72,6 +72,7 @@ export function openBotConnect({opener, request}) {
   const closeButton = button(header, 'Zavrieť', close);
   closeButton.className = 'nx-wizard-close';
   closeButton.dataset.act = 'close-head';
+  window.NexusMenu?.decorateClose?.(closeButton);
   const body = add(dialog, 'div');
   body.className = 'nx-wizard-body';
 

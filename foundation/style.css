@@ -559,3 +559,67 @@ html[data-theme=hc] #nx-checklist-trigger {background:Canvas; color:ButtonText; 
 @media print {#nx-checklists {display:none;}}
 
 #ubuntu-first-terms { white-space: pre-line; }
+
+/* PC adapter. One set of geometry and reading tokens from the pinned Studio.
+   Keep the terminal viewport, the diff and all authentication fields opaque. */
+@media screen and (min-width: 900px) {
+  body.nexus-console dialog.nx-wizard {
+    margin: auto;
+    inline-size: min(var(--rd-agenda-width), calc(100% - 2 * var(--rd-space-md)));
+    block-size: fit-content;
+    max-block-size: calc(100dvh - 2 * var(--rd-space-md));
+  }
+  body.nexus-console .nx-wizard-providers { grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr)); }
+  body.nexus-console .nx-wizard-providers > button { align-items: center; }
+  body.nexus-console :is(.nx-agent-card,dialog.nx-wizard,.nx-terminal-panel,.repo-card,.nx-limits-card) {
+    border-width: var(--rd-agenda-border-width);
+    border-radius: var(--rd-agenda-radius);
+  }
+  body.nexus-console :is(.nx-agent-card-head,.nx-wizard-head) {
+    padding: var(--rd-agenda-padding) var(--rd-space-lg);
+    gap: var(--rd-space-sm);
+  }
+  body.nexus-console :is(.nx-agent-card-body,.nx-wizard-body) {
+    padding: var(--rd-space-xs) var(--rd-space-lg) var(--rd-agenda-padding);
+  }
+  body.nexus-console :is(.nx-wizard-steps,.nx-wizard-leave) {
+    padding: var(--rd-space-sm) var(--rd-space-lg);
+  }
+  body.nexus-console .nx-wizard-steps li { opacity: 1; color: var(--muted); }
+  body.nexus-console .nx-wizard-steps li[aria-current="step"] {
+    color: var(--ink); font-weight: var(--rd-weight-semibold);
+  }
+  body.nexus-console .nx-wizard :is(.nx-wizard-providers,.nx-wizard-ways) > :is(button,label),
+  body.nexus-console .nx-wizard-accounts li {
+    border-radius: var(--rd-radius-md);
+    min-block-size: var(--rd-agenda-control-size);
+  }
+  body.nexus-console .nx-terminal-toolbar button,
+  body.nexus-console .nx-wizard button {
+    min-inline-size: var(--rd-agenda-control-size);
+    min-block-size: var(--rd-agenda-control-size);
+  }
+  body.nexus-console #nx-repo :is(button,input,select):not([aria-pressed]) {
+    border-radius: var(--rd-control-radius);
+  }
+  body.nexus-console .repo-card { padding: var(--rd-agenda-padding); gap: var(--rd-space-sm); }
+  body.nexus-console :is(.nx-agent-card,dialog.nx-wizard,#nx-repo,.nx-limits) :is(h2,h3,h4) {
+    color: var(--studio-title, var(--ink));
+    font-weight: var(--rd-optics-heading-weight, var(--rd-weight-semibold));
+  }
+  body.nexus-console .nx-limits-grid { gap: var(--rd-space-sm); }
+  body.nexus-console .nx-limits-card { padding: var(--rd-space-sm) var(--rd-agenda-padding); }
+  body.nexus-console .nx-limits :is(.nx-limits-byline,.nx-limits-footer,.nx-limits-facts,
+    .nx-limits-more,.nx-limits-account,.nx-limits-members,.nx-limits-no-common,
+    .nx-limits-billing,.nx-limits-readout-state,.nx-limits-guide) {
+    font-size: max(.8125rem, 14px); line-height: 1.4;
+  }
+}
+@supports (backdrop-filter: blur(1px)) {
+  @media screen and (min-width: 900px) and (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+    html:not([data-theme=hc]) body.nexus-console :is(.nx-agent-card,dialog.nx-wizard) {
+      background-color: var(--rd-reading-pane, var(--sheet));
+      backdrop-filter: blur(var(--rd-space-md));
+    }
+  }
+}
