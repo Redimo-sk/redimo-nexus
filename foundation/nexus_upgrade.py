@@ -6,7 +6,7 @@
 The caller approves the target by the SHA-256 of its SHA256SUMS (--approve-manifest); the archive must carry exactly
 that manifest and every file it names. The starting point is the release that runs now (BASE/current). The class of
 the change comes from the two manifests (release_class, a pure function the operator's build calls too):
-  1  no new schema unit and no changed .sql, .service, .timer or .socket file: stage, switch, restart, health;
+  1  no new schema unit and no changed .sql, .service, .timer, .socket or .slice file: stage, switch, restart, health;
      on a failure switch back and verify the previous release (no database backup is needed);
   2  only expand units: stop the Nexus services, backup and verify it, runner, switch, start, health; on a failure
      restore the backup (only when the runner had started) and switch back;
@@ -85,7 +85,7 @@ K9 = "redimo-nexus-k9.service"
 LEGACY_CHECKS = ("database", "services", "source", "owner_boundary", "git_units_restored", "git_socket_restored",
                  "vault_ready", "k9_grant_accepted")
 # Installed outside the release directory by setup-ubuntu.sh; a change needs that installation step, not a switch.
-SYSTEM_SUFFIXES = (".service", ".timer", ".socket")
+SYSTEM_SUFFIXES = (".service", ".timer", ".socket", ".slice")
 SYSTEM_FILES = frozenset({"redimo-nexus-connect", "nexus-pripojit", "nexus-browser-login.sh", "lan-tls.conf"})
 DB_TOOLS = ("nexus_backup.py", "nexus_migrate.py")  # classes 2 and 3 run these from the new release
 CHANGED_DB = ("migrating", "switching")  # journal phases after which a failure restores the backup
