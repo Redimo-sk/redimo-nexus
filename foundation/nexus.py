@@ -458,12 +458,16 @@ def main():
             if self.path in ("/owner-limits", "/owner-limits/scope"):
                 if not access or not store or not onboarding or not self.permitted():
                     return self.respond(403, b"{}")
-                import k9_console
+                import k9_console, k9_wallet
                 uid = self.owner_uid()
                 try:
+                    # K9 (2001318): wallet hooks of this request; K9 checks the owner's grant on every read.
+                    authorize_deepseek, grant_revision = k9_wallet.hooks(store, uid, AUDIT_ACTOR.get(),
+                                                                         lambda: self.owner_uid() == uid)
                     data = owner_overview.private_vault_snapshot(store, uid, onboarding,
                         lambda: self.owner_uid() == uid, check_only=self.path.endswith("/scope"),
-                        list_accounts=lambda: k9_console.handle({"action":"list"}, actor=AUDIT_ACTOR.get()))
+                        list_accounts=lambda: k9_console.handle({"action":"list"}, actor=AUDIT_ACTOR.get()),
+                        authorize_deepseek=authorize_deepseek, grant_revision=grant_revision)
                     if self.owner_uid() != uid:
                         raise InactiveOwner()
                     return self.respond(200, json.dumps(data, allow_nan=False).encode())
