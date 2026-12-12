@@ -197,6 +197,20 @@ with tempfile.TemporaryDirectory() as tree:
     assert not opened()
     (tree / "model").chmod(0o755)
     assert opened()
+    # R7 P8 round 2: an executable file needs o+x too (Python 0744 refused), and every directory above the
+    # recognizer must be searchable (a parent 0710 refused).
+    (tree / "venv" / "bin" / "python").unlink()
+    (tree / "venv" / "bin" / "python").write_text("#!/bin/sh\n")
+    (tree / "venv" / "bin" / "python").chmod(0o744)
+    assert not opened()
+    (tree / "venv" / "bin" / "python").chmod(0o755)
+    assert opened()
+    inner = tree / "outer" / "recognizer"
+    inner.mkdir(parents=True)
+    inner.chmod(0o755); (tree / "outer").chmod(0o710)
+    assert subprocess.run(["bash", "-c", opener + 'open_to_all "$1"', "x", str(inner)]).returncode != 0
+    (tree / "outer").chmod(0o755)
+    assert subprocess.run(["bash", "-c", opener + 'open_to_all "$1"', "x", str(inner)]).returncode == 0
 assert "    dictation = Dictation()\n" in (F / "nexus.py").read_text()
 assert Dictation().socket == SOCKET and Dictation(Path("/x"), Path("/y")).socket is None
 
@@ -442,6 +456,19 @@ with tempfile.TemporaryDirectory() as work:
         (slice_dir / "w.service" / "memory.max").unlink()
         (slice_dir / "w.service" / "memory.max").mkdir()
         assert speech_worker.cgroup_room_mib() == 0, "an unreadable ceiling counts as no room"
+        # R7 P8 round 2: an unreadable own cgroup, or one without the unified line, is no room either.
+        os.environ["NEXUS_SPEECH_PROC_CGROUP"] = str(tree / "missing")
+        assert speech_worker.cgroup_room_mib() == 0
+        (tree / "v1").write_text("12:memory:/x" + NL)
+        os.environ["NEXUS_SPEECH_PROC_CGROUP"] = str(tree / "v1")
+        assert speech_worker.cgroup_room_mib() == 0
+        # The whole hierarchy read and no ceiling anywhere: no limit from cgroups.
+        free = tree / "free"
+        (free / "a.service").mkdir(parents=True)
+        (free / "a.service" / "memory.max").write_text("max")
+        (tree / "own-free").write_text("0::/a.service" + NL)
+        os.environ.update(NEXUS_SPEECH_CGROUP_ROOT=str(free), NEXUS_SPEECH_PROC_CGROUP=str(tree / "own-free"))
+        assert speech_worker.cgroup_room_mib() is None
     finally:
         os.environ.clear(); os.environ.update(saved_env)
 print(json.dumps({"PASS": "dictation worker through its own socket unit: one connection per worker, model kept, "

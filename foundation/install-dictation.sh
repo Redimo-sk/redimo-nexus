@@ -52,8 +52,10 @@ exec 9>/opt/redimo-nexus/providers/.dictation-install.lock
 flock -x 9
 probe() {
     local reply
-    reply=$(runuser -u nexus-console -- env HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-        timeout 90 "$1/venv/bin/python" -I "$worker" probe "$1/model") || return 1
+    # R7 P8 round 2: run as nobody without any group, like the worker's dynamic user: the whole chain (Python of the
+    # venv and its libraries, packages, the worker, every model file) must be usable by "others".
+    reply=$(setpriv --reuid=nobody --regid=nogroup --clear-groups -- env -i PATH=/usr/bin:/bin HF_HUB_OFFLINE=1 \
+        TRANSFORMERS_OFFLINE=1 timeout 90 "$1/venv/bin/python" -I "$worker" probe "$1/model") || return 1
     if [[ $reply = '{"error": "low_memory"}' ]]; then
         echo "Server má teraz málo voľnej pamäte na overenie prepisu. Uvoľni pamäť a spusti sudo bash /opt/redimo-nexus/current/install-dictation.sh --enable znova."
         exit 3
@@ -63,7 +65,18 @@ probe() {
 # R7 P8 round 1: the worker runs as a dynamic user without groups, so every directory of the recognizer (followed
 # through links, also the Python of its venv) must be r-x and every file readable for everyone.
 open_to_all() {
-    [[ -z $(find -L "$1" \( \( -type d ! -perm -0005 \) -o \( ! -type d ! -perm -0004 \) \) -print -quit 2>&1) ]]
+    local path dir
+    # Directories r-x, files readable, executable files also executable for everyone (followed through links).
+    [[ -z $(find -L "$1" \( \( -type d ! -perm -0005 \) -o \( ! -type d ! -perm -0004 \) -o \
+        \( -type f -perm -0100 ! -perm -0001 \) \) -print -quit 2>&1) ]] || return 1
+    # R7 P8 round 2: every directory above the recognizer and above every link target searchable by everyone.
+    while IFS= read -r -d '' path; do
+        dir=$path
+        while [[ $dir != / ]]; do
+            dir=$(dirname -- "$dir")
+            (( (8#$(stat -Lc %a -- "$dir") & 1) == 1 )) || return 1
+        done
+    done < <(printf '%s\0' "$1"; find "$1" -type l -exec readlink -f -z -- {} \;)
 }
 # A cold start and two recognitions through the exact system unit. Only while the console does not hold the single
 # connection; a running console checks a changed recognizer through the same unit itself.

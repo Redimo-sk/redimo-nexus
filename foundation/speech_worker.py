@@ -37,16 +37,16 @@ def available_mib():
 
 
 def cgroup_room_mib():
-    """Smallest room (memory.max - memory.current) in this process's cgroup and its parents; None if none has a
-    ceiling; 0 if a ceiling exists but cannot be read."""
+    """Smallest room (memory.max - memory.current) in this process's cgroup and its parents; None only when the whole
+    hierarchy was read and no level has a ceiling; 0 when anything cannot be read (R7 P8 round 2: unknown = no room)."""
     top = Path(os.environ.get("NEXUS_SPEECH_CGROUP_ROOT", "/sys/fs/cgroup"))
     try:
         with open(os.environ.get("NEXUS_SPEECH_PROC_CGROUP", "/proc/self/cgroup")) as own:
             path = next((line[3:].strip() for line in own if line.startswith("0::")), None)
     except OSError:
-        return None
+        return 0
     if path is None:
-        return None
+        return 0
     node, room = top / path.lstrip("/"), None
     while True:
         try:

@@ -36,24 +36,43 @@ if [ -z "$root" ]; then
     else
         [ -d "$model" ] || stop "$model is not a directory (dangling link?)"
         namei -l "$model/venv/bin/python" "$model/model/model.bin" || stop "cannot resolve the recognizer paths"
-        runuser -u nobody -- test -r "$model/model/model.bin" || stop "model not readable for other users"
-        runuser -u nobody -- env -i "$model/venv/bin/python" -I -c "import faster_whisper" ||
-            stop "recognizer runtime not usable for other users"
-        # R7 P8 round 1: every directory r-x and every file readable for everyone, through links (venv Python).
-        closed=$(find -L "$model" \( \( -type d ! -perm -0005 \) -o \( ! -type d ! -perm -0004 \) \) -print 2>&1 | head -5)
+        # R7 P8 rounds 1-2: as nobody without any group (the dynamic user is "others" too): the venv's Python runs,
+        # imports the recognizer and reads every model file.
+        setpriv --reuid=nobody --regid=nogroup --clear-groups -- env -i "$model/venv/bin/python" -I -c \
+            "import faster_whisper,os,sys; [open(os.path.join(sys.argv[1],f),'rb').read(1) for f in os.listdir(sys.argv[1])]" \
+            "$model/model" || stop "recognizer not usable for an account without groups"
+        # Directories r-x, files readable, executable files executable for everyone, through links.
+        closed=$(find -L "$model" \( \( -type d ! -perm -0005 \) -o \( ! -type d ! -perm -0004 \) -o \
+            \( -type f -perm -0100 ! -perm -0001 \) \) -print 2>&1 | head -5)
         [ -z "$closed" ] || stop "not readable for the dynamic user: $closed"
+        # Every directory above the recognizer and above every link target searchable by everyone.
+        for p in "$model" $(find "$model" -type l -exec readlink -f -- {} \;); do
+            d=$p
+            while [ "$d" != / ]; do
+                d=$(dirname -- "$d")
+                [ $(( 0$(stat -Lc %a -- "$d") & 1 )) = 1 ] || stop "$d is not searchable for other users"
+            done
+        done
     fi
+fi
+# R7 P8 round 2: the three units are verified as a staged copy under their installed names; only then are they
+# written to the system directory, so a refused unit never lands where a reload or reboot would load it.
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+install -m 0644 redimo-nexus-speech.slice "$stage/redimo-nexus-speech.slice"
+install -m 0644 redimo-nexus-speech-worker.service "$stage/redimo-nexus-speech@.service"
+install -m 0644 redimo-nexus-speech.socket "$stage/redimo-nexus-speech.socket"
+if [ -z "$root" ]; then
+    problems=$(cd "$stage" && systemd-analyze verify redimo-nexus-speech.socket redimo-nexus-speech.slice \
+        redimo-nexus-speech@.service 2>&1) || stop "systemd-analyze verify: $problems"
+    [ -z "$problems" ] || stop "systemd-analyze verify: $problems"
 fi
 unit=$root/etc/systemd/system
 install -d -m 0755 "$unit"
-install -m 0644 redimo-nexus-speech.slice "$unit/redimo-nexus-speech.slice"
-install -m 0644 redimo-nexus-speech-worker.service "$unit/redimo-nexus-speech@.service"
-install -m 0644 redimo-nexus-speech.socket "$unit/redimo-nexus-speech.socket"
+for f in redimo-nexus-speech.slice redimo-nexus-speech@.service redimo-nexus-speech.socket; do
+    install -m 0644 "$stage/$f" "$unit/$f"
+done
 if [ -n "$root" ]; then echo "installed below $root"; exit 0; fi
-# Verified before systemd loads or starts anything; a warning leaves the socket off.
-problems=$(systemd-analyze verify "$unit/redimo-nexus-speech.socket" "$unit/redimo-nexus-speech.slice" \
-    "$unit/redimo-nexus-speech@.service" 2>&1) || stop "systemd-analyze verify: $problems"
-[ -z "$problems" ] || stop "systemd-analyze verify: $problems"
 systemctl daemon-reload
 # As setup-ubuntu.sh on a new installation, the socket is enabled also without the recognizer: a later
 # install-dictation.sh (also from the chat) then needs no further root step. Without a model nothing connects to it.
