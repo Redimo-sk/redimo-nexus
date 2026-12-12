@@ -524,7 +524,8 @@ class Restore(qa.Scenario):
         policy = self.vault.call('GET', 'sys/policies/acl/k9-broker', None, self.root)['data']['policy']
         deny = policy + '\npath "nexus/data/nxv-groq/groq/groq_vault_api/*" { capabilities = ["deny"] }\n'
         body = {'action': 'store', 'provider': 'groq', 'access_method': OVERLAY['groq'][0], 'label': 'Obnova X',
-                'credential': QA.canaries['x1'], **CONSENT, 'request_id': str(uuid.uuid4())}
+                'credential': QA.canaries['x1'], **CONSENT, 'expected_model': qa.default_model('groq'),
+                'request_id': str(uuid.uuid4())}
         self.vault.call('PUT', 'sys/policies/acl/k9-broker', {'policy': deny}, self.root)
         try:
             status, answer = self.api(dict(body))

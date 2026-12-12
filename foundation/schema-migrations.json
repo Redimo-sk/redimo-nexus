@@ -782,6 +782,20 @@
   "sha256": "7c261dcea0ed9e03ce9b5b8ce95e8d2446a1e46a751d6d2e4d5112ca42d09fdf",
   "rerunnable": true,
   "rollback": "Forward-only expand. Restore the previous application (R6f): nexus.py passes no wallet hooks to /owner-limits, so no DeepSeek wallet is read, and the broker answers no wallet action. Nothing is removed (No-Delete): the tables k9_grant and k9_grant_event with their rows, their data_class rows and the grants to nexus_k9 stay; the previous application does not use them. No existing table, column, row or grant is changed by 0094."
+ },
+ {
+  "id": "0092",
+  "file": "k9-model-change.sql",
+  "kind": "expand",
+  "sha256": "4aba4279a9b5ee2ca09bcd11c9ca9625f28601dcf845141e6b18826527e13e00",
+  "rerunnable": true,
+  "rollback": "Restore the previous application. The new k9_account columns, the table k9_model_change and the agent column of the view k9_work_scope stay unused by the previous broker (it writes k9_account with an explicit column list); rows are kept (No-Delete).",
+  "allow": [
+   {
+    "rule": "update of existing rows",
+    "reason": "Only the columns this unit adds are filled, once: a pinned account of release 5 gets confirmed_model = model with origin migrated and the sha256 of the release 5 k9-methods.json; the condition confirmed_model IS NULL makes it repeatable and model, model_revision, generation and state are never touched."
+   }
+  ]
  }
  ]
 }

@@ -56,6 +56,14 @@ CONSENT_SHA_2 = 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe0
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
 
+def default_model(provider):
+    """The id of the default item of the provider method's model list in the tree under test, or '' (contract K3 v4
+    point 7 step 2: E of an account without a pinned model)."""
+    doc = json.loads((QA.tree / 'k9-methods.json').read_text(encoding='utf-8'))
+    models = doc['methods'].get(OVERLAY[provider][0], {}).get('models') or []
+    return next((item['id'] for item in models if item.get('default') is True), '')
+
+
 class QA:
     """Paths and shared state of one run (filled by main)."""
     root = tree = logs = qa = None
@@ -704,11 +712,15 @@ class Scenario:
               'mount, auth, token, role and identity operations refused to the broker and to a reader; unsealing '
               'stays with the owner' % len(attempts), flush=True)
 
-    def store(self, provider, key, label, model=None):
+    def store(self, provider, key, label, model=None, expected=True):
         body = {'action': 'store', 'provider': provider, 'access_method': OVERLAY[provider][0], 'label': label,
                 'credential': key, **CONSENT, 'request_id': str(uuid.uuid4())}
         if model:
             body['model'] = model
+        if expected:
+            # The R6 wizard confirms the model it shows (contract K3 v4 point 7 step 4, M-12): the model asked for,
+            # else the default item of the method's list, else '' (the adapter decides).
+            body['expected_model'] = model or default_model(provider)
         answer = self.expect(dict(body), 200)
         return body, answer
 
@@ -850,7 +862,7 @@ class Scenario:
         finally:
             aside.rename(ADAPTERS / groq)
         assert self.expect({'action': 'methods'}, 200) == {'methods': installed}
-        assert self.expect({'action': 'list'}, 200) == {'accounts': []}
+        assert self.expect({'action': 'list'}, 200) == {'accounts': [], 'operations': ['model_preview', 'model_apply']}
         for raw in (b'', b'not json', b'[1]', b'"list"'):
             assert self.api(raw=raw) == (400, {'error': 'invalid_request'}), raw
         for body in ({'action': 'nope'}, {'action': 'list', 'extra': 1}, {'action': 'status'},
@@ -911,7 +923,7 @@ class Scenario:
         self.expect(dict(common, action='verify', expected_generation=0, request_id=str(uuid.uuid4())),
                     400, 'invalid_request')
         assert self.expect({'action': 'result', 'request_id': str(uuid.uuid4())}, 200) == {'state': 'unknown'}
-        assert self.expect({'action': 'list'}, 200) == {'accounts': []}
+        assert self.expect({'action': 'list'}, 200) == {'accounts': [], 'operations': ['model_preview', 'model_apply']}
         assert self.sql('SELECT COUNT(*) FROM k9_account') == '0' and self.sql('SELECT COUNT(*) FROM k9_request') == '0'
         assert self.sql('SELECT COUNT(*) FROM k9_consent') == '0'
         denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-groq', None, self.root), 404)
@@ -953,7 +965,7 @@ class Scenario:
         assert self.expect({'action': 'result', 'request_id': body['request_id']}, 200) == answer
         assert self.sql('SELECT COUNT(*) FROM k9_account') == '1' and self.provider.seen() == []
         verify, final = self.verified(account, 1)
-        assert final == {'account_id': account, 'state': 'ready'}
+        assert final == {'account_id': account, 'state': 'ready', 'model': 'qa-model', 'model_origin': 'pinned'}
         assert self.last_key() == sha(a1) and self.provider.seen()[-1][1] == 'qa-model'
         calls = len(self.provider.seen())
         assert self.api(verify) == (200, final) and len(self.provider.seen()) == calls
@@ -975,7 +987,14 @@ class Scenario:
         account_b = answer['account_id']
         connection_b = self.status(account_b)['connection_id']
         assert connection_b != connection_a
-        self.verified(account_b, 1)
+        # A method without a model list takes the caller's model (origin caller, contract K3 point 7 step 3): a model
+        # the provider does not know ends as model_unavailable.
+        _, final = self.verified(account_b, 1, want='failed', model='missing-model')
+        assert final == {'account_id': account_b, 'state': 'failed', 'reason': 'model_unavailable',
+                         'model': 'missing-model', 'model_origin': 'caller'}, final
+        assert self.status(account_b)['reason'] == 'model_unavailable'
+        _, final = self.verified(account_b, 1)
+        assert final == {'account_id': account_b, 'state': 'ready', 'model': None, 'model_origin': 'adapter'}, final
         assert self.last_key() == sha(b1)
         generation_b = self.generation(connection_b)
         assert self.work(connection_b, generation_b, 'Úloha pre B') == {'text': 'ok:' + sha('Úloha pre B')[:16]}
@@ -986,7 +1005,7 @@ class Scenario:
         assert self.stored('claude', account_a) == (1, a1) and self.stored('claude', account_b) == (1, b1)
         listing = self.expect({'action': 'list', 'provider': 'claude'}, 200)['accounts']
         assert [entry['account_id'] for entry in listing] == [account_a, account_b]
-        assert self.expect({'action': 'list', 'provider': 'groq'}, 200) == {'accounts': []}
+        assert self.expect({'action': 'list', 'provider': 'groq'}, 200) == {'accounts': [], 'operations': ['model_preview', 'model_apply']}
         slow = {'action': 'verify', 'account_id': account_b, 'expected_generation': 1, 'model': 'slow-model',
                 'request_id': str(uuid.uuid4())}
         assert self.expect(slow, 200) == {'account_id': account_b, 'state': 'verifying'}
@@ -1001,7 +1020,8 @@ class Scenario:
         assert self.stored('claude', account_b) == (1, b1)
         self.no_leases()
         print('PASS scenario 2: two claude accounts side by side, each verified and working with its own key; the '
-              'superseded connection is refused; busy during a running verification', flush=True)
+              'superseded connection is refused; busy during a running verification; a model unknown to the provider '
+              'ends as model_unavailable', flush=True)
         return account_b, connection_b, generation_b
 
     def other_provider(self):
@@ -1011,11 +1031,17 @@ class Scenario:
         account_c = answer['account_id']
         view = self.status(account_c)
         assert 'connection_id' not in view and 'access_granted_at' not in view, view
-        _, final = self.verified(account_c, 1, want='failed', model='missing-model')
-        assert final == {'account_id': account_c, 'state': 'failed', 'reason': 'model_unavailable'}
-        assert self.status(account_c)['reason'] == 'model_unavailable'
-        self.verified(account_c, 1)
+        # K3 (contract v4 point 7 step 3): the default item of the Groq list admits no other model from the caller;
+        # the refusal comes before a worker or the provider is asked.
+        groq_model, calls = default_model('groq'), len(self.provider.seen())
+        assert groq_model, 'the Groq method of the tree has no default model'
+        self.expect({'action': 'verify', 'account_id': account_c, 'expected_generation': 1, 'model': 'missing-model',
+                     'request_id': str(uuid.uuid4())}, 409, 'conflict')
+        assert len(self.provider.seen()) == calls
+        _, final = self.verified(account_c, 1)
+        assert final == {'account_id': account_c, 'state': 'ready', 'model': groq_model, 'model_origin': 'default'}
         assert self.last_key() == sha(c1) and 'reason' not in self.status(account_c)
+        assert self.provider.seen()[-1][1] == groq_model
         # The guard since R6 (2000951): with the adapter of its method taken away, rotate and verify of the stored
         # account are refused before the vault and a worker (unsupported_method); no request or consent row is
         # written and the leaf keeps version 1 with its key. Put back, the account is ready as before.
@@ -1037,11 +1063,13 @@ class Scenario:
         _, answer = self.store('groq', bad, 'Neplatný kľúč')
         account_d = answer['account_id']
         _, final = self.verified(account_d, 1, want='failed')
-        assert final == {'account_id': account_d, 'state': 'failed', 'reason': 'provider_rejected_key'}
+        assert final == {'account_id': account_d, 'state': 'failed', 'reason': 'provider_rejected_key',
+                         'model': groq_model, 'model_origin': 'default'}
         assert self.last_key() == sha(bad)
         self.no_leases()
-        print('PASS second provider: stored without a slot (no connection), model_unavailable, provider_rejected_key, '
-              'ready with its own key; with its adapter taken away rotate and verify unsupported_method without a '
+        print('PASS second provider: stored without a slot (no connection), the default model of its list sent to '
+              'the provider and another model from the caller refused (conflict, no provider call), '
+              'provider_rejected_key, ready with its own key; with its adapter taken away rotate and verify unsupported_method without a '
               'request, consent or vault change (2000951)', flush=True)
         return account_c, account_d
 
@@ -1148,7 +1176,8 @@ class Scenario:
         try:
             assert self.work(connection, generation, 'Pre podvodníka') == {'error': 'unavailable'}
             _, final = self.verified(account_b, 2, want='failed')
-            assert final == {'account_id': account_b, 'state': 'failed', 'reason': 'provider_unreachable'}, final
+            assert final == {'account_id': account_b, 'state': 'failed', 'reason': 'provider_unreachable',
+                             'model': None, 'model_origin': 'adapter'}, final
         finally:
             self.services.pop('impostor').stop()
             self.services['worker-claude'].start()
@@ -1221,7 +1250,8 @@ class Scenario:
         time.sleep(0.5)
         self.broker(self.credential)
         assert self.expect({'action': 'result', 'request_id': slow['request_id']}, 200) == \
-            {'account_id': account_b, 'state': 'failed', 'reason': 'provider_unreachable'}
+            {'account_id': account_b, 'state': 'failed', 'reason': 'provider_unreachable', 'model': 'slow-model',
+             'model_origin': 'caller'}
         assert not (LEASES / sha(ref)).exists()
         self.verified(account_b, 2)
         for name in ('console', 'worker-claude', 'worker-groq', 'files'):
@@ -1248,7 +1278,7 @@ class Scenario:
         wait_for(lambda: self.expect({'action': 'result', 'request_id': rid}, 200)['state'] == 'failed',
                  'lease while sealed', 60)
         assert self.expect({'action': 'result', 'request_id': rid}, 200) == \
-            {'account_id': account_b, 'state': 'failed', 'reason': locked}
+            {'account_id': account_b, 'state': 'failed', 'reason': locked, 'model': None, 'model_origin': 'adapter'}
         tmp = QA.canaries['tmp']
         self.expect({'action': 'store', 'provider': 'claude', 'access_method': OVERLAY['claude'][0], 'label': 'Zapečatené',
                      'credential': tmp, **CONSENT, 'request_id': str(uuid.uuid4())}, 423, locked)
@@ -1402,7 +1432,8 @@ class Scenario:
         seen = len(self.provider.seen())
         for account, expected in ((account_c, 2), (account_g, 1)):
             _, final = self.verified(account, expected, want='failed')
-            assert final == {'account_id': account, 'state': 'failed', 'reason': 'vault_unavailable'}, final
+            assert final == {'account_id': account, 'state': 'failed', 'reason': 'vault_unavailable',
+                             'model': default_model('groq'), 'model_origin': 'default'}, final
             assert self.status(account)['reason'] == 'vault_unavailable'
         assert len(self.provider.seen()) == seen, 'a provider was called without the owner key'
         assert sha(c1) not in [call[0] for call in self.provider.seen()[before:]]
@@ -1761,7 +1792,7 @@ class Scenario:
             assert self.expect({'action': 'remove', 'account_id': account, 'expected_generation': view['generation'],
                                 'confirm': True, 'request_id': str(uuid.uuid4())}, 200)['state'] == 'removed'
             assert self.stored(provider, account) == (0, None)
-        assert self.expect({'action': 'list'}, 200) == {'accounts': []}
+        assert self.expect({'action': 'list'}, 200) == {'accounts': [], 'operations': ['model_preview', 'model_apply']}
         for provider, (method, _) in OVERLAY.items():
             denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-%s/%s/%s' % (provider, provider, method),
                                            None, self.root), 404)

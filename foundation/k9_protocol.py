@@ -3,7 +3,9 @@
 """K9 shared definitions: catalogue methods, safe codes and JSON-line RPC over local sockets (SO_PEERCRED).
 
 No message defined here carries a provider key. The only key path is the worker lease (k9_runtime.py)."""
+import datetime
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,19 +33,35 @@ FLOW = 'vault_worker_api'
 MAX_MESSAGE = 900000
 TIMEOUT = 330
 ERRORS = frozenset(('invalid_request', 'unsupported_method', 'consent_required', 'consent_stale', 'label_invalid',
-                    'not_found', 'conflict', 'busy', 'vault_locked', 'vault_unavailable', 'unavailable'))
+                    'not_found', 'conflict', 'busy', 'vault_locked', 'vault_unavailable', 'unavailable',
+                    # model change of an account (contract K3 v4 point 5)
+                    'model_unsupported', 'no_change', 'stale_target', 'stale_revision', 'request_mismatch',
+                    'stale_model', 'model_unconfirmed'))
 ADAPTER_ERRORS = frozenset(('provider_rejected_key', 'provider_unreachable', 'model_unavailable',
                             'provider_timeout', 'provider_invalid_output', 'provider_failed'))
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 ENV = re.compile(r'[A-Z][A-Z0-9_]{0,63}')
 MODEL = re.compile(r'[A-Za-z0-9._:/@-]{1,120}')
+# One entry of the model list of a method (contract K3 v4 point 6).
+MODEL_KEYS = frozenset(('id', 'label', 'default', 'source', 'read_at'))
+SOURCE = re.compile(r'https://[!-~]{1,292}')
+CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+DAY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+
+
+# The public fields a few codes carry with them (contract K3 point 5); the broker builds them from its own rows.
+EXTRA_FIELDS = {'stale_revision': frozenset(('record', 'revision', 'models', 'selectable')),
+                'stale_model': frozenset(('record',)), 'model_unconfirmed': frozenset(('record',))}
 
 
 class Refused(Exception):
-    """A safe outcome code. It never carries user input, a vault reference or a key."""
+    """A safe outcome code. It never carries user input, a vault reference or a key. extra: only the fields
+    EXTRA_FIELDS names for its code, built by the broker from its own rows, never taken from a request."""
 
-    def __init__(self, code='unavailable'):
+    def __init__(self, code='unavailable', extra=None):
         self.code = code if code in ERRORS else 'unavailable'
+        allowed = EXTRA_FIELDS.get(self.code, frozenset())
+        self.extra = {name: value for name, value in (extra or {}).items() if name in allowed}
         super().__init__(self.code)
 
 
@@ -61,12 +79,52 @@ def principal(provider):
     return 'nxv-' + provider
 
 
+def canonical(value):
+    """Canonical JSON: sorted keys, separators ',' and ':' (revisions and fingerprints)."""
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+
+
+def model_list(descriptor):
+    """(state, models, revision) of the model list of one method (contract K3 v4 point 6).
+
+    'missing': the method has no field models and keeps the behaviour of release 5. 'valid': an explicit list that
+    keeps every rule; revision is the first 12 hex digits of the SHA-256 of its canonical JSON. 'invalid': anything
+    else, an empty list too; the broker then closes the method for store, rotate, verify, work and model_apply."""
+    if not isinstance(descriptor, dict) or 'models' not in descriptor:
+        return 'missing', None, None
+    value = descriptor['models']
+    try:
+        require(isinstance(value, list) and value)
+        seen, defaults = set(), 0
+        for item in value:
+            require(isinstance(item, dict) and {'id', 'label', 'source', 'read_at'} <= set(item) <= MODEL_KEYS)
+            model, label, source, day = item['id'], item['label'], item['source'], item['read_at']
+            require(isinstance(model, str) and MODEL.fullmatch(model) and model not in seen)
+            require(isinstance(label, str) and 1 <= len(label) <= 60 and label == label.strip()
+                    and not CONTROL.search(label))
+            require(isinstance(source, str) and len(source) <= 300 and SOURCE.fullmatch(source))
+            require(isinstance(day, str) and DAY.fullmatch(day))
+            datetime.date.fromisoformat(day)
+            if 'default' in item:
+                require(item['default'] is True)
+                defaults += 1
+            seen.add(model)
+        require(defaults <= 1)
+    except (Refused, ValueError):
+        return 'invalid', None, None
+    return 'valid', value, hashlib.sha256(canonical(value).encode('utf-8')).hexdigest()[:12]
+
+
 def load_methods(catalogue=CATALOGUE, descriptors=DESCRIPTORS):
-    """{method: {'provider', 'env'}} for every catalogue method with flow vault_worker_api.
+    """{method: {'provider', 'env', 'models', 'catalog', 'source'}} for every catalogue method with flow
+    vault_worker_api. catalog is {'state', 'revision'} of the model list (model_list); source is the sha256 of the
+    k9-methods.json bytes that were read, the confirmed_source of a model the broker computes from them.
 
     Nothing is hard-coded: a new vault_worker_api method of the catalogue owner works without a K9 change."""
     providers = json.loads(Path(catalogue).read_text(encoding='utf-8'))['providers']
-    doc = json.loads(Path(descriptors).read_text(encoding='utf-8'))
+    raw = Path(descriptors).read_bytes()
+    source = hashlib.sha256(raw).hexdigest()
+    doc = json.loads(raw.decode('utf-8'))
     fallback = doc['fallback_env']
     if not ENV.fullmatch(fallback):
         raise ValueError('invalid fallback variable')
@@ -86,7 +144,9 @@ def load_methods(catalogue=CATALOGUE, descriptors=DESCRIPTORS):
                 env = descriptor.get('env')
                 if env is not None and not ENV.fullmatch(env):
                     continue
-            found[name] = {'provider': provider, 'env': env}
+            state, models, revision = model_list(descriptor)
+            found[name] = {'provider': provider, 'env': env, 'models': models,
+                           'catalog': {'state': state, 'revision': revision}, 'source': source}
     return found
 
 
@@ -166,7 +226,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             answer = self.server.action(peer(self.request), receive(self.rfile))
         except Refused as exc:
-            answer = {'error': exc.code}
+            answer = dict(exc.extra, error=exc.code)
         except Exception:
             # Deliberately no traceback: it could quote request fields.
             answer = {'error': 'unavailable'}

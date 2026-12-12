@@ -246,6 +246,7 @@ k9-api-key-binding.sql
 k9-api-key-vault.md
 k9-consent-text-sha.sql
 k9-methods.json
+k9-model-change.sql
 k9-product.py
 k9-wallet-grant.sql
 k9_broker.py
