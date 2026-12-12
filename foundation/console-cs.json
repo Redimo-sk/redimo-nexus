@@ -836,5 +836,5 @@
   "Odstrániť": "Odstranit",
   "Naozaj odstrániť": "Opravdu odstranit",
   "Bot sa potom cez túto adresu nebude môcť prihlásiť.": "Bot se pak přes tuto adresu nebude moci přihlásit.",
-  "Adresu návratu teraz nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Požiadaj správcu Nexusu o dokončenie nastavenia brány.": "Adresu návratu teď nelze uložit, protože brána botů ještě nemá zapsaný účet vlastníka. Dosavadní adresy a připojení boti fungují dál beze změny. Požádej správce Nexusu o dokončení nastavení brány."
+  "Adresu návratu zatiaľ nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doplní ho najbližšia inštalácia alebo aktualizácia brány, nemusíš nič robiť. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny.": "Adresu návratu zatím nelze uložit, protože brána botů ještě nemá zapsaný účet vlastníka. Doplní ho nejbližší instalace nebo aktualizace brány, nemusíš nic dělat. Dosavadní adresy a připojení boti fungují dál beze změny."
 }

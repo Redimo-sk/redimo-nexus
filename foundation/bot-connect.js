@@ -26,7 +26,7 @@ const redirectTexts = {
   tooMany: 'Uložiť sa dá najviac 5 adries návratu. Ak chceš pridať ďalšiu, najprv odstráň niektorú zo svojich.',
   stale: 'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
   unknown: 'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
-  ownerMissing: 'Adresu návratu teraz nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Požiadaj správcu Nexusu o dokončenie nastavenia brány.',
+  ownerMissing: 'Adresu návratu zatiaľ nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doplní ho najbližšia inštalácia alebo aktualizácia brány, nemusíš nič robiť. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny.',
   removeWarning: 'Bot sa potom cez túto adresu nebude môcť prihlásiť.'
 };
 const redirectSources = {env: 'Nastavené v konfigurácii Nexusu. Tu sa nedá odstrániť.', wizard: 'Nastavené v sprievodcovi'};
@@ -486,7 +486,8 @@ export function openBotConnect({opener, request}) {
     else if (error.status === 400 && error.code === 'too_many_redirects') showRedirectError(redirectTexts.tooMany);
     else if (error.status === 422 && error.code === 'redirect_test_failed') showRedirectError(redirectTexts.failed);
     else if (error.status === 409 && error.code === 'gateway_owner_missing') {
-      // The gateway refuses changes until its owner account is recorded; nothing changed, nothing to read again.
+      // The gateway refuses changes until its installer records the owner account (409, not 403: a 403 would
+      // close the whole panel as an unverified owner); nothing changed, nothing to read again.
       announce(redirectTexts.ownerMissing);
       return;
     } else if (error.status === 409 && error.code === 'stale_revision') {
