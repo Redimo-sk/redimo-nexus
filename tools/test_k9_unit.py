@@ -1240,6 +1240,172 @@ class Reconcile(unittest.TestCase):
         self.assertNotIn('ref-1', journal.getvalue())
 
 
+class SweepDatabase:
+    """k9_request and k9_account rows in memory, answering the queries of Broker.sweep and Broker.remove as MariaDB
+    would; any other statement fails the test. Reading the sweep's candidates sets an event for the race tests."""
+
+    def __init__(self, requests, accounts):
+        self.requests, self.accounts, self.finished = requests, accounts, []
+        self.events = {'removals': threading.Event(), 'abandoned': threading.Event(), 'prior': threading.Event()}
+
+    @contextlib.contextmanager
+    def transaction(self):
+        yield SweepCursor(self)
+
+
+class SweepCursor:
+    def __init__(self, db):
+        self.db, self.result = db, []
+
+    def execute(self, sql, args=()):
+        text, db = ' '.join(sql.split()), self.db
+        if text.startswith('SELECT r.request_id, k.account_id, k.secret_ref FROM k9_request r'):
+            self.result = [{'request_id': rid, 'account_id': r['account_id'],
+                            'secret_ref': db.accounts[r['account_id']]['secret_ref']}
+                           for rid, r in sorted(db.requests.items())
+                           if r['action'] == 'remove' and r['phase'] == 'pending'
+                           and db.accounts[r['account_id']]['state'] == 'removed']
+            db.events['removals'].set()
+        elif text.startswith("SELECT account_id, secret_ref FROM k9_account WHERE state='storing'"):
+            self.result = [{'account_id': a, 'secret_ref': r['secret_ref']} for a, r in sorted(db.accounts.items())
+                           if r['state'] == 'storing' and r['old']]
+            db.events['abandoned'].set()
+        elif text == 'SELECT * FROM k9_request WHERE request_id=%s FOR UPDATE':
+            r = db.requests.get(args[0])
+            self.result = [dict(r, request_id=args[0])] if r else []
+            db.events['prior'].set()
+        elif text == 'SELECT phase FROM k9_request WHERE request_id=%s FOR UPDATE':
+            r = db.requests.get(args[0])
+            self.result = [{'phase': r['phase']}] if r else []
+        elif text == 'SELECT state FROM k9_account WHERE account_id=%s FOR UPDATE':
+            r = db.accounts.get(args[0])
+            self.result = [{'state': r['state']}] if r else []
+        elif text == 'SELECT * FROM k9_account WHERE account_id=%s FOR UPDATE':
+            r = db.accounts.get(args[0])
+            self.result = [dict(r, account_id=args[0], provider='groq', access_method='groq_vault_api')] if r else []
+        elif text.startswith("UPDATE k9_request SET phase='done'"):
+            db.requests[args[1]].update(phase='done', response=args[0])
+            db.finished.append(args[1])
+        elif text.startswith("UPDATE k9_account SET state='removed'") and text.endswith("AND state='storing'"):
+            if db.accounts[args[0]]['state'] == 'storing':
+                db.accounts[args[0]]['state'] = 'removed'
+        else:
+            raise AssertionError(text)
+
+    def fetchall(self):
+        return self.result
+
+    def fetchone(self):
+        return self.result[0] if self.result else None
+
+
+class SweepVault:
+    def __init__(self, leaves):
+        self.leaves, self.removed = leaves, []
+
+    def ready(self):
+        return None
+
+    def remove(self, ref):
+        self.removed.append(ref)
+        self.leaves.pop(ref, None)
+
+
+class Sweep(unittest.TestCase):
+    """2000965: the sweep reads its candidates without the account's fence, and a removal or store still running
+    holds that fence; once it lets the fence go the row no longer qualifies and the vault is left alone. A retried
+    removal that waited for the fence answers as the finished one. Work nobody finishes (a broker restart) is
+    finished once."""
+
+    A, B = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    RID = str(uuid.UUID(int=11))
+
+    @staticmethod
+    def broker(requests, accounts, leaves):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db, broker.vault = SweepDatabase(requests, accounts), SweepVault(leaves)
+        broker.fences = [threading.RLock() for _ in range(64)]
+        broker.stop = lambda row: None
+        broker.release = lambda ticket=None, account=None: None
+        return broker
+
+    def race(self, broker, call, event, finish):
+        """call runs in a thread while this thread holds account A's fence, as a running removal or store does; once
+        the thread has read what it acts on, the running one finishes and lets the fence go."""
+        out = []
+
+        def run():
+            try:
+                out.append(('ok', call()))
+            except BaseException as exc:  # reported by the assertion below
+                out.append(('error', exc))
+        with broker.fence(self.A):
+            worker = threading.Thread(target=run)
+            worker.start()
+            self.assertTrue(broker.db.events[event].wait(10))
+            finish()
+        worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0][0], 'ok', out[0][1])
+        return out[0][1]
+
+    def finish_removal(self, broker):
+        """What Broker.remove does after its database step: the vault, then the answer."""
+        broker.vault.remove('ref-A')
+        with broker.db.transaction() as cur:
+            broker.finish(cur, self.RID, {'account_id': self.A, 'state': 'removed'})
+
+    def removal(self):
+        requests = {self.RID: {'action': 'remove', 'phase': 'pending', 'account_id': self.A, 'response': None,
+                               'fingerprint': k9_broker.fingerprint(self.request())}}
+        accounts = {self.A: {'state': 'removed', 'secret_ref': 'ref-A', 'old': False, 'generation': 1}}
+        return self.broker(requests, accounts, {'ref-A': 1})
+
+    def request(self):
+        return {'action': 'remove', 'account_id': self.A, 'expected_generation': 1, 'request_id': self.RID,
+                'confirm': True}
+
+    def test_sweep_leaves_a_removal_finished_while_it_waited(self):
+        broker = self.removal()
+        self.race(broker, broker.sweep, 'removals', lambda: self.finish_removal(broker))
+        self.assertEqual(broker.vault.removed, ['ref-A'])
+        self.assertEqual(broker.db.finished, [self.RID])
+
+    def test_sweep_leaves_a_store_finished_while_it_waited(self):
+        accounts = {self.A: {'state': 'storing', 'secret_ref': 'ref-A', 'old': True, 'generation': 1}}
+        broker = self.broker({}, accounts, {})
+
+        def finish():  # a store retried after an hour writes the key and records it
+            broker.vault.leaves['ref-A'] = 1
+            accounts[self.A]['state'] = 'key_saved'
+        self.race(broker, broker.sweep, 'abandoned', finish)
+        self.assertEqual(broker.vault.removed, [])
+        self.assertEqual(broker.vault.leaves, {'ref-A': 1})
+        self.assertEqual(accounts[self.A]['state'], 'key_saved')
+
+    def test_retried_removal_answers_as_the_finished_one(self):
+        broker = self.removal()
+        answer = self.race(broker, lambda: broker.remove(self.request()), 'prior',
+                           lambda: self.finish_removal(broker))
+        self.assertEqual(answer, {'account_id': self.A, 'state': 'removed'})
+        self.assertEqual(broker.vault.removed, ['ref-A'])
+        self.assertEqual(broker.db.finished, [self.RID])
+
+    def test_unfinished_work_is_finished_once(self):
+        broker = self.removal()
+        broker.db.accounts[self.B] = {'state': 'storing', 'secret_ref': 'ref-B', 'old': True, 'generation': 1}
+        broker.vault.leaves['ref-B'] = 1
+        broker.sweep()
+        broker.sweep()
+        self.assertEqual(broker.vault.removed, ['ref-A', 'ref-B'])
+        self.assertEqual(broker.db.finished, [self.RID])
+        self.assertEqual(broker.db.accounts[self.B]['state'], 'removed')
+        self.assertEqual(broker.vault.leaves, {})
+        self.assertEqual(json.loads(broker.db.requests[self.RID]['response']), {'account_id': self.A,
+                                                                                 'state': 'removed'})
+
+
 class Leases(unittest.TestCase):
     """Codex R7 24e4ac10, finding 2: only the worker UID that holds a ticket's lease ends it; released means the lease
     file is gone; a file the lease-files service does not confirm keeps the lease, blocks a new lease for the account

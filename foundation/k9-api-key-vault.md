@@ -351,6 +351,9 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   the sockets again once OpenBao runs.
 * A broker start ends interrupted verifications as `failed`/`provider_unreachable`, deletes stale lease files,
   destroys replaced versions left by a stop and finishes interrupted removals and abandoned stores (older than 1 h).
+  The same sweep runs every minute while the vault is ready. It reads each removal or store again under the
+  account's fence and leaves it alone when it finished meanwhile, and a retried removal answers as the finished one
+  did, so one removal reaches the vault once (2000965).
 * Rotating the broker credential: `k9-admin.py provision --expect-cluster-id ID` and deliver the new credential; the
   old token stops at once.
 

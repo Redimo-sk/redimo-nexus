@@ -667,6 +667,11 @@ class Broker:
         self.vault.ready()
         with self.fence(account):
             with self.db.transaction() as cur:
+                # Read again under the fence (2000965): a retry that waited here while the first attempt or the
+                # sweep finished this removal answers as that one did instead of repeating the vault step.
+                prior = self.prior(cur, rid, 'remove', fp)
+                if prior is not None and prior['phase'] == 'done':
+                    return json.loads(prior['response'])
                 cur.execute('SELECT * FROM k9_account WHERE account_id=%s FOR UPDATE', (account,))
                 row = cur.fetchone()
                 wire.require(row is not None and row['state'] != 'storing', 'not_found')
@@ -956,7 +961,10 @@ class Broker:
         return counts
 
     def sweep(self):
-        """Finish removals stopped after their database step and drop stores abandoned for over an hour."""
+        """Finish removals stopped after their database step and drop stores abandoned for over an hour. The
+        candidates are read without a fence; each is read again under its account's fence before the vault is
+        touched, because a removal or store still running holds that fence and is finished once it lets it go
+        (2000965: a removal that finished while the sweep waited for its fence was repeated in the vault)."""
         with self.db.transaction() as cur:
             cur.execute("""SELECT r.request_id, k.account_id, k.secret_ref FROM k9_request r
                            JOIN k9_account k ON k.account_id=r.account_id
@@ -967,11 +975,21 @@ class Broker:
             abandoned = cur.fetchall()
         for row in removals:
             with self.fence(row['account_id']):
+                with self.db.transaction() as cur:
+                    cur.execute('SELECT phase FROM k9_request WHERE request_id=%s FOR UPDATE', (row['request_id'],))
+                    request = cur.fetchone()
+                if request is None or request['phase'] != 'pending':
+                    continue
                 self.vault.remove(row['secret_ref'])
                 with self.db.transaction() as cur:
                     self.finish(cur, row['request_id'], {'account_id': row['account_id'], 'state': 'removed'})
         for row in abandoned:
             with self.fence(row['account_id']):
+                with self.db.transaction() as cur:
+                    cur.execute('SELECT state FROM k9_account WHERE account_id=%s FOR UPDATE', (row['account_id'],))
+                    account = cur.fetchone()
+                if account is None or account['state'] != 'storing':
+                    continue
                 self.vault.remove(row['secret_ref'])
                 with self.db.transaction() as cur:
                     cur.execute("""UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),
