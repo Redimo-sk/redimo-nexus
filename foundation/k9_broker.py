@@ -66,6 +66,7 @@ FIELDS = {
     'remove': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'confirm'}),
     'result': ({'action', 'request_id'}, set()),
     'work': ({'action', 'connection_id', 'generation', 'model', 'prompt'}, set()),
+    'balance': ({'action', 'connection_id', 'generation'}, set()),
 }
 ACCOUNT = """SELECT k.*, b.connection_id FROM k9_account k
     LEFT JOIN k9_connection b ON b.account_id=k.account_id AND b.state='active' """
@@ -356,7 +357,8 @@ class Broker:
     def console(self, uid, data):
         handler = {'consent_text': self.consent_text, 'methods': self.method_list, 'list': self.list,
                    'status': self.status, 'store': self.store, 'rotate': self.rotate, 'verify': self.verify,
-                   'remove': self.remove, 'result': self.result, 'work': self.work}.get(data.get('action'))
+                   'remove': self.remove, 'result': self.result, 'work': self.work,
+                   'balance': self.balance}.get(data.get('action'))
         wire.require(handler is not None)
         # A vault method without its adapter would take the key and end as failed/provider_unreachable ("Poskytovateľ
         # nie je dostupný."): store, rotate and verify answer unsupported_method before the key reaches the vault and
@@ -765,6 +767,39 @@ class Broker:
         code = answer.get('error')
         return {'error': code if code in wire.ERRORS or code in wire.ADAPTER_ERRORS else 'unavailable'}
 
+    def balance(self, data):
+        shape(data)
+        connection = wire.identifier(data['connection_id'])
+        generation = data['generation']
+        wire.require(type(generation) is int and generation > 0)
+        with self.db.transaction() as cur:
+            row = self.admit(cur, connection, generation)
+        wire.require((row['provider'], row['access_method']) == ('deepseek', 'deepseek_vault_api'),
+                     'unsupported_method')
+        self.vault.ready()
+        ticket = self.ticket(row, 'balance', connection, generation)
+        try:
+            answer = wire.rpc(self.worker_socket(row), {'action': 'balance', 'ticket': ticket,
+                              'account_id': row['account_id'], 'connection_id': connection, 'model': ''},
+                              timeout=60, expect_uid=self.worker_uid(row))
+        finally:
+            redeemed = self.drop_ticket(ticket)
+        if set(answer) != {'text'} or not isinstance(answer['text'], str) or not redeemed:
+            code = answer.get('error')
+            return {'error': code if isinstance(code, str) and
+                    (code in wire.ERRORS or code in wire.ADAPTER_ERRORS) else 'unavailable'}
+        with self.db.transaction() as cur:
+            current = self.admit(cur, connection, generation)
+        wire.require(all(current[k] == row[k] for k in ('account_id', 'generation', 'kv_version', 'secret_ref')),
+                     'conflict')
+        try:
+            value = json.loads(answer['text'])
+        except (ValueError, RecursionError):
+            return {'error': 'provider_invalid_output'}
+        if not isinstance(value, dict) or set(value) != {'is_available', 'balance_infos'}:
+            return {'error': 'provider_invalid_output'}
+        return {'balance': value}
+
     # ---- tickets and leases (readers socket) ---------------------------------------------------------------
     def ticket(self, row, purpose, connection=None, generation=None):
         value = str(uuid.uuid4())
@@ -859,7 +894,9 @@ class Broker:
                         wire.require(current['connection_id'] == row['connection_id'], 'conflict')
                         self.check_xai_target(cur, account, current['connection_id'])
                 else:
-                    self.admit(cur, entry['connection'], entry['generation'])
+                    admitted = self.admit(cur, entry['connection'], entry['generation'])
+                    if entry['purpose'] == 'balance':
+                        wire.require(admitted['account_id'] == account, 'conflict')
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}
             # Below the database the vault lost the owner's key in a restore (Codex condition 3): the older restored
