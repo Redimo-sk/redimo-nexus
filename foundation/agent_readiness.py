@@ -98,11 +98,12 @@ def _decision(row, records, expected, *, own_request_id=None):
                             used_pct=str(w["used_pct"]) if w and w["used_pct"] is not None else None,
                             remaining=str(w["remaining_amount"]) if w and w["remaining_amount"] is not None else None))
     blockers={w["state"] for w in windows if w["state"] in {"exhausted","stale","unknown"}}
+    api_allowed = row.get("api_allowed") == 1
     if blockers:
         quota=next(s for s in ("exhausted","stale","unknown") if s in blockers)
     elif any(w["state"]=="positive" for w in windows):
         quota="positive"
-    elif (row["quota_policy"]=="official_api_unpublished" and row["access_mode"]=="api" and row["api_allowed"]
+    elif (row["quota_policy"]=="official_api_unpublished" and row["access_mode"]=="api" and api_allowed
           and row["authenticated"] and row["evidence"]=="official_api" and _fresh(age,limit)
           and _fresh(_age(now,row["last_reply_at"]),limit)
           and row["bound_at"] <= row["last_reply_at"] <= measured):
@@ -111,6 +112,9 @@ def _decision(row, records, expected, *, own_request_id=None):
         quota="unknown"
     if quota not in ("positive","unpublished_verified"):
         reasons.append("quota_"+quota)
+    elif row["access_mode"]=="api" and not api_allowed:
+        # A measured balance is not permission to dispatch an API worker.
+        reasons.append("api_not_allowed")
     return dict(agent=row["agent_key"],name=row["display_name"],seat=row["seat_key"],seat_id=row["seat_id"],local_manager=bool(row["local_manager"]),device=row["device"],provider=row["provider_key"],
                 connection_id=cid,access_method=row["access_method"],access_mode=row["access_mode"],quota=quota,
                 state=reasons[0] if reasons else "ready",dispatchable=not reasons,reasons=reasons,windows=windows,
