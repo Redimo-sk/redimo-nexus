@@ -25,17 +25,23 @@ function shownToUser(node){
 }
 // Keep the newest answer for each source, including a failed readiness read.
 let stateAsked=0,stateTaken=0,projectionTaken=0;
-async function refreshState(){
-  const turn=++stateAsked;
-  const [next,readiness]=await Promise.allSettled([
-    request('/state'),request('/agent-readiness')
-  ]);
-  if(turn>projectionTaken){
+async function refreshState({opening=false}={}){
+  const turn=++stateAsked,session=token;
+  // Readiness supplies the organisation menu, not permission to enter the workspace.
+  // Read both in parallel. Only the initial chat can render before readiness.
+  const state=request('/state');
+  const projection=request('/agent-readiness').then(result=>result?.agents,()=>null);
+  const [next]=await Promise.allSettled([state]);
+  const chat=opening && !location.hash.startsWith('#/') && next.status==='fulfilled' &&
+    turn>stateTaken && next.value.item?.some(item=>item.id===(resumeThread ?? next.value.first) && item.kind==='chat');
+  function accept(agents){
+    if(session!==token || turn<=projectionTaken)return;
     projectionTaken=turn;
-    const agents=readiness.value?.agents;
     agentProjection=Array.isArray(agents) ?
       agents.filter(agent=>typeof agent?.id==='string' && agent.id.trim() && typeof agent.name==='string') : null;
+    if(chat && route?.l2==='organizacia')paintMenu();
   }
+  if(chat)void projection.then(accept);else accept(await projection);
   if(next.status==='fulfilled' && turn>stateTaken){stateTaken=turn;db=next.value;}
   if(route?.l2==='organizacia')paintMenu();
   if(next.status==='rejected')throw next.reason;
@@ -1115,7 +1121,7 @@ function hoverSearch(){
   });
 }
 async function openWorkspace(){
-  await refreshState();
+  await refreshState({opening:true});
   connectAgentCard();
   workspaceBoxes();
   menuGroups=buildMenuGroups();paintedKey=null;
