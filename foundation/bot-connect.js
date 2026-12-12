@@ -21,11 +21,12 @@ const redirectTexts = {
   missing: 'Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu návratu, ktorú ti dal poskytovateľ bota.',
   invalid: 'Adresa musí začínať https:// a musí sa presne zhodovať s adresou od poskytovateľa bota.',
   failed: 'Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.',
-  passed: 'Skúška prešla. Adresa návratu je uložená.',
+  passed: 'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
   removed: 'Adresa návratu je odstránená.',
   tooMany: 'Uložiť sa dá najviac 5 adries návratu. Ak chceš pridať ďalšiu, najprv odstráň niektorú zo svojich.',
   stale: 'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
   unknown: 'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
+  ownerMissing: 'Adresu návratu teraz nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Požiadaj správcu Nexusu o dokončenie nastavenia brány.',
   removeWarning: 'Bot sa potom cez túto adresu nebude môcť prihlásiť.'
 };
 const redirectSources = {env: 'Nastavené v konfigurácii Nexusu. Tu sa nedá odstrániť.', wizard: 'Nastavené v sprievodcovi'};
@@ -484,7 +485,11 @@ export function openBotConnect({opener, request}) {
     if (error.status === 400 && error.code === 'invalid_redirect') showRedirectError(redirectTexts.invalid);
     else if (error.status === 400 && error.code === 'too_many_redirects') showRedirectError(redirectTexts.tooMany);
     else if (error.status === 422 && error.code === 'redirect_test_failed') showRedirectError(redirectTexts.failed);
-    else if (error.status === 409 && error.code === 'stale_revision') {
+    else if (error.status === 409 && error.code === 'gateway_owner_missing') {
+      // The gateway refuses changes until its owner account is recorded; nothing changed, nothing to read again.
+      announce(redirectTexts.ownerMissing);
+      return;
+    } else if (error.status === 409 && error.code === 'stale_revision') {
       announce(redirectTexts.stale);
       redirectSignature = '';
       void poll();

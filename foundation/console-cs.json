@@ -821,7 +821,7 @@
   "Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu návratu, ktorú ti dal poskytovateľ bota.": "Bot se zatím nemůže přihlásit. Nejprve nastav adresu návratu, kterou ti dal poskytovatel bota.",
   "Adresa musí začínať https:// a musí sa presne zhodovať s adresou od poskytovateľa bota.": "Adresa musí začínat https:// a musí se přesně shodovat s adresou od poskytovatele bota.",
   "Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.": "Zkouška neprošla, adresa se neuložila. Zkontroluj, zda je přesně taková, jakou ti dal poskytovatel bota, a zkus to znovu.",
-  "Skúška prešla. Adresa návratu je uložená.": "Zkouška prošla. Adresa návratu je uložena.",
+  "Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.": "Adresa návratu je uložena a brána na ni přesměruje přesně. Brána ale neumí ověřit, zda na ní klient bota funguje. Ukáže se to při prvním připojení bota.",
   "Adresa návratu je odstránená.": "Adresa návratu je odstraněna.",
   "Uložiť sa dá najviac 5 adries návratu. Ak chceš pridať ďalšiu, najprv odstráň niektorú zo svojich.": "Uložit lze nejvýše 5 adres návratu. Chceš-li přidat další, nejprve odstraň některou ze svých.",
   "Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.": "Adresy návratu se mezitím změnily a tvoje změna se neuložila. Zkontroluj aktuální seznam a zkus to znovu.",
@@ -835,5 +835,6 @@
   "Vyskúšať a uložiť": "Vyzkoušet a uložit",
   "Odstrániť": "Odstranit",
   "Naozaj odstrániť": "Opravdu odstranit",
-  "Bot sa potom cez túto adresu nebude môcť prihlásiť.": "Bot se pak přes tuto adresu nebude moci přihlásit."
+  "Bot sa potom cez túto adresu nebude môcť prihlásiť.": "Bot se pak přes tuto adresu nebude moci přihlásit.",
+  "Adresu návratu teraz nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Požiadaj správcu Nexusu o dokončenie nastavenia brány.": "Adresu návratu teď nelze uložit, protože brána botů ještě nemá zapsaný účet vlastníka. Dosavadní adresy a připojení boti fungují dál beze změny. Požádej správce Nexusu o dokončení nastavení brány."
 }

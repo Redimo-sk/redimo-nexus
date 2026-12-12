@@ -268,6 +268,14 @@ class RedirectWizard(unittest.TestCase):
         with self.assertRaises(bot_connect._Refused):
             self.get()
 
+    def test_gateway_without_owner_is_not_a_refused_owner(self):
+        gw = self.gw()
+        revision = self.get()[1]["redirect"]["revision"]
+        gw.override = lambda r: ({"ok": False, "chyba": "vlastnik-nenastaveny"} if r["op"] == "redirect_nastav"
+                                 else gw.base(r))
+        self.assertEqual(self.save([GOOD], revision), (409, {"error": "gateway_owner_missing"}))
+        self.assertEqual(gw.wizard, [])
+
     def test_success_without_the_gateway_test_is_not_a_success(self):
         gw = self.gw()
         revision = self.get()[1]["redirect"]["revision"]

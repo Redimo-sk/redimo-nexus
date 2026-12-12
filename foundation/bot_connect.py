@@ -10,7 +10,8 @@ OAuth return addresses (2001291, contract of the gateway 2001161 with the zdroj 
 operation. POST {action: redirect, uris, revision} replaces the wizard's part (0 to 5 exact https addresses; the
 node configuration's part is never changed here). The gateway tries every new address (register, authorize S256,
 token) before it stores anything; only "skuska": "ok" counts as a passed test. A grok-bot create or refresh without
-any address answers 409 bot_redirect_missing.
+any address answers 409 bot_redirect_missing; a gateway without its owner account (vlastnik-nenastaveny)
+answers 409 gateway_owner_missing.
 
 B1 "Grok v Nexuse" (type grok-nexus) runs inside this Nexus on the holder's Grok subscription: no public address, no
 texts, its connection is live at once. For these bots GET adds the limit state (a catalog sentence with the reset time
@@ -130,6 +131,8 @@ ERRORS = {
     "bot_redirect_missing": (409, "bot_redirect_missing"),
     "zmena-medzitym": (409, "stale_revision"),
     "vela-redirect": (400, "too_many_redirects"),
+    # the gateway has no owner account recorded (NEXUS_BRANA_VLASTNIK_UID): not a refused owner, so no 403
+    "vlastnik-nenastaveny": (409, "gateway_owner_missing"),
 }
 # gateway errors of redirect_nastav that name the address (index into the sent list)
 INDEXED = {"zly-redirect": (400, "invalid_redirect"), "skuska-neprela": (422, "redirect_test_failed")}

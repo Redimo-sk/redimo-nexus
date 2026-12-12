@@ -19,7 +19,8 @@ const ENV='https://www.cursor.com/agents/mcp/oauth/callback';
 const clone=v=>JSON.parse(JSON.stringify(v));
 const T={missing:'Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu návratu, ktorú ti dal poskytovateľ bota.',
   invalid:'Adresa musí začínať https:// a musí sa presne zhodovať s adresou od poskytovateľa bota.',
-  failed:'Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.',passed:'Skúška prešla. Adresa návratu je uložená.',
+  failed:'Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.',passed:'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
+  owner:'Adresu návratu teraz nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Požiadaj správcu Nexusu o dokončenie nastavenia brány.',
   removed:'Adresa návratu je odstránená.',stale:'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
   unknown:'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.'};
 
@@ -118,6 +119,12 @@ async function runFlow(browser,width,failures,mutate=null){
     await field(p).fill(other);
     await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
     check(await waitStatus(page,T.unknown),'lost answer not said');
+    // a gateway without its owner account: said in the status, the panel and the list stay.
+    state.next={status:409,body:{error:'gateway_owner_missing'}};
+    await field(p).fill(other);
+    await run.click(p.getByRole('button',{name:'Vyskúšať a uložiť'}));
+    check(await waitStatus(page,T.owner),'owner missing not said: '+await H.statusText(page));
+    check(await form.isVisible() && await form.locator('li').count()===1,'owner missing hid the wizard or changed the list');
     // stale revision.
     state.next={status:409,body:{error:'stale_revision'}};
     await field(p).fill(other);
@@ -191,6 +198,7 @@ async function catalog(failures){
 }
 
 const mutants=[
+  ['bez vlastníka ako stratená odpoveď',s=>s.replace("error.code === 'gateway_owner_missing'","error.code === 'x-none'")],
   ['odstránenie bez dôsledku',s=>s.replace("const warning = add(target.parentElement, 'p', redirectTexts.removeWarning);","const warning = add(target.parentElement, 'span', '');")],
   ['http prijaté',s=>s.replace("!uri.startsWith('https://')) return false;","false) return false;").replace("url.protocol === 'https:' &&","")],
   ['uloženie bez skúšky',s=>s.replace("data?.test !== 'passed' || ","")],
