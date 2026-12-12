@@ -11,7 +11,9 @@
 # session) follow as the next step.
 set -eu
 stop() { echo "STOP: $*"; exit 1; }
-slice=/sys/fs/cgroup/redimo-nexus-speech.slice
+# The cgroup paths come from systemd: a dash in a slice name nests it (redimo-nexus-speech.slice lives in
+# redimo.slice/redimo-nexus.slice), so a fixed /sys/fs/cgroup/redimo-nexus-speech.slice does not exist.
+slice=
 procs() { find "$slice" -name cgroup.procs -exec cat {} + 2>/dev/null | sort -u; }
 end=$(( $(date +%s) + 180 ))
 while :; do
@@ -20,20 +22,29 @@ while :; do
     [ "$(date +%s)" -lt "$end" ] || stop "no running worker instance 180 s after apply"
     sleep 2
 done
+slice_cg=$(systemctl show -p ControlGroup --value redimo-nexus-speech.slice)
+[ -n "$slice_cg" ] && [ -d "/sys/fs/cgroup$slice_cg" ] || stop "the speech slice has no control group: $slice_cg"
+slice=/sys/fs/cgroup$slice_cg
 # Every loaded instance, whatever its state (activating, deactivating, failed ...), counts.
 loaded=$(systemctl list-units --all --plain --no-legend 'redimo-nexus-speech@*.service' | awk '$3!="inactive"{print $1}')
 [ "$(printf "%s\n" "$loaded" | wc -l)" = 1 ] && [ "$loaded" = "$running" ] || stop "worker instances: $loaded"
 pid=$(systemctl show -p MainPID --value "$running")
 [ "$(procs)" = "$pid" ] || stop "processes in the speech slice: $(procs | tr '\n' ' ') (main $pid)"
-grep -q "^0::/redimo-nexus-speech.slice/" "/proc/$pid/cgroup" || stop "worker $pid is not in the speech slice"
+grep -q "^0::$slice_cg/" "/proc/$pid/cgroup" || stop "worker $pid is not in the speech slice"
 status=/proc/$pid/status
 uid=$(awk '/^Uid:/{print $2}' "$status")
 [ "$uid" -ge 61184 ] && [ "$uid" -le 65519 ] || stop "worker uid $uid is not a dynamic user"
-[ -z "$(awk '/^Groups:/{$1="";print}' "$status" | tr -d ' ')" ] || stop "worker has supplementary groups"
+# systemd lists the primary group of a DynamicUser service as its only group (setgroups with that GID); any
+# other group is a supplementary group.
+gid=$(awk '/^Gid:/{print $2}' "$status")
+groups=$(awk '/^Groups:/{$1="";print}' "$status" | tr -s ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ')
+[ -z "$groups" ] || [ "$groups" = "$gid " ] || stop "worker has supplementary groups: $groups(gid $gid)"
 [ "$(awk '/^CapBnd:/{print $2}' "$status")" = 0000000000000000 ] || stop "worker capability bounding set not empty"
 [ "$(awk '/^NoNewPrivs:/{print $2}' "$status")" = 1 ] || stop "worker without NoNewPrivs"
 [ "$(awk '/^Seccomp:/{print $2}' "$status")" = 2 ] || stop "worker without seccomp filter"
-console=/sys/fs/cgroup/system.slice/redimo-nexus.service
+console_cg=$(systemctl show -p ControlGroup --value redimo-nexus.service)
+[ -n "$console_cg" ] && [ -d "/sys/fs/cgroup$console_cg" ] || stop "the console has no control group: $console_cg"
+console=/sys/fs/cgroup$console_cg
 for p in $(find "$console" -name cgroup.procs -exec cat {} + 2>/dev/null); do
     ! grep -q speech_worker "/proc/$p/cmdline" 2>/dev/null || stop "a recognizer still runs as a child of the console (pid $p)"
 done
