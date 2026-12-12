@@ -4,6 +4,8 @@
 """One run of a B1 bot "Grok v Nexuse" under the Grok holder's uid. Started only by grok_nexus_spustac.py.
 
 stdin, first line: {identita, conversation, profil: {version, sha256, role, instructions}, len_priame, model}.
+A measuring run instead gets {meranie: true, conversation, model}, writes one line {"meranie": {used_pct, resets_at}}
+(grok_nexus_model.meraj) and ends; it uses no tool.
 Then strictly one request, one answer: the bot writes {"nastroj": name, "args": {...}} on stdout and reads one answer
 line on stdin. It ends with {"koniec": {"odpovede": n, "kod": code}}.
 
@@ -93,6 +95,12 @@ def prompt(profil, message):
 
 def serve(link):
     setup = link.line()
+    if isinstance(setup, dict) and setup.get("meranie") is True:
+        try:
+            link.write({"meranie": model.meraj(setup)})
+        except model.Failure as failure:
+            return 0, failure.code
+        return 0, "ok"
     profil = setup.get("profil") if isinstance(setup, dict) else None
     if not isinstance(profil, dict) or not profile_ok(profil):
         return 0, "profil_neplatny"
