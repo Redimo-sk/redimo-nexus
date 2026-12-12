@@ -37,7 +37,7 @@ STUB = ("import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.
         "def _meraj(setup):\n    import json,pathlib\n"
         "    p=pathlib.Path(setup['model']['owner_state'])/'b1-qa-meranie.json'\n"
         "    if not p.exists():\n        raise m.Failure('meranie_qa')\n"
-        "    return json.loads(p.read_text())\nm.meraj=_meraj\n"
+        "    import time\n    return dict(json.loads(p.read_text()),measured_ms=int(time.time()*1000))\nm.meraj=_meraj\n"
         "runpy.run_path(script,run_name='__main__')")
 
 
@@ -59,11 +59,16 @@ class Env:
         be charged to that run."""
         log = self.work / "logs/launcher.log"
         end = time.monotonic() + seconds
+        last = None
         while time.monotonic() < end:
             text = log.read_text(errors="replace") if log.exists() else ""
-            text = text.rsplit('"event":"launcher_ready"', 1)[-1]
-            if text.count('"event":"bot_started"') == text.count('"event":"bot_finished"'):
-                return
+            # R7 0090 (7): only a launcher that has said it is ready counts, and the counts must hold for two reads
+            if '"event":"launcher_ready"' in text:
+                text = text.rsplit('"event":"launcher_ready"', 1)[-1]
+                counts = (text.count('"event":"bot_started"'), text.count('"event":"bot_finished"'))
+                if counts[0] == counts[1] and counts == last:
+                    return
+                last = counts
             time.sleep(.5)
         raise AssertionError("launcher run did not end")
 
@@ -420,7 +425,89 @@ def check_measure(e, auth):
     ok("m4", "dennik: len vysledok a cas merania (grok_measured), chyba len kodom",
        measured and all(set(x) == {"event", "used_pct", "measured"} for x in measured)
        and all(set(x) == {"event", "code"} for x in lines if x["event"] != "grok_measured"))
+    # R7 0090 (2): the procedure itself refuses an older reading and a lower percentage of the same window
+    e.idle()
+    newest = e.sql("SELECT DATE_FORMAT(MAX(measured_at),'%Y-%m-%d %H:%i:%s.%f') FROM seat_limit_window "
+                   "WHERE source='device_app' AND error_code IS NULL AND window_absent=0")[0][0]
+
+    def refused(used, observed):
+        try:
+            e.sql("CALL b1_grok_window(%s,'%s','%s')" % (used, e.reset, observed))
+        except subprocess.CalledProcessError as problem:
+            return problem.stderr
+        return ""
+    older = refused(31, (datetime.strptime(newest[:23], "%Y-%m-%d %H:%M:%S.%f") - timedelta(seconds=1))
+                    .strftime("%Y-%m-%d %H:%M:%S.%f")[:23])
+    lower = refused(20, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:23])
+    ok("m5", "starsie meranie (stare_meranie) a nizsie percento v tom istom okne (regres) procedura odmietne",
+       "stare_meranie" in older and "regres" in lower)
+    # R7 0090 (3): every run is recorded before it starts and charged once after it
+    runs = e.sql("SELECT COUNT(*),SUM(closed_at IS NULL),SUM(ended_at IS NULL) FROM b1_bot_run")[0]
+    ok("m6", "kazdy beh bota je v b1_bot_run, skonceny a zapocitany (ziadny otvoreny)",
+       int(runs[0]) >= 1 and runs[1] == "0" and runs[2] == "0")
     control.unlink()
+
+
+def check_accounting(e):
+    """R7 0090 bod 1 (architect's conditions): the charge of a run with the launcher stopped, so nothing else touches the
+    runs. Procedures as the launcher calls them; the native session's measurement is a b1-qa row (another source)."""
+    open_runs = e.sql("SELECT COUNT(*) FROM b1_bot_run WHERE closed_at IS NULL")[0][0]
+    aid = e.sql("SELECT identity_id FROM b1_active_bots ORDER BY identity_id LIMIT 1")[0][0]
+    now = "UTC_TIMESTAMP(3)"
+
+    def native(used, reset):
+        time.sleep(0.02)
+        e.sql("INSERT INTO seat_limit_window(seat_id,window_kind,used_pct,resets_at,window_absent,measured_at,measure_method,"
+              "source,error_code) SELECT id,'credits',%s,'%s',0,%s,'b1-qa','device_app',NULL FROM seat "
+              "WHERE seat_key='b1-qa-grok-seat'" % (used, reset, now))
+
+    def own(used, reset):
+        time.sleep(0.02)
+        e.sql("CALL b1_grok_window(%s,'%s',%s)" % (used, reset, now))
+
+    def charge(rid):
+        time.sleep(0.02)
+        e.sql("CALL b1_bot_run_close('%s')" % rid)
+        return e.sql("SELECT r.overlap,u.before_pct,u.after_pct,u.delta_pct,u.window_reset FROM b1_bot_run r "
+                     "JOIN b1_bot_usage u ON u.id=r.usage_id WHERE r.run_id='%s'" % rid)[0]
+
+    # overlap with the manager: before 30, the manager uses 5 during the run (35), the bot itself 5 (40)
+    own(30, e.reset)
+    rid = uuid.uuid4().hex
+    e.sql("CALL b1_bot_run_open('%s','%s','%s',30)" % (rid, aid, e.reset))
+    native(35, e.reset)
+    e.sql("CALL b1_bot_run_end('%s',1)" % rid)
+    own(40, e.reset)
+    overlap, before, after, delta, _ = charge(rid)
+    bot_own = 40 - 35
+    ok("m7", "prekryv s manazerom: priznak overlap=1, rozdiel %s >= vlastna spotreba bota %s (chyba len nahor)" % (delta, bot_own),
+       overlap == "1" and float(delta) == 10.0 and float(delta) >= bot_own and (before, after) == ("30.0", "40.0"))
+    again = e.sql("CALL b1_bot_run_close('%s')" % rid) or e.sql("SELECT COUNT(*) FROM b1_bot_usage u JOIN b1_bot_run r "
+                                                                 "ON r.usage_id=u.id WHERE r.run_id='%s'" % rid)
+    ok("m7b", "druhe uzavretie toho isteho behu nezapocita nic znova", again == [["1"]])
+    # window change: before 40 in the old window, the new window starts and the bot uses 8 in it
+    new_reset = (datetime.now(timezone.utc) + timedelta(days=12)).strftime("%Y-%m-%d %H:%M:%S.000")
+    rid2 = uuid.uuid4().hex
+    e.sql("CALL b1_bot_run_open('%s','%s','%s',40)" % (rid2, aid, e.reset))
+    e.sql("CALL b1_bot_run_end('%s',1)" % rid2)
+    own(8, new_reset)
+    overlap2, before2, after2, delta2, window2 = charge(rid2)
+    ok("m8", "zmena okna: zapocita sa cele cerpanie noveho okna (8.0), nie zaporny ani nizsi rozdiel; bez prekryvu",
+       overlap2 == "0" and float(delta2) == 8.0 and window2 == new_reset and before2 == "40.0")
+    # an older reading and a lower percentage of the same window, against the newest measurement of this check
+    def refused(used, reset, observed):
+        try:
+            e.sql("CALL b1_grok_window(%s,'%s',%s)" % (used, reset, observed))
+        except subprocess.CalledProcessError as problem:
+            return problem.stderr
+        return "zapisane"
+    older = refused(9, new_reset, "UTC_TIMESTAMP(3) - INTERVAL 1 SECOND")
+    lower = refused(7, new_reset, now)
+    ok("m9", "starsia vzorka -> stare_meranie, nizsie percento v tom istom okne -> regres; nic sa nezapise",
+       "stare_meranie" in older and "regres" in lower
+       and e.sql("SELECT COUNT(*) FROM seat_limit_window WHERE resets_at='%s'" % new_reset) == [["1"]])
+    ok("m10", "pred skuskou ziadny otvoreny beh spustaca; po nej vsetky behy uzavrete",
+       open_runs == "0" and e.sql("SELECT COUNT(*) FROM b1_bot_run WHERE closed_at IS NULL") == [["0"]])
 
 
 def run(db, client, owner_state):
@@ -470,6 +557,7 @@ def run(db, client, owner_state):
                 check_limits(e, auth)
                 check_profile(e, auth)
                 check_measure(e, auth)
+            check_accounting(e)   # the launcher has stopped: only this check touches the runs
             try:
                 socket.create_connection(("192.168.3.230", 3306), timeout=2).close()  # check-public: allow private-ip (rule 132 probe: the Redimo host must be unreachable)
                 reached = True

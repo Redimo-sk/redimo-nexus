@@ -763,7 +763,7 @@
   "id": "0090",
   "file": "b1-grok-measure.sql",
   "kind": "expand",
-  "sha256": "7b233481af20a334ef7be161d6c60922a981d2db9f1c17576d661abb8f82b6af",
+  "sha256": "9d5a3d31c1ad93c87e0e1c1b8623914c3dbd3e9b6cc94132e77d806d810c4a99",
   "rerunnable": true,
   "rollback": "Restore the previous application: the B1 launcher then records no measurement of its own again and a bot runs only after a measurement of the console's native Grok session. The procedure b1_grok_window, its grant to nexus-grok-nexus and the measurements it recorded stay (No-Delete); no table, column, row or other grant changes."
  }

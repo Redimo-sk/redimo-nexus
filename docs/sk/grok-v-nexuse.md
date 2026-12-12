@@ -44,9 +44,23 @@ Podiel botov je predvolene 40 % týždenného čerpania (karta: 0–80 %), delen
 Meranie robí spúšťač sám (migrácia 0090): pred prijatím bota, ak je posledné meranie staršie ako minúta, a po každom
 behu. Krátky beh toho istého programu pod UID držiteľa prečíta zahrnuté čerpanie predplatného (profil botov pod jeho
 zámkom, len požiadavka billing aplikácie Grok, žiadny ťah modelu) a zapíše ho procedúrou `b1_grok_window` (zdroj
-`device_app`, metóda `b1:spustac`). Meranie nikdy nebeží súčasne s behom bota. Do denníka ide len výsledok a čas
-(`grok_measured`, `grok_measure_failed`). Neúspešné čítanie nezapíše nič a opakuje sa o minútu. Natívna relácia Groka
-v konzole naďalej zapisuje svoje merania; manažér Groka cez spúšťač bridge žiadne nezapisuje.
+`device_app`, metóda `b1:spustac`). Meranie nikdy nebeží súčasne s behom bota. Čas merania vzniká hneď pri čítaní, ešte
+pod zámkom profilu; procedúra odmietne meranie staršie ako posledné platné (`stare_meranie`) aj nižšie percento v tom
+istom okne (`regres`). Do denníka ide len výsledok a čas (`grok_measured`), inak len kód: `grok_measure_failed`
+(čítanie zlyhalo, nič sa nezapíše, ďalší pokus o minútu) a `grok_measure_unrecorded` (DB meranie nezapísala, ďalší
+pokus o minútu). Meranie hneď po behu bota na minútu nečaká. Natívna relácia Groka v konzole naďalej zapisuje svoje
+merania; manažér Groka cez spúšťač bridge žiadne nezapisuje.
+
+Každý beh bota sa zapíše pred spustením (`b1_bot_run`) a započíta sa práve raz najnovším platným meraním po meraní
+za ním (`b1_bot_run_close`). Ak sa spúšťač zastaví počas behu, ďalší ho ukončí a započíta; bez platného merania beh
+ostane otvorený a kým je niektorý beh otvorený, nový bot sa nespustí. Ak meranie po behu zlyhalo, beh to ukazuje
+(`after_measured_at` pred `ended_at`). Spotreba v okne len rastie, takže rozdiel môže
+spotrebu bota len nadhodnotiť, nie podhodnotiť (zámok cez meranie, beh a meranie zámerne nie je, aby manažér Groka
+nečakal minúty). V tom istom okne platí: rozdiel po meraní mínus pred meraním je aspoň vlastná spotreba bota. Ak
+počas behu prišlo meranie natívnej relácie, beh má `overlap=1` a do kvóty bota sa započíta celý rozdiel, teda aj
+spotreba manažéra. Pri zmene okna sa započíta celé čerpanie nového okna: nikdy záporné a nikdy menej, ako bot
+v novom okne minul. Riadok behu odkazuje na svoj záznam v `b1_bot_usage` (`usage_id`). Výpadok DB pri prijatí bota nechá bota čakať (`bot_waits` s kódom
+`prijatie_…`), nikdy ho nespustí.
 
 ## Samostatnosť
 
