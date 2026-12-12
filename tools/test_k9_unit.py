@@ -586,12 +586,13 @@ class ConsentPerActor(unittest.TestCase):
 
 class AdapterGuard(unittest.TestCase):
     """The wizard offered a key for kimi_vault_api and xai_vault_api, the broker stored it and the verification
-    failed as provider_unreachable, since neither method has an adapter. The console now answers store and verify of
-    a method whose adapter file (<adapters>/<method>, the path k9_runtime.Worker.adapter runs) does not exist with
-    unsupported_method before the handler runs: no vault call, no request, account or consent row. Every other
-    outcome of the check (an adapter the worker would refuse, a path the broker may not read), every other action, a
-    malformed request, a method outside the table or of another provider, an account that is unknown, removed or
-    storing, and a database fault go to the handler unchanged; the journal records an error of the check itself."""
+    failed as provider_unreachable, since neither method has an adapter. The console now answers store, rotate and
+    verify of a method whose adapter file (<adapters>/<method>, the path k9_runtime.Worker.adapter runs) does not
+    exist with unsupported_method before the handler runs: no vault call, no request, account or consent row (rotate
+    since R6, 2000951: an account stored before the guard or whose adapter was taken away). Every other outcome of
+    the check (an adapter the worker would refuse, a path the broker may not read), every other action, a malformed
+    request, a method outside the table or of another provider, an account that is unknown, removed or storing, and
+    a database fault go to the handler unchanged; the journal records an error of the check itself."""
 
     TABLE = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'},
              'kimi_vault_api': {'provider': 'kimi', 'env': None}}
@@ -624,15 +625,18 @@ class AdapterGuard(unittest.TestCase):
         self.assertEqual(self.handled, [answer['handled']])
         return answer['handled']
 
-    def test_store_and_verify_need_the_adapter_file_of_the_method(self):
+    def test_store_rotate_and_verify_need_the_adapter_file_of_the_method(self):
         store = {'action': 'store', 'provider': 'kimi', 'access_method': 'kimi_vault_api', 'credential': KEY}
         self.assertEqual(self.ask(store), 'unsupported_method')
         self.assertEqual(self.ask(dict(store, provider='groq', access_method='groq_vault_api')), 'store')
         kimi, groq = self.account('kimi', 'kimi_vault_api'), self.account('groq', 'groq_vault_api', 'ready')
-        self.assertEqual(self.ask({'action': 'verify', 'account_id': kimi}), 'unsupported_method')
-        self.assertEqual(self.ask({'action': 'verify', 'account_id': groq}), 'verify')
-        # An account stored earlier keeps its view, can be removed, and rotate stays as it was (not in variant A).
-        for action in ('list', 'status', 'remove', 'result', 'work', 'consent_text', 'rotate'):
+        # rotate since R6 (2000951): an account of a method without its adapter gets no new key in the vault.
+        for action in ('verify', 'rotate'):
+            data = {'action': action, 'account_id': kimi, 'expected_generation': 1, 'credential': KEY}
+            self.assertEqual(self.ask(data), 'unsupported_method', action)
+            self.assertEqual(self.ask(dict(data, account_id=groq)), action)
+        # An account stored earlier keeps its view and can be removed.
+        for action in ('list', 'status', 'remove', 'result', 'work', 'consent_text'):
             self.assertEqual(self.ask({'action': action, 'account_id': kimi, 'provider': 'kimi', 'credential': KEY}),
                              action)
         self.assertEqual(self.ask({'action': 'nope'}), 'invalid_request')
@@ -651,7 +655,10 @@ class AdapterGuard(unittest.TestCase):
                      {'action': 'verify', 'account_id': str(uuid.uuid4())},
                      {'action': 'verify', 'account_id': self.account('kimi', kimi, 'removed')},
                      {'action': 'verify', 'account_id': self.account('kimi', kimi, 'storing')},
-                     {'action': 'rotate', 'account_id': self.account('kimi', kimi)}):
+                     {'action': 'rotate', 'account_id': 'not-an-id'},
+                     {'action': 'rotate', 'account_id': str(uuid.uuid4())},
+                     {'action': 'rotate', 'account_id': self.account('kimi', kimi, 'removed')},
+                     {'action': 'rotate', 'account_id': self.account('kimi', kimi, 'storing')}):
             journal = io.StringIO()
             with contextlib.redirect_stderr(journal):
                 self.assertEqual(self.ask(data), data['action'], data)
@@ -664,11 +671,13 @@ class AdapterGuard(unittest.TestCase):
                 yield  # pragma: no cover
 
         self.broker.db = Down()
-        journal = io.StringIO()
-        with contextlib.redirect_stderr(journal):
-            self.assertEqual(self.ask({'action': 'verify', 'account_id': str(uuid.uuid4())}), 'verify')
-        # A database that does not answer the check is an error of the check, which the journal records.
-        self.assertEqual(journal.getvalue(), 'k9-broker: adapter check skipped action=verify code=unavailable\n')
+        for action in ('verify', 'rotate'):
+            journal = io.StringIO()
+            with contextlib.redirect_stderr(journal):
+                self.assertEqual(self.ask({'action': action, 'account_id': str(uuid.uuid4())}), action)
+            # A database that does not answer the check is an error of the check, which the journal records.
+            self.assertEqual(journal.getvalue(), 'k9-broker: adapter check skipped action=%s code=unavailable\n'
+                             % action)
 
     def test_only_a_missing_adapter_file_refuses(self):
         """The broker refuses only where the worker's own check (k9_runtime.Worker.adapter) would find no file at all;

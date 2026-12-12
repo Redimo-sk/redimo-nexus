@@ -1016,6 +1016,24 @@ class Scenario:
         assert self.status(account_c)['reason'] == 'model_unavailable'
         self.verified(account_c, 1)
         assert self.last_key() == sha(c1) and 'reason' not in self.status(account_c)
+        # The guard since R6 (2000951): with the adapter of its method taken away, rotate and verify of the stored
+        # account are refused before the vault and a worker (unsupported_method); no request or consent row is
+        # written and the leaf keeps version 1 with its key. Put back, the account is ready as before.
+        groq = OVERLAY['groq'][0]
+        aside = ADAPTERS.parent / 'k9-adapter-aside'
+        rows = "SELECT (SELECT COUNT(*) FROM k9_request), (SELECT COUNT(*) FROM k9_consent)"
+        before = self.sql(rows)
+        (ADAPTERS / groq).rename(aside)
+        try:
+            self.expect({'action': 'rotate', 'account_id': account_c, 'credential': QA.canaries['tmp'], **CONSENT,
+                         'expected_generation': 1, 'request_id': str(uuid.uuid4())}, 400, 'unsupported_method')
+            self.expect({'action': 'verify', 'account_id': account_c, 'expected_generation': 1,
+                         'request_id': str(uuid.uuid4())}, 400, 'unsupported_method')
+        finally:
+            aside.rename(ADAPTERS / groq)
+        assert self.sql(rows) == before, (before, self.sql(rows))
+        assert self.stored('groq', account_c) == (1, c1) and self.versions('groq', account_c) == {1: False}
+        assert self.status(account_c)['state'] == 'ready'
         _, answer = self.store('groq', bad, 'Neplatný kľúč')
         account_d = answer['account_id']
         _, final = self.verified(account_d, 1, want='failed')
@@ -1023,7 +1041,8 @@ class Scenario:
         assert self.last_key() == sha(bad)
         self.no_leases()
         print('PASS second provider: stored without a slot (no connection), model_unavailable, provider_rejected_key, '
-              'ready with its own key', flush=True)
+              'ready with its own key; with its adapter taken away rotate and verify unsupported_method without a '
+              'request, consent or vault change (2000951)', flush=True)
         return account_c, account_d
 
     def rotation(self, account_a, account_b, connection_b, generation_b):

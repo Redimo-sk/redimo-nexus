@@ -359,16 +359,16 @@ class Broker:
                    'remove': self.remove, 'result': self.result, 'work': self.work}.get(data.get('action'))
         wire.require(handler is not None)
         # A vault method without its adapter would take the key and end as failed/provider_unreachable ("Poskytovateľ
-        # nie je dostupný."): store and verify answer unsupported_method before the key reaches the vault and before
-        # a worker is asked (architect 9. 12. 05:07Z, variant A). The handler is not called, so no request, account or
-        # consent row is written.
+        # nie je dostupný."): store, rotate and verify answer unsupported_method before the key reaches the vault and
+        # before a worker is asked (architect 9. 12. 05:07Z, variant A; rotate since R6, 2000951). The handler is not
+        # called, so no request, account or consent row is written.
         wire.require(not self.adapter_guard(data), 'unsupported_method')
         return handler(data)
 
     def adapter_guard(self, data):
-        """True when a console store or verify names a vault method whose adapter file is missing. Any other error of
-        the check itself leaves the request to its handler as before and goes to the journal (variant A); the line
-        names the action and the error class, never a field of the request."""
+        """True when a console store, rotate or verify names a vault method whose adapter file is missing. Any other
+        error of the check itself leaves the request to its handler as before and goes to the journal (variant A); the
+        line names the action and the error class, never a field of the request."""
         try:
             method = self.console_method(data)
             return method is not None and self.adapter_missing(method)
@@ -378,20 +378,20 @@ class Broker:
             return False
 
     def console_method(self, data):
-        """The vault method a console store or verify would use, or None where the handler judges the request on its
-        own: any other action, a malformed field, a method outside the table or of another provider, an account that
-        is unknown, removed or still storing, and a database fault, which the journal records."""
+        """The vault method a console store, rotate or verify would use, or None where the handler judges the request
+        on its own: any other action, a malformed field, a method outside the table or of another provider, an account
+        that is unknown, removed or still storing, and a database fault, which the journal records."""
         action = data.get('action')
         if action == 'store':
             provider, method = data.get('provider'), data.get('access_method')
-        elif action == 'verify':
+        elif action in ('verify', 'rotate'):
             try:
                 account = wire.identifier(data.get('account_id'))
                 with self.db.transaction() as cur:
                     row = self.account(cur, account)
             except wire.Refused as exc:
                 if exc.code == 'unavailable':  # the database did not answer the check; the handler reads it again
-                    print('k9-broker: adapter check skipped action=verify code=unavailable', file=sys.stderr,
+                    print('k9-broker: adapter check skipped action=%s code=unavailable' % action, file=sys.stderr,
                           flush=True)
                 return None
             provider, method = row['provider'], row['access_method']
@@ -407,10 +407,10 @@ class Broker:
         return self.adapter_present(method) is False
 
     def adapter_present(self, method):
-        """The broker's one adapter check, read by the store and verify guard (adapter_missing) and by the action
-        methods: False when the adapter file the worker would run (<adapters>/<method>) does not exist, True when it
-        does (the worker still judges its type, mode and owner), None when the check itself fails; the journal then
-        names the method and the errno."""
+        """The broker's one adapter check, read by the store, rotate and verify guard (adapter_missing) and by the
+        action methods: False when the adapter file the worker would run (<adapters>/<method>) does not exist, True
+        when it does (the worker still judges its type, mode and owner), None when the check itself fails; the journal
+        then names the method and the errno."""
         try:
             (self.adapters / method).lstat()
         except FileNotFoundError:
@@ -430,9 +430,9 @@ class Broker:
 
     def method_list(self, data):
         """Action methods (route contract version 2, Konzola 2000938): every vault_worker_api method of the table
-        (the methods store accepts), sorted, each with adapter_present, the check of the store and verify guard:
-        true, false, or null when the check fails. No database or vault is read, so it answers even while the vault
-        is sealed; the answer names no account, reference, path or key."""
+        (the methods store accepts), sorted, each with adapter_present, the check of the store, rotate and verify
+        guard: true, false, or null when the check fails. No database or vault is read, so it answers even while the
+        vault is sealed; the answer names no account, reference, path or key."""
         shape(data)
         listed = []
         for method in sorted(self.methods):

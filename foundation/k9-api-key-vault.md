@@ -61,18 +61,20 @@ part of the comparison) returns the recorded answer and never stores, rotates or
 Methods (route contract version 2; architect 12. 12. 2026 for the wizard of Konzola, 2000938): `methods` answers
 every `vault_worker_api` method of the K9 table (the catalogue `provider-access.json` read with `k9-methods.json`,
 the table `store` accepts), sorted by `id`, each as `{"id": "<method>", "adapter": true|false|null}`. The value
-comes from the broker's one adapter check (`Broker.adapter_present`), which also guards `store` and `verify`, never
-from a second list: `false` when the adapter file `/etc/redimo-nexus/k9-adapters/<method>` does not exist, so
-`store` and `verify` of that method answer 400 `unsupported_method` before the vault, a worker or a request,
-account or consent row; `true` when the file exists (the worker still judges its type, mode and owner); `null` when
-the check itself failed (the journal names the method and the errno or error class; `store` and `verify` go on to
-the worker as before). The check runs at every request, so an adapter installed or taken away shows at once.
+comes from the broker's one adapter check (`Broker.adapter_present`), which also guards `store`, `rotate` and
+`verify`, never from a second list: `false` when the adapter file `/etc/redimo-nexus/k9-adapters/<method>` does not
+exist, so `store`, `rotate` and `verify` of that method answer 400 `unsupported_method` before the vault, a worker
+or a request, account or consent row (`rotate` since R6, 2000951: an account stored before the guard or whose
+adapter was taken away keeps its key); `true` when the file exists (the worker still judges its type, mode and
+owner); `null` when the check itself failed (the journal names the method and the errno or error class; `store`,
+`rotate` and `verify` go on to the worker as before). The check runs at every request, so an adapter installed or
+taken away shows at once.
 `methods` reads neither the database nor the vault and answers also while the vault is sealed; it names no account,
 reference, path or key. It takes the route of every other action: the owner check of `nexus.py` (owner UID or
 `X-Nexus-Key`) before the body is read, the size limit, the audit principal, the peer check of the console socket
 (`nexus-console` only) and its request slots. The wizard uses it to offer only methods this installation can
-connect; the guard of `store` and `verify` stays as the second safeguard. A console or broker of version 1 answers
-`methods` with 400 `invalid_request`: the adapter state is then unknown.
+connect; the guard of `store`, `rotate` and `verify` stays as the second safeguard. A console or broker of version 1
+answers `methods` with 400 `invalid_request`: the adapter state is then unknown.
 
 Consent (route contract with Konzola, RSaK; Codex R7 24e4ac10, finding 5): the broker serves the sentence the wizard
 shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
