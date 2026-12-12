@@ -26,7 +26,7 @@ const redirectTexts = {
   tooMany: 'Uložiť sa dá najviac 5 adries návratu. Ak chceš pridať ďalšiu, najprv odstráň niektorú zo svojich.',
   stale: 'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
   unknown: 'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
-  ownerMissing: 'Adresu návratu zatiaľ nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doplní ho najbližšia inštalácia alebo aktualizácia brány, nemusíš nič robiť. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny.',
+  ownerMissing: 'Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.',
   removeWarning: 'Bot sa potom cez túto adresu nebude môcť prihlásiť.'
 };
 const redirectSources = {env: 'Nastavené v konfigurácii Nexusu. Tu sa nedá odstrániť.', wizard: 'Nastavené v sprievodcovi'};

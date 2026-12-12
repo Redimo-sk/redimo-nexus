@@ -843,5 +843,5 @@
   "Odstrániť": "Remove",
   "Naozaj odstrániť": "Really remove",
   "Bot sa potom cez túto adresu nebude môcť prihlásiť.": "The bot will then not be able to sign in through this address.",
-  "Adresu návratu zatiaľ nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doplní ho najbližšia inštalácia alebo aktualizácia brány, nemusíš nič robiť. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny.": "The return address cannot be saved yet because the bot gateway has no owner account recorded. The next installation or update of the gateway adds it; you do not need to do anything. Existing addresses and connected bots keep working unchanged."
+  "Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.": "The return address cannot be saved yet because the bot gateway has no record of your owner account. Existing addresses and connected bots keep working unchanged. The next installation or update of the gateway adds the owner; ask the Nexus administrator to run one."
 }

@@ -20,7 +20,7 @@ const clone=v=>JSON.parse(JSON.stringify(v));
 const T={missing:'Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu návratu, ktorú ti dal poskytovateľ bota.',
   invalid:'Adresa musí začínať https:// a musí sa presne zhodovať s adresou od poskytovateľa bota.',
   failed:'Skúška neprešla, adresa sa neuložila. Skontroluj, či je presne taká, akú ti dal poskytovateľ bota, a skús to znova.',passed:'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
-  owner:'Adresu návratu zatiaľ nemožno uložiť, lebo brána botov ešte nemá zapísaný účet vlastníka. Doplní ho najbližšia inštalácia alebo aktualizácia brány, nemusíš nič robiť. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny.',
+  owner:'Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.',
   removed:'Adresa návratu je odstránená.',stale:'Adresy návratu sa medzitým zmenili a tvoja zmena sa neuložila. Skontroluj aktuálny zoznam a skús to znova.',
   unknown:'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.'};
 
