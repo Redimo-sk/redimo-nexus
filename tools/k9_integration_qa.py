@@ -1788,10 +1788,14 @@ class Scenario:
         assert self.sampler.rounds > 100 and not self.sampler.hits, (self.sampler.rounds, self.sampler.hits[:5])
         for answer in QA.answers:
             assert not any(item in answer for item in needles + tokens), 'secret in an answer or helper output'
-        # --force: SHOW CREATE of the base view owner_console_organization fails with an illegal mix of
-        # collations in its UNION (a finding for the schema owner, not K9); every table's data is dumped.
+        # --force: SHOW CREATE of the base view owner_console_organization failed with an illegal mix of
+        # collations in its UNION before 0078 (a finding for the schema owner, not K9); every table's data is dumped.
+        # --single-transaction: without it mariadb-dump locks all tables and views of a database in one LOCK TABLES,
+        # which opens every table of every view's expansion: +6.8 GB of mariadbd on the R6c2 schema, +0.55 GB with
+        # it (2001206).
         dump = subprocess.run(['/usr/bin/mariadb-dump', '--no-defaults', '--socket=' + self.sock, '--user=root',
-                               '--all-databases', '--routines', '--triggers', '--events', '--hex-blob', '--force'],
+                               '--all-databases', '--single-transaction', '--routines', '--triggers', '--events',
+                               '--hex-blob', '--force'],
                               capture_output=True, timeout=600)
         errors = [line for line in dump.stderr.decode('utf-8', 'replace').splitlines() if line.strip()]
         known = [line for line in errors if 'Illegal mix of collations' in line]
