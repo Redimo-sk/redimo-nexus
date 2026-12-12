@@ -241,7 +241,14 @@ if [[ $lan_mode != off ]]; then
     systemctl enable --now redimo-nexus-owner-password.socket
     [[ -S /run/redimo-nexus-owner-password.sock ]] || exit 1
 fi
-systemctl enable --now redimo-nexus-prepare.socket redimo-nexus-speech.socket redimo-nexus.service redimo-nexus-update.timer redimo-nexus-audit-seal.timer
+# R7 P8 round 1: the dictation socket first. With an installed recognizer, a cold start and two recognitions go
+# through the exact system unit before the console starts and holds its single connection.
+systemctl enable --now redimo-nexus-speech.socket
+if [[ -e /opt/redimo-nexus-speech/model/model.bin || -e /opt/redimo-nexus/providers/speech-sk/model/model.bin ]]; then
+    runuser -u nexus-console -- python3 -B -I "$target/speech_worker.py" check /run/redimo-nexus-speech.sock | grep -q '"ready": true' ||
+        echo "Diktovanie sa po inštalácii nepodarilo overiť. Nexus funguje ďalej; stav diktovania ukáže rozhovor."
+fi
+systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer redimo-nexus-audit-seal.timer
 if [[ $with_bridge_launcher = 1 ]]; then
     systemctl enable --now redimo-nexus-bridge-launcher.service
     # The Grok launcher has nothing to serve until a Grok holder (provider "grok") is configured: it stays

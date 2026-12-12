@@ -130,8 +130,21 @@ class Dictation:
     def start(self, deadline):
         self.stop()
         if self.socket is not None:
-            self.spawned(SocketWorker(self.socket, deadline), deadline)
-            return
+            # R7 P8 round 1: MaxConnections=1. While the previous worker is still ending (it ends on the closed
+            # connection at once), systemd closes a new connection before any reply: tried again, a few times.
+            pause = .2
+            for attempt in range(10):
+                opened = time.monotonic()
+                try:
+                    self.spawned(SocketWorker(self.socket, deadline), deadline)
+                    return
+                except subprocess.TimeoutExpired:
+                    raise
+                except subprocess.SubprocessError:
+                    if attempt == 9 or time.monotonic()-opened > 2 or time.monotonic()+pause >= deadline:
+                        raise
+                time.sleep(pause)
+                pause = min(pause*2, 2)
         # No tokens or provider environment inherited by the worker.
         env = {k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","LANG") if k in os.environ}
         env.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1",

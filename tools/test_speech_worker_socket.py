@@ -16,6 +16,7 @@ import socket
 import stat
 import subprocess
 import sys
+import signal
 import tempfile
 import threading
 import time
@@ -43,6 +44,9 @@ STAND_IN = NL.join([
     "        assert kwargs['vad_filter'] is True",
     "        with open(os.path.join(self.path, 'calls'), 'a') as log:",
     "            log.write('call' + os.linesep)",
+    "        if os.path.exists(os.path.join(self.path, 'slow')):",
+    "            import ctypes",
+    "            ctypes.PyDLL(None).sleep(30)",
     "        if os.path.exists(os.path.join(self.path, 'broken')):",
     "            raise RuntimeError('recognizer failed')",
     "        return iter([Segment(' Pošli to Codexovi.', .05)]), None",
@@ -93,8 +97,10 @@ def wait_for(check, limit=30):
 class FakeSystemd:
     """Accept=yes: every connection gets its own worker whose input and output are that connection."""
 
-    def __init__(self, path, command, env=None):
+    def __init__(self, path, command, env=None, limit=None):
         self.path, self.command, self.env, self.workers = path, command, env, []
+        # limit: MaxConnections; a further connection is accepted and closed at once, as systemd does.
+        self.limit, self.refused = limit, 0
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(str(path)); self.listener.listen(4)
         threading.Thread(target=self.serve, daemon=True).start()
@@ -106,6 +112,9 @@ class FakeSystemd:
             except OSError:
                 return
             with connection:
+                if self.limit is not None and sum(w.poll() is None for w in self.workers) >= self.limit:
+                    self.refused += 1
+                    continue
                 self.workers.append(subprocess.Popen(self.command, stdin=connection.fileno(),
                                                      stdout=connection.fileno(), stderr=subprocess.DEVNULL,
                                                      env=self.env))
@@ -138,6 +147,7 @@ for key, value in (("DynamicUser", "yes"), ("CapabilityBoundingSet", ""), ("Ambi
                    ("ProtectKernelModules", "yes"), ("ProtectKernelLogs", "yes"), ("ProtectControlGroups", "yes"),
                    ("RestrictNamespaces", "yes"), ("LockPersonality", "yes")):
     assert value in service.get(key, []), (key, service.get(key))
+assert service.get("CollectMode") == ["inactive-or-failed"] and service.get("SuccessExitStatus") == ["SIGIO"]
 assert service["Environment"][-1] == "NEXUS_SPEECH_IDLE_SECONDS=0", "the model stays loaded (owner, 8. 12.)"
 slice_ = unit("redimo-nexus-speech.slice")
 assert slice_.get("MemoryMax") == ["3G"] and slice_.get("MemorySwapMax") == ["0"] and "MemoryMax" not in service
@@ -145,7 +155,7 @@ for key in ("User", "Group", "SupplementaryGroups"):
     assert key not in service, key
 assert service["ExecStart"] == ["/bin/sh /opt/redimo-nexus/current/nexus-speech-worker"]
 for key, value in (("ListenStream", str(SOCKET)), ("SocketUser", "nexus-console"), ("SocketMode", "0600"),
-                   ("Accept", "yes")):
+                   ("Accept", "yes"), ("MaxConnections", "1")):
     assert sock.get(key) == [value], (key, sock.get(key))
 launcher = (F / "nexus-speech-worker").read_text()
 assert 'root=/opt/redimo-nexus-speech' in launcher and 'root=/opt/redimo-nexus/providers/speech-sk' in launcher
@@ -158,7 +168,35 @@ setup = (F / "setup-ubuntu.sh").read_text()
 assert 'install -m 0644 "$target/redimo-nexus-speech.socket" /etc/systemd/system/redimo-nexus-speech.socket' in setup
 assert 'install -m 0644 "$target/redimo-nexus-speech-worker.service" /etc/systemd/system/redimo-nexus-speech@.service' in setup
 assert 'install -m 0644 "$target/redimo-nexus-speech.slice" /etc/systemd/system/redimo-nexus-speech.slice' in setup
-assert "redimo-nexus-speech.socket redimo-nexus.service" in setup
+# The exact unit is checked (cold start, two recognitions) before the console takes the single connection.
+speech_on = setup.index("systemctl enable --now redimo-nexus-speech.socket\n")
+unit_check = setup.index('python3 -B -I "$target/speech_worker.py" check /run/redimo-nexus-speech.sock')
+console_on = setup.index("systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service")
+assert speech_on < unit_check < console_on
+dictation_installer = (F / "install-dictation.sh").read_text()
+assert dictation_installer.count("through_unit || unit_failed") == 2
+assert '-o \\( ! -type d ! -perm -0004 \\)' in dictation_installer
+# open_to_all() itself: a recognizer readable for everyone passes, one closed directory or file stops it.
+opener = dictation_installer[dictation_installer.index("open_to_all() {"):]
+opener = opener[:opener.index("\n}\n") + 3]
+with tempfile.TemporaryDirectory() as tree:
+    tree = Path(tree)
+    (tree / "venv" / "bin").mkdir(parents=True); (tree / "model").mkdir()
+    (tree / "model" / "model.bin").write_text("x")
+    os.symlink(sys.executable, tree / "venv" / "bin" / "python")
+    for path in (tree, tree / "venv", tree / "venv" / "bin", tree / "model"):
+        path.chmod(0o755)
+    (tree / "model" / "model.bin").chmod(0o644)
+
+    def opened():
+        return subprocess.run(["bash", "-c", opener + 'open_to_all "$1"', "x", str(tree)]).returncode == 0
+    assert opened()
+    (tree / "model" / "model.bin").chmod(0o600)
+    assert not opened()
+    (tree / "model" / "model.bin").chmod(0o644); (tree / "model").chmod(0o750)
+    assert not opened()
+    (tree / "model").chmod(0o755)
+    assert opened()
 assert "    dictation = Dictation()\n" in (F / "nexus.py").read_text()
 assert Dictation().socket == SOCKET and Dictation(Path("/x"), Path("/y")).socket is None
 
@@ -305,7 +343,109 @@ with tempfile.TemporaryDirectory() as work:
         assert resting.worker("decode", wav())["text"] == "Pošli to Codexovi."
     assert len(idle.workers) == 2 and count(model, "loads") == loads + 1
     resting.stop(); idle.close()
+
+    # R7 P8 round 1: one worker at a time (MaxConnections=1). A console that closes its connection during a
+    # recognition ends that worker at once (SIGIO), here while native code holds the interpreter for 30 s.
+    single = FakeSystemd(work / "single.sock", command, limit=1)
+    first = Dictation(runtime, model, socket_path=work / "single.sock")
+    first.status()
+    assert wait_for(lambda: first.status()["state"] != "checking") and first.status()["state"] == "ready"
+    # O_ASYNC is on only while loading or recognizing: two requests in a row on the same connection are answered
+    # by the same worker, not ended by the readiness of the next request.
+    for _ in range(2):
+        with first.busy:
+            assert first.worker("decode", wav())["text"] == "Pošli to Codexovi."
+    assert len(single.workers) == 1 and single.workers[0].poll() is None
+    calls, failures = count(model, "calls"), []
+    (model / "slow").write_text("")
+
+    def recognize():
+        try:
+            with first.busy:
+                first.worker("decode", wav())
+        except Exception as error:
+            failures.append(type(error).__name__)
+    talking = threading.Thread(target=recognize)
+    talking.start()
+    assert wait_for(lambda: count(model, "calls") > calls, 10)
+    old, closed = single.workers[0], time.monotonic()
+    first.process.kill()
+    assert old.wait(timeout=5) == -signal.SIGIO and time.monotonic() - closed < 2, old.returncode
+    talking.join(10)
+    assert failures == ["SubprocessError"], failures
+    (model / "slow").unlink()
+    # The next console's connection is closed by systemd while the previous worker still holds the only place;
+    # it is tried again and gets its worker as soon as the place is free.
+    holder = Dictation(runtime, model, socket_path=work / "single.sock")
+    holder.status()
+    assert wait_for(lambda: holder.status()["state"] != "checking") and holder.status()["state"] == "ready"
+    successor = Dictation(runtime, model, socket_path=work / "single.sock")
+    successor.status()
+    assert wait_for(lambda: single.refused > 0, 10)
+    holder.stop()
+    assert wait_for(lambda: successor.status()["state"] != "checking", 20)
+    assert successor.status()["state"] == "ready", successor.status()
+    with successor.busy:
+        assert successor.worker("decode", wav())["text"] == "Pošli to Codexovi."
+    assert sum(w.poll() is None for w in single.workers) == 1
+    # The installer's check through the unit: retried while the place is taken, then a cold start and two
+    # recognitions over one connection.
+    checker = [sys.executable, "-I", "-c", loader, str(F / "speech_worker.py"), "check", str(work / "single.sock")]
+    threading.Timer(1.5, successor.stop).start()
+    checked = subprocess.run(checker, capture_output=True, text=True, timeout=60)
+    result = json.loads(checked.stdout)
+    assert result["ready"] is True and result["recognitions"] == 2, (checked.stdout, checked.stderr[-300:])
+    single.close()
+
+    # An unknown amount of free memory counts as too little: nothing is loaded.
+    env = dict(os.environ, NEXUS_SPEECH_MEMINFO=str(work / "no-meminfo"))
+    blind = FakeSystemd(work / "blind.sock", command, env)
+    unsure = Dictation(runtime, model, socket_path=work / "blind.sock")
+    unsure.status()
+    assert wait_for(lambda: unsure.status()["state"] != "checking")
+    assert unsure.status()["state"] == "unavailable" and unsure.preparation() == "low_memory"
+    blind.close()
+
+    # The ceiling of the slice counts as well as the machine's free memory (8000 MiB here).
+    tree = work / "cgroup"
+    slice_dir = tree / "redimo-nexus-speech.slice"
+    (slice_dir / "w.service").mkdir(parents=True)
+    (slice_dir / "memory.max").write_text(str(3 * 1024 ** 3))
+    (slice_dir / "w.service" / "memory.max").write_text("max")
+    (tree / "own").write_text("0::/redimo-nexus-speech.slice/w.service" + NL)
+    used = slice_dir / "memory.current"
+    env = dict(os.environ, NEXUS_SPEECH_MEMINFO=meminfo(8000), NEXUS_SPEECH_CGROUP_ROOT=str(tree),
+               NEXUS_SPEECH_PROC_CGROUP=str(tree / "own"))
+    used.write_text(str(2500 * 1024 ** 2))
+    capped = FakeSystemd(work / "capped.sock", command, env)
+    loads = count(model, "loads")
+    within = Dictation(runtime, model, socket_path=work / "capped.sock")
+    within.status()
+    assert wait_for(lambda: within.status()["state"] != "checking")
+    assert within.status()["state"] == "unavailable" and count(model, "loads") == loads
+    used.write_text(str(100 * 1024 ** 2))
+    within.last = 0
+    within.status()
+    assert wait_for(lambda: within.status()["state"] != "checking") and within.status()["state"] == "ready"
+    used.write_text(str(2300 * 1024 ** 2))
+    with within.busy:
+        refused(lambda: within.worker("decode", wav()), transcription.LowMemory)
+        assert within.process.poll() is None
+    within.stop(); capped.close()
+    saved_env = dict(os.environ)
+    try:
+        os.environ.update(NEXUS_SPEECH_CGROUP_ROOT=str(tree), NEXUS_SPEECH_PROC_CGROUP=str(tree / "own"))
+        sys.path.insert(0, str(F))
+        import speech_worker
+        used.write_text(str(1024 ** 3))
+        assert speech_worker.cgroup_room_mib() == 2048
+        (slice_dir / "w.service" / "memory.max").unlink()
+        (slice_dir / "w.service" / "memory.max").mkdir()
+        assert speech_worker.cgroup_room_mib() == 0, "an unreadable ceiling counts as no room"
+    finally:
+        os.environ.clear(); os.environ.update(saved_env)
 print(json.dumps({"PASS": "dictation worker through its own socket unit: one connection per worker, model kept, "
                   "no fallback child, no socket from the worker, low memory refused, no download offer below 6 GiB, "
-                  "optional idle release, "
+                  "optional idle release, one worker at a time, worker ends on hang-up, unknown memory refused, "
+                  "slice ceiling counted, installer check through the unit, "
                   "minimal-rights unit text"}, ensure_ascii=False))

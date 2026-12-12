@@ -60,14 +60,31 @@ probe() {
     fi
     python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get("ready") is True else 1)' "$reply"
 }
+# R7 P8 round 1: the worker runs as a dynamic user without groups, so every directory of the recognizer (followed
+# through links, also the Python of its venv) must be r-x and every file readable for everyone.
+open_to_all() {
+    [[ -z $(find -L "$1" \( \( -type d ! -perm -0005 \) -o \( ! -type d ! -perm -0004 \) \) -print -quit 2>&1) ]]
+}
+# A cold start and two recognitions through the exact system unit. Only while the console does not hold the single
+# connection; a running console checks a changed recognizer through the same unit itself.
+through_unit() {
+    systemctl is-active --quiet redimo-nexus-speech.socket || return 0
+    systemctl is-active --quiet redimo-nexus.service && return 0
+    runuser -u nexus-console -- python3 -B -I "$worker" check /run/redimo-nexus-speech.sock | grep -q '"ready": true'
+}
+unit_failed() {
+    echo "Miestny prepis sa nepodarilo overiť cez jeho systémovú jednotku. Nexus funguje ďalej bez diktovania; ďalší krok musí posúdiť správca."
+    exit 1
+}
 # Choose again inside the lock if a simultaneous manual installation finished.
 if [[ -e $legacy || -L $legacy ]]; then target=$legacy
 elif [[ -e $managed_root || -L $managed_root ]]; then target=$managed_root
 fi
 if [[ -e $target || -L $target ]]; then
-    [[ -d $target && ! -L $target ]] && (cd "$target/model" && sha256sum --strict -c "$src/speech-model.sha256" >/dev/null) && probe "$target" || {
+    [[ -d $target && ! -L $target ]] && (cd "$target/model" && sha256sum --strict -c "$src/speech-model.sha256" >/dev/null) && probe "$target" && open_to_all "$target" || {
         echo "Existujúci modul sa nepodarilo overiť. Ďalšiu zmenu musí posúdiť správca."; exit 1
     }
+    through_unit || unit_failed
     echo "Miestne diktovanie je pripravené."; exit 0
 fi
 stage=$(mktemp -d "$(dirname -- "$target")/.redimo-nexus-speech.XXXXXXXX")
@@ -101,7 +118,9 @@ done < "$src/speech-model.sha256"
 (cd "$stage/model" && sha256sum --strict -c "$src/speech-model.sha256" >/dev/null)
 chmod 0755 "$stage"
 probe "$stage"
+open_to_all "$stage" || exit 1
 if [[ $managed = 1 ]]; then [[ $(readlink -e /opt/redimo-nexus/current) = "$src" ]] || exit 1; fi
 mv -Tn -- "$stage" "$target"
 [[ ! -e $stage ]] || exit 1
+through_unit || unit_failed
 echo "Miestne diktovanie je pripravené. V prvom rozhovore klikni na mikrofón."
