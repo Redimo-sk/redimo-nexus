@@ -15,6 +15,14 @@ ROUTE = '/compatible-mode/v1/chat/completions'
 WORK = Path('/run/redimo-nexus-k9/work-qwen')
 PROBE = 'Reply with the single word OK.'
 LIMIT = 262144
+CONNECTION = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+# K9 alive, Q1 of 2001367 (architect 12. 12.). QwenCloud has no tokenless key check, so alive is one chat completion
+# of the cheapest current text model (docs.qwencloud.com model-prices, read 12. 12.: 0.03/0.13 USD per 1M tokens).
+# It has a fixed prompt, thinking off and at most 2 output tokens in all: max_completion_tokens also caps reasoning,
+# which qwen3.7-flash runs by default. An answer that used more than 40 input or 2 output tokens is invalid.
+ALIVE_MODEL = 'qwen3.7-flash'
+ALIVE_PROMPT = 'OK'
+ALIVE_MAX_INPUT, ALIVE_MAX_OUTPUT = 40, 2
 
 
 class Refused(Exception):
@@ -32,6 +40,13 @@ def request(action, model):
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 7_201_000):
             raise Refused('provider_failed')
         data = json.loads(f.read(7_201_001))
+    if action == 'alive':
+        # The runtime's alive request: no model, no prompt, the bound connection id.
+        if (not isinstance(data, dict) or set(data) != {'model', 'prompt', 'connection_id'} or data['model'] != ''
+                or data['prompt'] != '' or not isinstance(data['connection_id'], str)
+                or not CONNECTION.fullmatch(data['connection_id'])):
+            raise Refused('provider_failed')
+        return ''
     if (not isinstance(data, dict) or set(data) != {'model', 'prompt', 'connection_id'}
             or data['model'] != model or not isinstance(data['prompt'], str)
             or not 1 <= len(data['prompt']) <= 600000):
@@ -88,12 +103,57 @@ def completion(action, key, model, prompt):
         raise Refused('provider_invalid_output') from None
 
 
+def alive(key, transport=None):
+    """K9 alive, Q1: one capped chat completion of ALIVE_MODEL. It proves the key and the service; nothing of the
+    answer leaves the adapter, which prints exactly {"text": "OK"}."""
+    conn = (transport or http.client.HTTPSConnection)(HOST, timeout=15)
+    try:
+        body = json.dumps({'model': ALIVE_MODEL, 'messages': [{'role': 'user', 'content': ALIVE_PROMPT}],
+                           'stream': False, 'enable_thinking': False, 'max_completion_tokens': ALIVE_MAX_OUTPUT})
+        conn.request('POST', ROUTE, body=body, headers={'Authorization': 'Bearer ' + key,
+                                                       'Content-Type': 'application/json', 'Accept': 'application/json'})
+        response = conn.getresponse()
+        if response.status != 200:
+            if response.status in (401, 403):
+                raise Refused('provider_rejected_key')
+            if response.status in (408, 504):
+                raise Refused('provider_timeout')
+            if response.status == 429 or response.status >= 500:
+                raise Refused('provider_unreachable')
+            # 404 included: the alive model is no model of the account.
+            raise Refused('provider_failed')
+        raw = response.read(LIMIT + 1)
+    finally:
+        conn.close()
+    if len(raw) > LIMIT:
+        raise Refused('provider_invalid_output')
+    try:
+        result = json.loads(raw)
+        choices, usage = result['choices'], result['usage']
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(usage, dict):
+            raise Refused('provider_invalid_output')
+        message = choices[0]['message']
+        content = message.get('content')
+        prompt_tokens, completion_tokens = usage['prompt_tokens'], usage['completion_tokens']
+        if (choices[0]['finish_reason'] not in ('stop', 'length') or message['role'] != 'assistant'
+                or (content is not None and not isinstance(content, str))
+                or type(prompt_tokens) is not int or type(completion_tokens) is not int
+                or not 0 < prompt_tokens <= ALIVE_MAX_INPUT or not 0 <= completion_tokens <= ALIVE_MAX_OUTPUT):
+            raise Refused('provider_invalid_output')
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError):
+        raise Refused('provider_invalid_output') from None
+    return json.dumps({'text': 'OK'})
+
+
 def main(args):
     try:
-        if len(args) != 2 or args[0] not in ('probe', 'work'):
+        if len(args) != 2 or args[0] not in ('probe', 'work', 'alive'):
             raise Refused('provider_failed')
         action, model = args
-        if not re.fullmatch(r'qwen[a-z0-9._-]{1,100}', model):
+        if action == 'alive':
+            if model != '':
+                raise Refused('provider_failed')
+        elif not re.fullmatch(r'qwen[a-z0-9._-]{1,100}', model):
             raise Refused('model_unavailable')
         key = os.environ.pop('OPENAI_API_KEY', '')
         # Only the format of the key is checked; its kind is QwenCloud's to accept (K9 judges no account and no
@@ -106,7 +166,7 @@ def main(args):
             raise Refused('provider_failed') from None
         if key in prompt:
             raise Refused('provider_failed')
-        print(completion(action, key, model, prompt))
+        print(alive(key) if action == 'alive' else completion(action, key, model, prompt))
         return 0
     except Refused as exc:
         error = str(exc)

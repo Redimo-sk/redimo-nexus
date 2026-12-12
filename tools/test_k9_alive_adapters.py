@@ -275,6 +275,85 @@ class AliveAdapters(unittest.TestCase):
         self.assertEqual(urllib.parse.urlsplit(meta_api_native.API).hostname, EXPECTED['meta'][0])
 
 
+QWEN_KEY = 'sk-synthetic-alive-qwen-0001'
+QWEN_ORIGIN = ('ap-southeast-1.maas.qwencloudapi.com', 'POST', '/compatible-mode/v1/chat/completions')
+
+
+def run_qwen(endpoint, work, model, prompt, key=QWEN_KEY):
+    adapter = load('k9_alive_qwen', 'k9-adapter-qwen_vault_api.py')
+    adapter.WORK = Path(work)
+    path = request_file(work, model, prompt)
+    env = {'OPENAI_API_KEY': key, 'NEXUS_K9_REQUEST_FILE': str(path)}
+    with mock.patch.dict(os.environ, env), \
+            mock.patch.object(adapter.http.client, 'HTTPSConnection', endpoint.connection()):
+        return stdout_of(lambda: adapter.main(['alive', model]))
+
+
+class QwenAlive(unittest.TestCase):
+    """Q1 of 2001367 (architect 12. 12.): QwenCloud has no tokenless key check, so alive is one capped completion of
+    the cheapest model (qwen3.7-flash), thinking off, at most 40 input and 2 output tokens; nothing of it returns."""
+
+    def setUp(self):
+        self.work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.work)
+
+    @staticmethod
+    def body(finish='stop', content='OK', prompt_tokens=12, completion_tokens=1, **extra):
+        answer = {'id': 'synthetic', 'object': 'chat.completion', 'model': 'qwen3.7-flash',
+                  'choices': [{'index': 0, 'finish_reason': finish,
+                               'message': {'role': 'assistant', 'content': content}}],
+                  'usage': {'prompt_tokens': prompt_tokens, 'completion_tokens': completion_tokens}}
+        answer.update(extra)
+        return json.dumps(answer).encode()
+
+    def test_one_capped_completion_of_the_cheapest_model(self):
+        endpoint = Endpoint(body=self.body(content='synthetic-answer-that-never-returns'))
+        self.assertEqual(run_qwen(endpoint, self.work, '', ''), {'text': 'OK'})
+        self.assertEqual(len(endpoint.calls), 1)
+        call = endpoint.calls[0]
+        self.assertEqual((call['host'], call['method'], call['path']), QWEN_ORIGIN)
+        self.assertEqual(json.loads(call['body']),
+                         {'model': 'qwen3.7-flash', 'messages': [{'role': 'user', 'content': 'OK'}], 'stream': False,
+                          'enable_thinking': False, 'max_completion_tokens': 2})
+        self.assertEqual(call['headers']['Authorization'], 'Bearer ' + QWEN_KEY)
+        self.assertLessEqual(call['timeout'], 15)
+
+    def test_a_short_or_empty_reply_is_alive(self):
+        for body in (self.body(finish='length', content=''), self.body(content=None), self.body(completion_tokens=0)):
+            with self.subTest(body=body[:120]):
+                self.assertEqual(run_qwen(Endpoint(body=body), self.work, '', ''), {'text': 'OK'})
+
+    def test_usage_above_the_cap_or_missing_is_invalid(self):
+        bodies = (self.body(prompt_tokens=41), self.body(completion_tokens=3), self.body(prompt_tokens=0),
+                  self.body(prompt_tokens='12'), self.body(completion_tokens=True), self.body(usage=None),
+                  json.dumps({'choices': json.loads(self.body())['choices']}).encode())
+        for body in bodies:
+            with self.subTest(body=body[-90:]):
+                self.assertEqual(run_qwen(Endpoint(body=body), self.work, '', ''), {'error': 'provider_invalid_output'})
+
+    def test_answers_of_the_service(self):
+        cases = ((401, 'provider_rejected_key'), (403, 'provider_rejected_key'), (404, 'provider_failed'),
+                 (400, 'provider_failed'), (402, 'provider_failed'), (408, 'provider_timeout'),
+                 (504, 'provider_timeout'), (429, 'provider_unreachable'), (500, 'provider_unreachable'))
+        for status, code in cases:
+            with self.subTest(status=status):
+                self.assertEqual(run_qwen(Endpoint(status=status, body=b'{}'), self.work, '', ''), {'error': code})
+        for body in (b'not json', b'[]', self.body(finish='tool_calls'), self.body(choices=[]),
+                     self.body(choices={'0': {}}), self.body(content=7)):
+            with self.subTest(body=body[:60]):
+                self.assertEqual(run_qwen(Endpoint(body=body), self.work, '', ''), {'error': 'provider_invalid_output'})
+
+    def test_refused_before_any_request(self):
+        cases = (('qwen3.7-flash', '', QWEN_KEY, 'provider_failed'),
+                 ('', 'Reply with the single word OK.', QWEN_KEY, 'provider_failed'),
+                 ('', '', 'not-a-qwen-key', 'provider_rejected_key'))
+        for model, prompt, key, code in cases:
+            with self.subTest(model=model, prompt=prompt, key=key):
+                endpoint = Endpoint(body=self.body())
+                self.assertEqual(run_qwen(endpoint, self.work, model, prompt, key), {'error': code})
+                self.assertEqual(endpoint.calls, [])
+
+
 class AliveRuntime(unittest.TestCase):
     def test_the_answer_must_be_exactly_ok(self):
         key = 'synthetic-runtime-key-0001'
@@ -285,7 +364,8 @@ class AliveRuntime(unittest.TestCase):
 
     def test_alive_methods_have_their_adapter(self):
         self.assertEqual(k9_runtime.LIMITS['alive'], 20)
-        self.assertEqual(k9_runtime.ALIVE_METHODS, frozenset(name + '_vault_api' for name in EXPECTED))
+        self.assertEqual(k9_runtime.ALIVE_METHODS,
+                         frozenset(name + '_vault_api' for name in EXPECTED) | {'qwen_vault_api'})
         for method in k9_runtime.ALIVE_METHODS:
             self.assertTrue((FOUNDATION / ('k9-adapter-' + method + '.py')).is_file(), method)
 
@@ -307,7 +387,7 @@ class AliveRuntime(unittest.TestCase):
         self.assertEqual(seen, [(ACCOUNT, 'groq_vault_api', 'alive', '', '', CONNECTION, KEYS['groq'])])
 
     def test_the_worker_refuses_alive_without_an_alive_adapter_or_with_a_model(self):
-        cases = ((self.worker('qwen', 'qwen_vault_api'), ''), (self.worker('groq', 'groq_vault_api'),
+        cases = ((self.worker('codex', 'openai_vault_api'), ''), (self.worker('groq', 'groq_vault_api'),
                                                               'llama-3.3-70b-versatile'))
         for worker, model in cases:
             with self.subTest(provider=worker.provider, model=model):
