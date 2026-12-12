@@ -669,10 +669,21 @@ class FakeDb:
             if isinstance(answer, Exception):
                 raise answer
             return [] if answer is None else [answer]
+        # b1_bot_run: opened runs are tracked, run_end ends them, a successful close removes them (100 per page)
+        runs = self.__dict__.setdefault("open_runs", [])
         if sql.startswith("CALL b1_bot_runs_open"):
-            return list(getattr(self, "open_runs", []))
-        if sql.startswith("CALL b1_bot_run_close") and getattr(self, "close_fails", False):
-            raise RuntimeError("bez_merania")
+            return [dict(x) for x in runs[:100]]
+        if sql.startswith("CALL b1_bot_run_open"):
+            runs.append({"run_id": args[0], "ended": 0, "launcher_id": args[4], "pid": None, "proc_start": None,
+                         "stuck": 0})
+        if sql.startswith("CALL b1_bot_run_end"):
+            for x in runs:
+                if x["run_id"] == args[0]:
+                    x["ended"] = 1
+        if sql.startswith("CALL b1_bot_run_close"):
+            if getattr(self, "close_fails", False):
+                raise RuntimeError("bez_merania")
+            self.open_runs[:] = [x for x in runs if x["run_id"] != args[0]]
         return []
 
 
@@ -682,10 +693,11 @@ def queue_row(aid, name, cid, head=1, head_owner=1):
             "instructions": ""}
 
 
-def admitted(allowed=True, direct=False, code="ok"):
-    from datetime import datetime
-    return {"allowed": allowed, "direct_only": direct, "code": code, "used_pct": 10.0, "resets_at": datetime(2026, 12, 14),
-            "measured_at": datetime(2026, 12, 9)}
+def admitted(allowed=True, direct=False, code="ok", reset_in=3 * 86400):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return {"allowed": allowed, "direct_only": direct, "code": code, "used_pct": 10.0,
+            "resets_at": now + timedelta(seconds=reset_in), "measured_at": datetime(2026, 12, 9)}
 
 
 STUB = ("import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.dirname(script))\n"
@@ -865,9 +877,12 @@ class LauncherB1(unittest.TestCase):
         names = [sql.split("(")[0] for sql, _ in self.db.calls]
         self.assertEqual(names, ["CALL b1_bot_runs_open", "CALL b1_bot_queue", "CALL b1_bot_admission", "CALL b1_grok_window",
                                  "CALL b1_bot_admission", "CALL b1_bot_profile_loaded", "CALL b1_bot_run_open",
-                                 "CALL b1_bot_run_end", "CALL b1_grok_window", "CALL b1_bot_run_close"])
+                                 "CALL b1_bot_run_proc", "CALL b1_bot_run_end", "CALL b1_grok_window",
+                                 "CALL b1_bot_run_close"])
         run_ids = {args[0] for sql, args in self.db.calls if sql.startswith(("CALL b1_bot_run_open", "CALL b1_bot_run_end",
-                                                                              "CALL b1_bot_run_close"))}
+                                                                              "CALL b1_bot_run_close", "CALL b1_bot_run_proc"))}
+        proc = [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_run_proc")][0]
+        self.assertTrue(proc[1] > 1 and type(proc[2]) is int)   # pid and its kernel start time
         self.assertEqual(len(run_ids), 1)
         self.assertRegex(run_ids.pop(), r"^[0-9a-f]{32}$")
         from datetime import datetime, timezone
@@ -919,6 +934,9 @@ class LauncherB1(unittest.TestCase):
         # R7 0090 (3): a run left open by a stopped launcher is ended now and charged after a measurement; while one
         # cannot be charged (no valid measurement after its end) no new bot starts
         live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        grace = mock.patch.object(spustac, "GUARD_GRACE_SECONDS", 0)
+        grace.start()
+        self.addCleanup(grace.stop)
         work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
                          lambda r: {"ok": True, "pripojenia": live})
         self.db.open_runs = [{"run_id": "a" * 32, "ended": 0}, {"run_id": "b" * 32, "ended": 1}]
@@ -937,10 +955,135 @@ class LauncherB1(unittest.TestCase):
         with mock.patch("sys.stdout", io.StringIO()):
             self.assertFalse(work.cycle())
         names = [(sql.split("(")[0], args) for sql, args in self.db.calls]
+        self.assertEqual(self.db.open_runs, [])
         self.assertEqual([n for n, _ in names[:5]], ["CALL b1_bot_runs_open", "CALL b1_bot_run_end", "CALL b1_grok_window",
                                                      "CALL b1_bot_run_close", "CALL b1_bot_run_close"])
         self.assertEqual([a for _, a in names[3:5]], [("a" * 32,), ("b" * 32,)])
         self.assertIn("CALL b1_bot_queue", [n for n, _ in names])
+
+    def test_child_that_does_not_end_is_stuck_until_its_end_is_confirmed(self):
+        # R7 0090 kolo 2 (5): no run_end, no charge and no other process while the bot process lives; after a confirmed
+        # end the run is ended with its answers and charged
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+
+        def gw(r):
+            if r["op"] == "zoznam":
+                return {"ok": True, "pripojenia": live}
+            return {"ok": True, "token": "grant-a"}
+        from datetime import datetime, timezone
+        fresh = dict(admitted(), measured_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": fresh}, gw, stub=STUB_MEASURE)
+        kept = []
+        real_stop = spustac.launcher.stop
+
+        def broken_stop(child):
+            if child not in kept:
+                kept.append(child)
+                child.poll = lambda: None   # a process that survived SIGKILL's wait
+            raise TimeoutError("still running")
+        out = io.StringIO()
+        with mock.patch.object(spustac.launcher, "stop", broken_stop), mock.patch("sys.stdout", out):
+            work.cycle()
+            spawns = self.spawns[0]
+            self.assertFalse(work.cycle())   # still stuck: nothing else starts
+            self.assertEqual(self.spawns[0], spawns)
+        names = [sql.split("(")[0] for sql, _ in self.db.calls]
+        self.assertIn("CALL b1_bot_run_stuck", names)
+        self.assertNotIn("CALL b1_bot_run_end", names)
+        self.assertNotIn("CALL b1_bot_run_close", names)
+        self.assertIn('"bot_stuck"', out.getvalue())
+        rid = [args[0] for sql, args in self.db.calls if sql.startswith("CALL b1_bot_run_open")][0]
+        for child in kept:   # the process ends; the next stop confirms it
+            del child.poll
+            child.kill()
+            child.wait(10)
+        with mock.patch.object(spustac.launcher, "stop", lambda child: real_stop(child)), \
+                mock.patch("sys.stdout", io.StringIO()):
+            work.cycle()
+        ended = [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_run_end")]
+        self.assertEqual(ended[0][0], rid)
+        self.assertIs(type(ended[0][1]), int)
+        self.assertIn((rid,), [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_run_close")])
+
+    def test_single_instance_lock(self):
+        # R7 0090 kolo 2 (6): one launcher per host; the second one gets no lock and main() exits launcher_busy. The
+        # lock is a flock on a directory (not an abstract socket, which is per network namespace); a child in its
+        # own network namespace does not get it either (when the sandbox allows unshare)
+        import subprocess
+        import tempfile
+        folder = tempfile.mkdtemp()
+        first = spustac.single_instance(Path(folder))
+        self.addCleanup(os.close, first)
+        self.assertIsNotNone(first)
+        self.assertIsNone(spustac.single_instance(Path(folder)))
+        self.assertIsNone(spustac.single_instance(Path(folder) / "chyba"))
+        self.assertEqual(spustac.INSTANCE_LOCK, spustac.launcher.CONFIG.parent)
+        probe = ("import fcntl,os,sys\nfd=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY)\n"
+                 "try:\n    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n    print('volny')\n"
+                 "except OSError:\n    print('drzany')\n")
+        unshare = Path("/usr/bin/unshare")
+        if os.getuid() == 0 and unshare.exists():
+            got = subprocess.run([str(unshare), "--net", sys.executable, "-c", probe, folder], capture_output=True, text=True)
+            if got.returncode == 0:
+                self.assertEqual(got.stdout.strip(), "drzany")   # another network namespace: still held
+        source = Path(spustac.__file__).read_text(encoding="utf-8")
+        loop = source[source.index("def main():"):]
+        self.assertLess(loop.index("single_instance()"), loop.index("seccomp.install("))
+        self.assertLess(loop.index("single_instance()"), loop.index("Launcher(entry"))
+
+    def test_settle_ends_a_previous_run_only_when_its_process_is_gone(self):
+        # R7 0090 kolo 2 (6): a run of another launcher instance whose recorded process still lives is not ended and
+        # no bot starts; the same pid with another start time (pid reused) is proof of its end
+        import subprocess
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (sleeper.kill(), sleeper.wait(10)))
+        started = spustac.proc_start(sleeper.pid)
+        self.assertIsInstance(started, int)
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        for proc_start, ends in ((started, False), (started + 1, True)):
+            work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted(False, code="vypnute")},
+                             lambda r: {"ok": True, "pripojenia": live}, stub=STUB_MEASURE)
+            self.db.open_runs = [{"run_id": "c" * 32, "ended": 0, "launcher_id": "d" * 32, "pid": sleeper.pid,
+                                  "proc_start": proc_start, "stuck": 0}]
+            with mock.patch("sys.stdout", io.StringIO()) as out:
+                self.assertFalse(work.cycle())
+            names = [sql.split("(")[0] for sql, _ in self.db.calls]
+            self.assertEqual("CALL b1_bot_run_end" in names, ends, proc_start)
+            self.assertEqual("CALL b1_bot_queue" in names, ends, proc_start)
+            self.assertEqual('"bot_stuck"' in out.getvalue(), not ends)
+        self.assertIsNone(spustac.proc_start(2 ** 22 + 7))
+
+    def test_open_runs_are_read_page_by_page_until_empty(self):
+        # R7 0090 kolo 2 (7): 150 open runs, 100 per page; all are closed before the queue is read
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted(False, code="vypnute")},
+                         lambda r: {"ok": True, "pripojenia": live}, stub=STUB_MEASURE)
+        self.db.open_runs = [{"run_id": "%032x" % i, "ended": 1} for i in range(150)]
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertFalse(work.cycle())
+        names = [sql.split("(")[0] for sql, _ in self.db.calls]
+        self.assertEqual(names.count("CALL b1_bot_run_close"), 150)
+        self.assertEqual(names.count("CALL b1_bot_runs_open"), 3)   # 100, 50, empty
+        self.assertGreater(names.index("CALL b1_bot_queue"), max(i for i, n in enumerate(names) if n == "CALL b1_bot_run_close"))
+
+    def test_no_run_when_the_window_resets_sooner_than_a_run(self):
+        # R7 0090 kolo 2 (3): a reset within RUN_SECONDS + margin keeps the bot waiting; a later one admits it
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        from datetime import datetime, timezone
+        for reset_in, runs in ((300, False), (spustac.RESET_MARGIN_SECONDS + 600, True)):
+            fresh = dict(admitted(reset_in=reset_in), measured_at=datetime.now(timezone.utc).replace(tzinfo=None))
+
+            def gw(r):
+                if r["op"] == "zoznam":
+                    return {"ok": True, "pripojenia": live}
+                return {"ok": True, "token": "grant-a"}
+            work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": fresh}, gw, stub=STUB_MEASURE)
+            with mock.patch("sys.stdout", io.StringIO()) as out:
+                self.assertEqual(work.cycle(), runs)
+            self.assertEqual(any(r.get("op") == "grant" for r in self.requests), runs)
+            self.assertEqual('"code": "pred_resetom"' in out.getvalue() or '"code":"pred_resetom"' in out.getvalue(),
+                             not runs)
+        self.assertTrue(spustac.near_reset(None))
 
     def test_bot_spawn_failure_still_ends_and_charges_the_run(self):
         # R7 0090 (3): the spawn is inside the handled branch; the run is ended and charged, the cycle does not raise
@@ -1118,15 +1261,24 @@ class Static(unittest.TestCase):
         import re
         text = (ROOT / "foundation/b1-grok-measure.sql").read_text()
         body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
-        procedures = ["b1_grok_window", "b1_bot_run_open", "b1_bot_run_end", "b1_bot_run_close", "b1_bot_runs_open"]
+        procedures = ["b1_grok_window", "b1_bot_run_open", "b1_bot_run_proc", "b1_bot_run_stuck", "b1_bot_run_end",
+                      "b1_bot_run_close", "b1_bot_runs_open"]
+        # R7 0090 kolo 2 (1, 2, 3): atomic checks, a charge only after the end, a reset charged with an upper bound
+        self.assertEqual(body.count("SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\n    START TRANSACTION;"), 2)
+        self.assertIn("IF after_at IS NULL OR after_at<v_ended THEN", body)
+        self.assertIn("CASE WHEN after_reset<>v_reset THEN (100-v_before)+after_used", body)
+        self.assertIn("AND w.measured_at BETWEEN v_started AND after_at", body)
+        self.assertIn("reset_crossed=(after_reset<>v_reset)", body)
+        self.assertIn("OR EXISTS (SELECT 1 FROM b1_bot_run o WHERE o.run_id<>rid", body)
         self.assertEqual(re.findall(r"GRANT[^;]*;", body),
                          ["GRANT EXECUTE ON PROCEDURE nexus.%s TO 'nexus-grok-nexus'@'localhost';" % p for p in procedures])
         self.assertEqual(re.findall(r"CREATE OR REPLACE PROCEDURE (\w+)", body), procedures)
-        self.assertEqual(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", body), ["b1_bot_run"])
-        self.assertEqual(re.findall(r"INSERT INTO (\w+)", body), ["seat_limit_window", "b1_bot_run", "b1_bot_usage"])
+        self.assertEqual(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", body), ["b1_bot_run", "b1_bot_run_audit"])
+        self.assertEqual(re.findall(r"INSERT INTO (\w+)", body),
+                         ["seat_limit_window", "b1_bot_run", "b1_bot_run_audit", "b1_bot_run_audit", "b1_bot_usage"])
         self.assertEqual(re.findall(r"INSERT IGNORE INTO (\w+)", body), ["data_class"])
         self.assertIn("('b1_bot_run','','T1','while_active'", body)
-        self.assertEqual(re.findall(r"UPDATE (\w+) SET", body), ["b1_bot_run", "b1_bot_run"])
+        self.assertEqual(set(re.findall(r"UPDATE (\w+) SET", body)), {"b1_bot_run"})
         for forbidden in ("DELETE", "DROP", "ALTER", "CREATE USER", "TRIGGER", "REVOKE", "PREPARE", "EXECUTE IMMEDIATE"):
             self.assertNotIn(forbidden, body.upper(), forbidden)
         self.assertIn("'b1:spustac','device_app'", body)

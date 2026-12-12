@@ -46,20 +46,30 @@ behu. Krátky beh toho istého programu pod UID držiteľa prečíta zahrnuté �
 zámkom, len požiadavka billing aplikácie Grok, žiadny ťah modelu) a zapíše ho procedúrou `b1_grok_window` (zdroj
 `device_app`, metóda `b1:spustac`). Meranie nikdy nebeží súčasne s behom bota. Čas merania vzniká hneď pri čítaní, ešte
 pod zámkom profilu; procedúra odmietne meranie staršie ako posledné platné (`stare_meranie`) aj nižšie percento v tom
-istom okne (`regres`). Do denníka ide len výsledok a čas (`grok_measured`), inak len kód: `grok_measure_failed`
+istom okne (`regres`), a to atomicky (zámok riadku miesta, čítanie v READ COMMITTED). Do denníka ide len výsledok a čas (`grok_measured`), inak len kód: `grok_measure_failed`
 (čítanie zlyhalo, nič sa nezapíše, ďalší pokus o minútu) a `grok_measure_unrecorded` (DB meranie nezapísala, ďalší
 pokus o minútu). Meranie hneď po behu bota na minútu nečaká. Natívna relácia Groka v konzole naďalej zapisuje svoje
 merania; manažér Groka cez spúšťač bridge žiadne nezapisuje.
 
-Každý beh bota sa zapíše pred spustením (`b1_bot_run`) a započíta sa práve raz najnovším platným meraním po meraní
-za ním (`b1_bot_run_close`). Ak sa spúšťač zastaví počas behu, ďalší ho ukončí a započíta; bez platného merania beh
-ostane otvorený a kým je niektorý beh otvorený, nový bot sa nespustí. Ak meranie po behu zlyhalo, beh to ukazuje
-(`after_measured_at` pred `ended_at`). Spotreba v okne len rastie, takže rozdiel môže
+Každý beh bota sa zapíše pred spustením (`b1_bot_run`) a započíta sa práve raz, len platným meraním urobeným po jeho
+skončení (`b1_bot_run_close`). Spúšťač po konci behu najprv urobí nové meranie; bez platného merania po konci beh
+ostane otvorený a kým je niektorý beh otvorený, nový bot sa nespustí (otvorené behy prechádza po stránkach, kým nie je
+výsledok prázdny). Beh sa ukončí len pri preukázanom konci procesu: spúšťač, ktorý ho zastavil, potvrdí koniec
+procesu; neskorší spúšťač (na stroji beží len jeden: flock na priečinku
+konfigurácie, platí v každom sieťovom aj súborovom mennom priestore; druhý skončí s `launcher_busy`) ukončí cudzí beh, len keď zapísaný proces
+(pid a čas jeho štartu) už neexistuje. Ak proces po zastavení nekončí, beh dostane stav zaseknutý (`stuck_at`),
+v denníku je `bot_stuck` a kým sa koniec procesu nepotvrdí, nespustí sa nič ďalšie. Bot sa nespustí, ak sa okno
+resetuje skôr ako najdlhší beh s rezervou (`bot_waits` s kódom `pred_resetom`). Spotreba v okne len rastie, takže
+rozdiel môže
 spotrebu bota len nadhodnotiť, nie podhodnotiť (zámok cez meranie, beh a meranie zámerne nie je, aby manažér Groka
-nečakal minúty). V tom istom okne platí: rozdiel po meraní mínus pred meraním je aspoň vlastná spotreba bota. Ak
-počas behu prišlo meranie natívnej relácie, beh má `overlap=1` a do kvóty bota sa započíta celý rozdiel, teda aj
-spotreba manažéra. Pri zmene okna sa započíta celé čerpanie nového okna: nikdy záporné a nikdy menej, ako bot
-v novom okne minul. Riadok behu odkazuje na svoj záznam v `b1_bot_usage` (`usage_id`). Výpadok DB pri prijatí bota nechá bota čakať (`bot_waits` s kódom
+nečakal minúty). V tom istom okne platí: rozdiel po meraní mínus pred meraním je aspoň vlastná spotreba bota a do
+kvóty bota sa započíta celý rozdiel, teda aj prípadná spotreba manažéra. `overlap=1` má beh, keď medzi jeho začiatkom
+a meraním, ktoré ho započítalo, prišlo meranie natívnej relácie, alebo keď sa časovo prekrýva s iným behom (oba behy; každé označenie je v `b1_bot_run_audit` s časom,
+dôvodom a druhým behom a už započítanému behu sa mení len príznak, nie nameraná hodnota);
+`overlap=0` nedokazuje, že bot bol sám (manažér cez spúšťač bridge meranie nezapisuje). Ak beh napriek tomu prejde
+resetom okna, započíta sa (100 − pred) + po, horná hranica spotreby v starom aj novom okne (nikdy záporná a nikdy
+menšia ako vlastná spotreba bota), a beh má `reset_crossed=1`. Riadok behu odkazuje na svoj záznam v `b1_bot_usage`
+(`usage_id`). Výpadok DB pri prijatí bota nechá bota čakať (`bot_waits` s kódom
 `prijatie_…`), nikdy ho nespustí.
 
 ## Samostatnosť

@@ -18,14 +18,18 @@ the manager launcher reads the head of its connection's queue; nothing outside N
 4. the bot process (grok_nexus_bot.py) under the holder's uid: no capabilities, no groups, no new privileges, an
    empty bounding set; its first stdin line is its own profile. Its tool calls come back over its own pipe and go to
    the gateway with this bot's grant only, so a bot can never use another bot's grant, even under the same uid;
-5. the run is recorded before the process starts (b1_bot_run_open) and charged once after it ends and a
-   measurement follows (b1_bot_run_close); a run left open is charged by the next cycle (settle).
+5. the run is recorded before the process starts (b1_bot_run_open, with this launcher instance; the process's pid and
+   start time follow, b1_bot_run_proc) and charged once with a measurement taken after it ended (b1_bot_run_close).
+   A run whose process does not end is stuck (b1_bot_run_stuck) and nothing else starts; a run left open is ended
+   only when its process is proven dead and then charged (settle). One launcher per host; no run starts when the
+   window resets sooner than a run's longest duration.
 The launcher measures Grok itself (0090): before an admission whose newest measurement is older than a minute, and
 after each run, one short measuring run of the same bot program under the holder's uid reads the holder's included
 usage (the bots' own Grok profile under its lock, billing request only) and records it (b1_grok_window). Measuring
 never overlaps a bot's run; a failed reading records nothing and is retried after a minute.
 One bot runs at a time: all bots share one Grok profile and its lock. Logs carry codes, ids and counts only.
 """
+import fcntl
 import json
 import os
 import pwd
@@ -60,6 +64,12 @@ MEASURE_FRESH_SECONDS = 60   # measure before an admission whose newest measurem
 MEASURE_RETRY_SECONDS = 60   # after a failed reading the next one waits this long (not after a run)
 MEASURE_RUN_SECONDS = 45     # grok_billing.read itself gives up after 20 s
 MEASURE_AGE_MS = 120000      # a reading older than this (or from the future) is not recorded; b1_grok_window agrees
+RUNS_BATCH = 100             # b1_bot_runs_open returns at most this many rows
+# one launcher per host: flock on the configuration directory (one inode in every network and mount namespace)
+INSTANCE_LOCK = launcher.CONFIG.parent
+GUARD_GRACE_SECONDS = 15     # a previous launcher's child without a recorded pid: its guard ends it within 10 s
+RESET_MARGIN_SECONDS = RUN_SECONDS + 120   # no run starts when the window resets sooner than this
+STUCK_LOG_SECONDS = 60
 ANNOUNCE_SECONDS = 30
 LINE_LIMIT = 256 * 1024
 # A bot's own provider conversation: a stable UUID per identity (never the manager's connection).
@@ -230,12 +240,21 @@ class Launcher:
         self.turn = 0
         self.backoff = {}   # identity -> (monotonic time until which the bot is not woken, failed runs in a row)
         self.measure_after = 0.0   # monotonic time before which no measuring run starts (after a failed one)
+        # R7 0090 kolo 2: this launcher instance (the lease of its runs), a process that did not end, runs whose
+        # process this instance saw end (run id -> answers) and when the instance started (the guard's grace)
+        self.instance = uuid.uuid4().hex
+        self.stuck = None
+        self.dead_runs = {}
+        self.born = time.monotonic()
+        self.stuck_logged = 0.0
 
     def gw(self, request, timeout=60):
         return gateway(request, self.gateway_path, timeout)
 
     def cycle(self):
         """One pass over the queue. True when a bot ran (look again soon)."""
+        if not self.unstuck():
+            return False   # a process that did not end after stop: no other process starts until it is proven dead
         if not self.settle():
             return False   # an earlier run is not charged yet: no new run until it is (fail closed)
         live = {c["identita_id"]: c for c in self.gw({"op": "zoznam"})["pripojenia"]}
@@ -273,6 +292,10 @@ class Launcher:
             if not admission["allowed"]:
                 log("bot_waits", agent=r["agent_key"], code=admission["code"])
                 continue
+            if near_reset(admission.get("resets_at")):
+                # a run must not cross the window's reset (R7 0090 kolo 2, 3): the bot waits for the new window
+                log("bot_waits", agent=r["agent_key"], code="pred_resetom")
+                continue
             if admission["direct_only"] and r["head_owner"] is None:
                 log("bot_waits", agent=r["agent_key"], code="len_priame")
                 continue
@@ -298,23 +321,93 @@ class Launcher:
     # is >= the bot's own usage: an error only ever goes up, and a run with another source's measurement inside it is
     # marked overlap. On a window change the charge is the new window's whole usage (never negative, never less than the
     # bot's usage in it). b1_bot_run_close computes it; b1_grok_window refuses older and regressive readings.
+    # R7 kolo 2: a run is charged only with a measurement after its end; across a reset with (100 - before) + after.
 
     def settle(self):
-        """Charge the runs left open (a launcher stopped during a run or a measurement after it failed). True when none
-        is left. A run without an end gets it now (its process is gone with the old launcher); after a reading the
-        newest valid measurement charges it (b1_bot_run_close; without one the run stays open and no bot starts)."""
+        """Charge the runs left open. True when none is left (every page of b1_bot_runs_open is empty).
+
+        A run without an end is ended only when its process is proven dead (proven_dead); a live one keeps every new
+        run waiting (bot_stuck). Each page of ended runs is closed after a reading; b1_bot_run_close refuses a run without
+        a valid measurement after its end and it stays open (R7 0090 kolo 2, 2, 6 and 7)."""
+        for _ in range(1000):
+            try:
+                rows = self.db.call("CALL b1_bot_runs_open()")
+                if not rows:
+                    return True
+                for row in rows:
+                    if row["ended"]:
+                        continue
+                    if not self.proven_dead(row):
+                        self.note_stuck("beh_zije")
+                        return False
+                    self.db.call("CALL b1_bot_run_end(%s,%s)", (row["run_id"], self.dead_runs.get(row["run_id"], 0)))
+                    self.dead_runs.pop(row["run_id"], None)
+            except Exception as problem:
+                log("bot_usage_unrecorded", code=type(problem).__name__)
+                return False
+            self.measure()   # a reading after the runs ended; the close needs a valid measurement taken after each end
+            if not all([self.close_run(row["run_id"]) for row in rows]):
+                return False
+        return False
+
+    def proven_dead(self, row):
+        """True only with proof that the run's process no longer runs.
+
+        Own run (same launcher instance): this instance confirmed the stop (dead_runs). A run of another instance: that
+        launcher is gone (one launcher per host, single_instance: flock) and its process is proven gone when the recorded pid
+        no longer exists or has another start time; without a recorded pid the previous launcher's life pipe closed
+        with it and its guard ended the process, which the grace of GUARD_GRACE_SECONDS covers."""
+        if row.get("launcher_id") == self.instance:
+            return row["run_id"] in self.dead_runs
+        pid = row.get("pid")
+        if pid:
+            started = proc_start(pid)
+            return started is None or started != row.get("proc_start")
+        return time.monotonic() - self.born >= GUARD_GRACE_SECONDS
+
+    def hold(self, run_id, child, turns, agent):
+        """A process that did not end after stop: no other process starts until it is proven dead (stuck state)."""
+        self.stuck = (run_id, child, turns)
+        self.stuck_logged = 0.0
+        self.note_stuck("proces_nekonci", agent)
+        if run_id is not None:
+            try:
+                self.db.call("CALL b1_bot_run_stuck(%s)", (run_id,))
+            except Exception as problem:
+                log("bot_usage_unrecorded", code=type(problem).__name__)
+
+    def unstuck(self):
+        """True when no process is stuck; a stuck one is stopped again and released only when its end is confirmed."""
+        if self.stuck is None:
+            return True
+        run_id, child, turns = self.stuck
+        if not stop(child):
+            self.note_stuck("proces_nekonci")
+            return False
+        self.stuck = None
+        if run_id is not None:
+            self.dead_runs[run_id] = turns   # settle() ends and charges it
+        log("bot_unstuck")
+        return True
+
+    def note_stuck(self, code, agent=None):
+        now = time.monotonic()
+        if now >= self.stuck_logged:
+            self.stuck_logged = now + STUCK_LOG_SECONDS
+            if agent:
+                log("bot_stuck", agent=agent, code=code)
+            else:
+                log("bot_stuck", code=code)
+
+    def record_proc(self, run_id, child):
+        """pid and kernel start time of the run's process, so that a later launcher can prove it dead."""
+        started = proc_start(child.pid)
+        if started is None:
+            return
         try:
-            rows = self.db.call("CALL b1_bot_runs_open()")
-            if not rows:
-                return True
-            for row in rows:
-                if not row["ended"]:
-                    self.db.call("CALL b1_bot_run_end(%s,%s)", (row["run_id"], 0))
+            self.db.call("CALL b1_bot_run_proc(%s,%s,%s)", (run_id, child.pid, started))
         except Exception as problem:
             log("bot_usage_unrecorded", code=type(problem).__name__)
-            return False
-        self.measure()   # a reading after the runs ended; the close takes the newest valid measurement
-        return all([self.close_run(row["run_id"]) for row in rows])
 
     def close_run(self, run_id):
         """Charge one ended run (once); False leaves it open for settle()."""
@@ -332,8 +425,8 @@ class Launcher:
         which also takes the observation time there. The log gets the result and its time only; a failure records
         nothing and the next reading waits MEASURE_RETRY_SECONDS (a run's own measurement after it does not wait)."""
         now = time.monotonic()
-        if now < self.measure_after:
-            return False
+        if now < self.measure_after or self.stuck is not None:
+            return False   # never a second process next to one that did not end
         self.measure_after = now + MEASURE_RETRY_SECONDS
         env = dict(launcher.ENV_KEEP, HOME=self.entry.pw_dir, USER=self.entry.pw_name, LOGNAME=self.entry.pw_name)
         child, window, code = None, None, "meranie_odpoved"
@@ -356,7 +449,9 @@ class Launcher:
         except (TimeoutError, EOFError, ValueError, OSError) as problem:
             window, code = None, child_code(child, problem) if child is not None else "meranie_spustenie"
         finally:
-            stop(child)
+            if not stop(child):
+                self.hold(None, child, 0, None)
+                code = "meranie_zaseknute"
         sample = reading(window) if code == "ok" else None
         if sample is None:
             log("grok_measure_failed", code=code if code != "ok" else "meranie_odpoved")
@@ -381,18 +476,20 @@ class Launcher:
         # charges it (settle). Without the record no bot process starts.
         run_id = uuid.uuid4().hex
         try:
-            self.db.call("CALL b1_bot_run_open(%s,%s,%s,%s)", (run_id, aid, admission["resets_at"], admission["used_pct"]))
+            self.db.call("CALL b1_bot_run_open(%s,%s,%s,%s,%s)",
+                         (run_id, aid, admission["resets_at"], admission["used_pct"], self.instance))
         except Exception as problem:
             log("bot_waits", agent=r["agent_key"], code="beh_" + type(problem).__name__)
             return
         env = dict(launcher.ENV_KEEP, HOME=self.entry.pw_dir, USER=self.entry.pw_name, LOGNAME=self.entry.pw_name)
-        child, turns, outcome = None, 0, "ok"
+        child, turns, outcome, dead = None, 0, "ok", True
         deadline = time.monotonic() + RUN_SECONDS
         log("bot_started", agent=r["agent_key"], connection=cid, generation=gen, profile=r["profile_version"],
             direct_only=bool(admission["direct_only"]))
         try:
             child = launcher.spawn(self.entry, self.runner, env)
             child.nexus_buffer = b""
+            self.record_proc(run_id, child)
             send(child, {"identita": r["agent_key"], "conversation": str(uuid.uuid5(CONVERSATION_NS, aid)),
                          "profil": {"version": r["profile_version"], "sha256": r["profile_sha256"], "role": r["role_text"],
                                     "instructions": r["instructions"]},
@@ -424,10 +521,18 @@ class Launcher:
             # why the bot ended early (doplnok 3): its own code line, exception name or exit status, never its text
             outcome = child_code(child, problem) if child is not None else "bot_spustenie"
         finally:
-            stop(child)
             token = None
+            dead = stop(child)
+            if dead:
+                self.dead_runs[run_id] = max(0, min(int(turns), 1000))   # proof for settle() if the end is not recorded
+            else:
+                self.hold(run_id, child, max(0, min(int(turns), 1000)), r["agent_key"])
+        if not dead:
+            log("bot_finished", agent=r["agent_key"], connection=cid, answers=turns, code="bot_zaseknuty")
+            return
         try:
-            self.db.call("CALL b1_bot_run_end(%s,%s)", (run_id, max(0, min(int(turns), 1000))))
+            self.db.call("CALL b1_bot_run_end(%s,%s)", (run_id, self.dead_runs[run_id]))
+            self.dead_runs.pop(run_id, None)
         except Exception as problem:   # the run stays open without an end; settle() ends and charges it
             log("bot_usage_unrecorded", agent=r["agent_key"], code=type(problem).__name__)
         else:
@@ -444,13 +549,57 @@ class Launcher:
 
 
 def stop(child):
-    """Stop a child process if one was started; a failure to stop never skips the charge of the run."""
+    """Stop a child process; True only when its end is confirmed (R7 0090 kolo 2, 5).
+
+    launcher.stop closes the guard's life pipe, sends SIGTERM, then SIGKILL, and waits. Afterwards the exit status
+    must be known (poll); otherwise the caller holds the stuck state: the run is neither ended nor charged and no
+    other process starts until a later stop confirms the end."""
     if child is None:
-        return
+        return True
     try:
         launcher.stop(child)
     except Exception as problem:
         log("child_stop_failed", code=type(problem).__name__)
+    try:
+        return child.poll() is not None
+    except Exception:
+        return False
+
+
+def proc_start(pid):
+    """Kernel start time of a process (/proc/<pid>/stat field 22, clock ticks since boot) or None if it does not exist."""
+    try:
+        with open("/proc/%d/stat" % int(pid), "rb") as f:
+            data = f.read()
+        return int(data[data.rindex(b")") + 2:].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def near_reset(resets_at):
+    """True when the window resets sooner than a run's longest duration (or the reset time is unknown)."""
+    if not isinstance(resets_at, datetime):
+        return True
+    return (resets_at - datetime.now(timezone.utc).replace(tzinfo=None)).total_seconds() < RESET_MARGIN_SECONDS
+
+
+def single_instance(path=INSTANCE_LOCK):
+    """Hold the host-wide launcher lock (flock on a directory, released only when this process ends) or None.
+
+    settle() ends a previous launcher's run only with proof that its process is gone (lease: pid and start time);
+    this lock adds that no two launchers run at once (R7 0090 kolo 2, 6). The directory is the same inode in every
+    network and mount namespace (an abstract unix socket would be per network namespace); ProtectSystem leaves it
+    read-only, which flock does not need. An unusable directory is no lock (None): the launcher does not start."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
 
 
 def reading(window):
@@ -492,6 +641,10 @@ def main():
             # No Grok holder yet: bots wait (the card shows no answers); the owner decides the holder at installation.
             log("holder_unavailable", code=str(problem) if isinstance(problem, ValueError) else type(problem).__name__)
             time.sleep(60)
+    instance = single_instance()   # before seccomp and before any run (settle needs it)
+    if instance is None:
+        log("launcher_busy")
+        return 75
     seccomp.install([entry.pw_uid], [entry.pw_gid])
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     work = Launcher(entry, grok, Database())
