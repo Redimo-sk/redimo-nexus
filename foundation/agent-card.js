@@ -4,9 +4,10 @@
 // document event "nexus-agent-card-open" with detail {agent_id, provider?, thread?, name?}.
 // An L0+ manager is named by agent_id "manager-slot:<provider key>"; a bare key names the agent with exactly that id
 // and, only when no agent has it, the L0+ slot of that provider. The card reads the loaded state and the existing GET
-// endpoints /setup, /agent-readiness and /subscription-calendar. Its one write is a change the setup
-// flow already makes (the roster of L0+ managers, POST /setup through setupAttempt), only after
-// "Uložiť zmeny". It never changes the route or the address and never redraws the content under it.
+// endpoints /setup, /agent-readiness and /subscription-calendar. It writes in two cases, each only after the owner's
+// click: the roster of L0+ managers, a change the setup flow already makes (POST /setup through setupAttempt, after
+// "Uložiť zmeny"), and the model of one API-key account (K9 model_apply, after "Schváliť zmenu"; see k9Account).
+// It never changes the route or the address and never redraws the content under it.
 // Every value comes from one of those sources; a value without a source is shown as "Pripravuje sa".
 (()=>{
 'use strict';
@@ -24,6 +25,11 @@ const reasons={authentication_unknown:'Prihlásenie účtu nie je overené.',con
 // said in a word, never guessed from an old sign-in attempt or from the catalogue of possible methods.
 const unverified='Neoverené';
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
+// How the effective model of a K9 account came about (K9 contract v4, point 8).
+const origins={pinned:'pripnutý',default:'predvolený',adapter:'neznámy'};
+const k9Operations=['model_preview','model_apply'];
+// Longer than the 60 s the K9 console waits for the broker, so a late answer is still the broker's own.
+const k9Wait=70000;
 let hooks={};
 let layer=null,opener=null,sequence=0,escape=null,nestedEscape=false;
 
@@ -79,13 +85,14 @@ function focusKey(card){
   const active=document.activeElement;
   if(!card.contains(active) || active.id==='nx-agent-card-title')return null;
   const section=active.closest('section');
-  return [section ? [...card.querySelectorAll('section')].indexOf(section) : -1,active.tagName,active.className,active.name || '',active.textContent.trim()];
+  return [section ? [...card.querySelectorAll('section')].indexOf(section) : -1,active.tagName,active.className,active.name || '',active.textContent.trim(),active.type==='radio' ? active.value : ''];
 }
 function refocus(card,key){
   if(!key)return false;
   const sections=[...card.querySelectorAll('section')];
   const scope=key[0]>=0 && sections[key[0]] ? sections[key[0]] : card;
-  const match=[...scope.querySelectorAll(key[1])].find(node=>node.className===key[2] && (node.name || '')===key[3] && node.textContent.trim()===key[4]);
+  const match=[...scope.querySelectorAll(key[1])].find(node=>node.className===key[2] && (node.name || '')===key[3] && node.textContent.trim()===key[4] &&
+    (node.type==='radio' ? node.value : '')===key[5]);
   if(!match || match.disabled)return false;
   match.focus();return true;
 }
@@ -163,7 +170,10 @@ function identify(detail,state,readiness){
 const ways={here:'Priamo v karte',settings:'V nastavení manažéra',reconnect:'V nastavení manažéra, novým pripojením účtu',
   pendingEdit:'Úprava sa pripravuje'};
 let loaded=null,edit=null;
-function freshEdit(id){return {id,add:false,attempt:null,notice:'',error:false,busy:false};}
+function freshEdit(id){return {id,add:false,attempt:null,notice:'',error:false,busy:false,model:freshModel()};}
+// The model draft: the preview shown, the model chosen (kept on 409), the request bound to the shown difference,
+// what the owner may do next after an unsure answer, and the line in the status.
+function freshModel(){return {open:false,preview:null,choice:null,request:null,next:null,dead:false,denied:false,busy:false,note:'',error:false};}
 function canAppend(who,setup){
   const roster=setup?.manager_providers;
   return Boolean(who.slot && Number.isInteger(setup?.revision) && Array.isArray(roster) && roster.length>0 && roster.length<3 &&
@@ -213,6 +223,204 @@ async function save(who){
     }else mine.notice='Zmenu sa nepodarilo uložiť. Voľba ostala v karte, ulož ju znova.';
   }finally{mine.busy=false;}
   repaint('.nx-agent-card-notice');
+}
+// Buzz part 3: the model of one API-key account (K9 contract v4, points 5 to 8; card design v3).
+// The same call as the wizard: POST /api-key-account with the owner's key and no cache. The answer is {status, body};
+// a lost answer (network error or no answer in time) throws, and the card then says it does not know the outcome.
+async function k9(data){
+  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),k9Wait);
+  try{
+    const response=await fetch('/api-key-account',{method:'POST',cache:'no-store',signal:stop.signal,
+      headers:{'X-Nexus-Key':typeof token!=='undefined' ? token : '','Content-Type':'application/json'},body:JSON.stringify(data)});
+    const body=await response.json().catch(()=>null);
+    return {status:response.status,body:body && typeof body==='object' && !Array.isArray(body) ? body : {}};
+  }finally{clearTimeout(timer);}
+}
+// The K9 account of an agent is the one item of the K9 list whose connection_id equals the agent's connection_id
+// exactly. The target of a change (agent_id, connection_id, generation of the connection) is taken from that item,
+// never from a name or a provider. An item without account_generation still has the account generation in
+// "generation" (the list before contract v4), so it is not used. No item, or more than one, is no account.
+function k9Account(who){
+  const list=loaded?.k9;
+  const connection=typeof who.agent?.connection_id==='string' ? who.agent.connection_id : '';
+  if(!connection || !Array.isArray(list?.accounts))return null;
+  const hits=list.accounts.filter(item=>item && typeof item==='object' && item.connection_id===connection);
+  const account=hits.length===1 ? hits[0] : null;
+  return account && Number.isSafeInteger(account.agent_id) && Number.isSafeInteger(account.generation) &&
+    Number.isSafeInteger(account.account_generation) ? account : null;
+}
+// The change is offered only while the K9 list names both operations (point 6) and the account is known.
+function modelChangeable(who){
+  const operations=loaded?.k9?.operations;
+  return Boolean(k9Account(who) && Array.isArray(operations) && k9Operations.every(name=>operations.includes(name)) &&
+    !edit?.model.denied);
+}
+function modelWords(account){
+  const effective=account?.effective_model;
+  if(!effective || typeof effective!=='object')return null;
+  const id=text(effective.id);
+  if(!id)return effective.origin==='adapter' ? 'Neznámy' : null;
+  const how=effective.listed===false ? 'vyradený' : origins[effective.origin];
+  return how ? id+' · '+how : id;
+}
+// A model of the preview by its id: the label K9 gives it, or the id itself.
+function modelLabel(preview,id){
+  if(id==null)return 'Predvolený, nepripnutý';
+  const item=(Array.isArray(preview?.models) ? preview.models : []).find(entry=>entry?.id===id);
+  return text(item?.label) || String(id);
+}
+function target(account){return {agent_id:account.agent_id,connection_id:account.connection_id,generation:account.generation};}
+// A preview that shows a difference binds a new request_id to exactly it: the target, the revision and the model K9
+// returned in "changes". Approval sends that model, never the value of the form.
+function adoptPreview(draft,body,model){
+  draft.preview=body;
+  const change=Array.isArray(body.changes) ? body.changes.find(entry=>entry?.field==='model') : null;
+  draft.request=model && change && change.to===model && Number.isSafeInteger(body.revision) ?
+    {id:crypto.randomUUID(),model:change.to,from:change.from ?? null,revision:body.revision,target:target(body.target || {})} : null;
+}
+// What the card says and does after an answer of K9. It never sends model_apply by itself: every further write is a
+// click of the owner, with the same request_id.
+const k9Words={
+  stale_target:'Účet už nie je pripojený. Zmena sa neuložila.',
+  busy:'Účet sa práve overuje. Zmena sa neuložila, skús ju o chvíľu znova.',
+  request_mismatch:'Táto požiadavka sa už použila s iným obsahom. Zmena sa neuložila, navrhni ju znova.',
+  no_change:'Tento model je už nastavený. Nič sa nemení.',
+  model_unsupported:'Tento model účet nepodporuje. Zmena sa neuložila.',
+  unsupported_method:'Zoznam modelov tohto spôsobu prístupu je porušený. Zmena modelu teraz nie je možná.',
+  invalid_request:'Požiadavku sa nepodarilo spracovať. Zmena sa neuložila.'};
+async function modelAnswer(who,answer,kind){
+  const draft=edit.model;
+  if(answer==null){
+    if(kind==='preview'){draft.note='Náhľad sa nepodarilo načítať. Skús „Navrhnúť zmenu“ znova.';draft.error=true;return;}
+    draft.next='unknown';draft.note='Nevieme, či sa zmena uložila. Over výsledok.';draft.error=true;return;
+  }
+  const {status,body}=answer;
+  if(status===403){
+    // Without the right to the account nothing of it stays on the screen: no difference, no current value, no draft.
+    edit.model={...freshModel(),denied:true,note:'Na tento účet už nemáš oprávnenie. Zmena sa neuložila.',error:true};
+    loaded.k9=null;return;
+  }
+  if(status===200 && kind==='preview'){adoptPreview(draft,body,draft.choice);draft.note='';draft.error=false;return;}
+  if(status===200 && kind==='result' && body.state==='unknown'){
+    draft.next='resend';draft.note='Zmena sa zatiaľ neuložila. Môžeš ju odoslať znova, tou istou požiadavkou.';draft.error=false;return;
+  }
+  if(status===200 && body.record && typeof body.record==='object'){
+    const done=Array.isArray(body.changes) ? body.changes.find(entry=>entry?.field==='model') : null;
+    const shown=done ? modelLabel(draft.preview,done.to) : null;
+    edit.model={...freshModel(),note:shown ? 'Uložené. Model je teraz '+shown+'.' : 'Uložené.'};
+    // The account is read again, so the card shows what K9 holds now.
+    try{const again=await k9({action:'list'});loaded.k9=again.status===200 ? again.body : null;}catch{loaded.k9=null;}
+    return;
+  }
+  const code=typeof body.error==='string' ? body.error : '';
+  draft.next=code==='busy' ? 'retry' : null;
+  if(code==='stale_revision'){
+    // The concept stays; the difference is shown again against the current state, with a new request.
+    draft.request=null;draft.note='Medzitým sa nastavenie zmenilo. Skontroluj nový rozdiel.';draft.error=true;
+    const selectable=Array.isArray(body.selectable) ? body.selectable : [];
+    if(draft.choice && selectable.includes(draft.choice))return 'repreview';
+    draft.preview={...draft.preview,record:body.record,revision:body.revision,models:body.models,selectable,changes:[]};
+    return;
+  }
+  if(code==='stale_target'){draft.dead=true;draft.request=null;}
+  if(code==='request_mismatch')draft.request=null;
+  draft.note=k9Words[code] || 'Zmenu sa nepodarilo uložiť. Nič sa neopakuje.';
+  draft.error=code!=='no_change';
+}
+const modelNote='.nx-agent-card-model-note';
+async function modelStep(who,kind,model){
+  const draft=edit.model,account=k9Account(who);
+  if(draft.busy || !account)return;
+  let data;
+  if(kind==='preview'){
+    draft.choice=model ?? draft.choice;draft.request=null;draft.next=null;
+    data={action:'model_preview',...target(account)};
+    if(model)data.model=model;
+  }else if(kind==='result')data={action:'result',request_id:draft.request?.id};
+  else {
+    if(!draft.request || draft.dead)return;
+    data={action:'model_apply',...draft.request.target,expected_revision:draft.request.revision,model:draft.request.model,
+      request_id:draft.request.id};
+  }
+  draft.busy=true;repaint(kind==='preview' ? null : modelNote);
+  const run=sequence,mine=edit;
+  let answer=null;
+  try{answer=await k9(data);}catch{answer=null;}
+  if(run!==sequence || !layer || edit!==mine || edit.model!==draft)return;
+  draft.busy=false;
+  const then=await modelAnswer(who,answer,kind);
+  if(run!==sequence || !layer || edit!==mine)return;
+  if(then==='repreview' && edit.model===draft){
+    // A new preview against the current state; its answer, not the old one, decides what can be approved.
+    draft.busy=true;repaint(modelNote);
+    let fresh=null;
+    try{fresh=await k9({action:'model_preview',...target(k9Account(who) || account),model:draft.choice});}catch{fresh=null;}
+    if(run!==sequence || !layer || edit!==mine || edit.model!==draft)return;
+    draft.busy=false;
+    if(fresh?.status===200){adoptPreview(draft,fresh.body,draft.choice);draft.note='Medzitým sa nastavenie zmenilo. Skontroluj nový rozdiel.';draft.error=true;}
+    else await modelAnswer(who,fresh,'preview');
+  }
+  repaint(kind==='preview' && !edit.model.error ? (edit.model.request ? '.nx-agent-card-model-approve' : null) : modelNote);
+}
+function modelCancel(){
+  // Not while a request runs: its answer is the only word on whether the change was written.
+  if(!edit?.model.open || edit.model.busy)return;
+  edit.model={...freshModel()};
+  repaint('.nx-agent-card-model-open');
+}
+// The model part of the settings: the effective model, the button that opens the preview, the models K9 offers
+// (only the selectable ones can be chosen), the difference "Teraz" / "Po zmene" and the steps of the owner.
+function modelDraft(item,who){
+  const draft=edit.model,account=k9Account(who);
+  const box=add(item,'div');box.className='nx-agent-card-model';
+  const toggle=add(box,'button','Navrhnúť zmenu');toggle.type='button';toggle.className='nx-agent-card-model-open';
+  toggle.setAttribute('aria-expanded',String(draft.open));toggle.setAttribute('aria-controls','nx-agent-card-model-draft');
+  toggle.onclick=()=>{
+    if(draft.open){modelCancel();return;}
+    draft.open=true;void modelStep(who,'preview',null);
+  };
+  if(draft.open){
+    const panel=add(box,'div');panel.id='nx-agent-card-model-draft';
+    const preview=draft.preview;
+    const models=Array.isArray(preview?.models) ? preview.models.filter(entry=>entry && typeof entry.id==='string') : [];
+    const selectable=Array.isArray(preview?.selectable) ? preview.selectable : [];
+    if(preview && preview.model_change===false && !draft.request)add(panel,'p','Model tohto účtu sa teraz meniť nedá.');
+    if(models.length){
+      const group=add(panel,'div');group.setAttribute('role','radiogroup');group.setAttribute('aria-label','Model');
+      for(const entry of models){
+        const choice=add(group,'label');choice.className='nx-agent-card-choice';
+        const radio=add(choice,'input');radio.type='radio';radio.name='nx_agent_card_model';radio.value=entry.id;
+        radio.checked=draft.choice===entry.id;
+        // Only a selectable model can be chosen; the others (the effective one among them) are shown read-only.
+        // A choice made while a request runs is ignored (modelStep) and the redraw shows the draft again.
+        radio.disabled=draft.dead || Boolean(draft.next) || !selectable.includes(entry.id);
+        add(choice,'bdi',text(entry.label) || entry.id);
+        radio.onchange=()=>{if(radio.checked)void modelStep(who,'preview',entry.id);};
+      }
+    }
+    if(draft.request){
+      const dl=add(panel,'dl');dl.className='nx-agent-card-model-diff';
+      local(dl,'Teraz',modelLabel(preview,draft.request.from));
+      local(dl,'Po zmene',modelLabel(preview,draft.request.model));
+    }
+    const steps=add(panel,'div');steps.className='nx-agent-card-actions';
+    const step=(label,cls,go)=>{const b=add(steps,'button',label);b.type='button';b.className=cls;b.disabled=draft.busy;b.onclick=go;return b;};
+    if(draft.next==='unknown')step('Overiť výsledok','nx-agent-card-model-result',()=>{void modelStep(who,'result');});
+    else if(draft.next==='resend')step('Odoslať znova','nx-agent-card-model-approve',()=>{void modelStep(who,'apply');});
+    else if(draft.next==='retry')step('Skúsiť znova','nx-agent-card-model-approve',()=>{void modelStep(who,'apply');});
+    else if(draft.request && !draft.dead)step('Schváliť zmenu','nx-agent-card-model-approve',()=>{void modelStep(who,'apply');});
+    step('Zrušiť','nx-agent-card-model-cancel',modelCancel);
+  }
+  if(account && (account.model_stale===true || account.model_unconfirmed===true)){
+    // The owner confirms the effective model either by verifying the account in the wizard or by choosing it here.
+    const confirmed=account.model_unconfirmed===true ? 'nepotvrdený' : account.confirmed_model==='' ? 'neznámy' :
+      String(account.confirmed_model);
+    add(box,'p','Potvrdený model: '+confirmed+'. Účinný model: '+(modelWords(account) || unverified)+
+      '. Potvrď ho overením účtu v sprievodcovi alebo vyber model tu.');
+  }
+  const note=add(box,'div',draft.note);note.className='nx-agent-card-model-note';note.tabIndex=-1;
+  note.setAttribute('role',draft.error ? 'alert' : 'status');
+  if(draft.error)note.dataset.error='';
 }
 function repaint(focus){
   if(!layer || !loaded)return;
@@ -268,7 +476,8 @@ function paint(card){
   const accountList=add(account,'dl');
   row(accountList,'Poskytovateľ',provider);
   unconfirmed(accountList,'Spôsob prihlásenia');
-  unconfirmed(accountList,'Model');
+  const modelShown=modelWords(k9Account(who));
+  if(modelShown)local(accountList,'Model',modelShown);else unconfirmed(accountList,'Model');
   unconfirmed(accountList,'Verzia nástroja');
   // The account is shown by a label only once the base confirms it; never an address, a key or a path.
   unconfirmed(accountList,'Účet');
@@ -296,8 +505,16 @@ function paint(card){
   const settings=add(body,'section');settings.className='nx-agent-card-settings';add(settings,'h3',manager ? 'Nastavenia manažéra' : 'Nastavenia');
   const list=add(settings,'ul');
   setting(list,'Poskytovateľ',provider,manager ? 'settings' : 'pendingEdit');
-  // No read source names the model of an account yet (/agent-readiness has none), so it is not shown.
-  setting(list,'Model',null,manager ? 'reconnect' : 'pendingEdit');
+  // The model of an API-key account comes from K9 (k9Account); for any other agent no read source names it, so it
+  // is not shown.
+  const changeModel=modelChangeable(who);
+  const modelItem=setting(list,'Model',modelWords(k9Account(who)),changeModel ? 'here' : manager ? 'reconnect' : 'pendingEdit');
+  if(changeModel)modelDraft(modelItem,who);
+  else if(edit.model.note){
+    const note=add(modelItem,'div',edit.model.note);note.className='nx-agent-card-model-note';note.tabIndex=-1;
+    note.setAttribute('role',edit.model.error ? 'alert' : 'status');
+    if(edit.model.error)note.dataset.error='';
+  }
   const appendable=canAppend(who,setup);
   if(manager){
     const roster=Array.isArray(setup?.manager_providers) ? setup.manager_providers : null;
@@ -333,10 +550,13 @@ function paint(card){
   notice.setAttribute('role',edit.error ? 'alert' : 'status');
   if(edit.error)notice.dataset.error='';
   const source=add(settings,'div');source.className='nx-agent-card-source';
-  add(source,'p',appendable || edit.notice ?
-    'Karta mení len zostavu manažérov L0+: rovnaká požiadavka POST /setup s revíziou a request_id ako v Správe manažérov L0+. Nič neodíde pred stlačením „Uložiť zmeny“.' :
-    'Karta sama nič nemení. Poskytovateľa a model meníš v nastavení manažéra; stav a limity sa zatiaľ meniť nedajú.');
-  add(source,'p','Zdroj údajov: /setup, /agent-readiness, /subscription-calendar a stav pracoviska (/state).');
+  const writes=[];
+  if(appendable || edit.notice)writes.push('Karta mení len zostavu manažérov L0+: rovnaká požiadavka POST /setup s revíziou a request_id ako v Správe manažérov L0+. Nič neodíde pred stlačením „Uložiť zmeny“.');
+  if(changeModel)writes.push('Model tohto účtu mení karta cez K9: náhľad nič nezapisuje, zmena s revíziou a request_id odíde až po stlačení „Schváliť zmenu“.');
+  if(!writes.length)writes.push('Karta sama nič nemení. Poskytovateľa a model meníš v nastavení manažéra; stav a limity sa zatiaľ meniť nedajú.');
+  for(const line of writes)add(source,'p',line);
+  add(source,'p',loaded.k9 ? 'Zdroj údajov: /setup, /agent-readiness, /subscription-calendar, stav pracoviska (/state) a účty K9 (/api-key-account).' :
+    'Zdroj údajov: /setup, /agent-readiness, /subscription-calendar a stav pracoviska (/state).');
 
   const limits=add(body,'section');add(limits,'h3','Limity a ich obnova');
   const windows=Array.isArray(who.agent?.limits) ? who.agent.limits : [];
@@ -393,6 +613,11 @@ async function open(detail){
     layer.addEventListener('cancel',event=>{event.preventDefault();if(nestedEscape){nestedEscape=false;return;}close();});
     layer.addEventListener('close',event=>{if(event.target===layer && !layer.open)close();});
     const card=add(layer,'section');card.className='nx-agent-card';
+    // An open model draft takes the first Escape: it closes without a write and focus returns to "Navrhnúť zmenu"
+    // (the button is aria-expanded, so the handler below leaves this Escape to the card).
+    card.addEventListener('keydown',event=>{
+      if(event.key==='Escape' && !event.isComposing && edit?.model.open){event.preventDefault();modelCancel();}
+    });
     layer.addEventListener('keydown',trapFocus);
     layer.addEventListener('click',event=>{if(event.target===layer)close();});
     // A description, menu or disclosure open inside the card takes the first Escape itself, as in the header; the card
@@ -412,12 +637,20 @@ async function open(detail){
   const run=++sequence;
   const state=typeof hooks.state==='function' ? hooks.state() : null;
   card.setAttribute('aria-busy','true');
-  loaded={detail,state,setup:null,readiness:null,calendar:null};
+  loaded={detail,state,setup:null,readiness:null,calendar:null,k9:null};
   paint(card).focus();
   const [setup,readiness,calendar]=await Promise.all(['/setup','/agent-readiness','/subscription-calendar'].map(read));
   if(run!==sequence || !layer)return;
+  // The K9 list is read only for an agent that names its connection: it is the source of the model of an API-key
+  // account and of its change. Any other answer than 200 leaves the model as it is today.
+  let k9list=null;
+  const connection=identify(detail,state,readiness).agent?.connection_id;
+  if(typeof connection==='string' && connection){
+    try{const answer=await k9({action:'list'});k9list=answer.status===200 ? answer.body : null;}catch{k9list=null;}
+    if(run!==sequence || !layer)return;
+  }
   const kept=focusKey(card);
-  loaded={detail,state:typeof hooks.state==='function' ? hooks.state() : state,setup,readiness,calendar};
+  loaded={detail,state:typeof hooks.state==='function' ? hooks.state() : state,setup,readiness,calendar,k9:k9list};
   const heading=paint(card);
   card.removeAttribute('aria-busy');
   if(!refocus(card,kept))heading.focus();
