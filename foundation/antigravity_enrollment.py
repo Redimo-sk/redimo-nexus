@@ -145,9 +145,11 @@ def route(onboarding,uid,payload,workspace=None,*,host=None):
         if e.args and e.args[0]==1644:return 403,{"error":"personal_scope_required"}
         raise
 
-def owner_http(handler,onboarding,access,workspace,payload):
+def owner_http(handler,onboarding,access,workspace,payload,*,resume_scope=None):
     # Called only after Nexus has applied the same host and owner-session checks as the Codex route.
     if not access or not onboarding:return handler.respond(403,b"{}")
     import json
     code,result=route(onboarding,handler.owner_uid(),payload,workspace)
+    if code == 200 and resume_scope is not None and payload.get("action") == "list":
+        result["resume_scope"] = resume_scope
     return handler.respond(code,json.dumps(result).encode())

@@ -11,6 +11,10 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json
 const signed='Prihlásené v tomto profile. Účet Google je neoverený.';
 const button=(node,name)=>node.getByRole('button',{name,exact:true});
 const key=()=>crypto.randomUUID();
+const reopen=process.argv.includes('--reopen');
+const recovery=reopen || process.argv.includes('--f5');
+const pendingKey='nx-antigravity-pending';
+const loginRequestsKey='nx-antigravity-login-requests';
 async function run(){
  const catalog=JSON.parse(await read('provider-access.json')).providers;
  const method=catalog.antigravity?.methods.find(m=>m.id==='antigravity_personal');
@@ -37,29 +41,40 @@ async function run(){
  const rows=[],launches=[],opens=[],withdrawals=[],checks=[],faults=[],errors=[];
  const ids=['a'.repeat(32),'b'.repeat(32)];
  const session=crypto.randomBytes(32).toString('base64url');
- let mismatch=true,entries=0,probes=0;
+ let mismatch=!reopen,entries=0,probes=0;
+ let scope='a'.repeat(64),fault=null;
+ const enrollments=new Map(),loginRequests=new Map(),writes=[];
  function profile(q){
   if(q.action==='readiness'){
    assert.deepEqual(q,{action:'readiness'});
    probes++;
-   if(probes===1)return {ready:false,reason:'personal_runtime_unavailable'};
-   if(probes===2)return {ready:'true'};
+   if(!recovery && probes===1)return {ready:false,reason:'personal_runtime_unavailable'};
+   if(!recovery && probes===2)return {ready:'true'};
    return {ready:true};
   }
-  if(q.action==='list')return {accounts:rows.filter(r=>r.enrollment==='enrolled')};
+  if(q.action==='list')return {accounts:rows.filter(r=>r.enrollment==='enrolled'),
+   ...(recovery && scope?{resume_scope:scope}:{})};
   if(['enroll','launch_login'].includes(q.action)){
    assert.equal(q.confirm,true);assert.match(q.request_id,/^[0-9a-f-]{36}$/);
+   writes.push(q);
   }
   if(q.action==='enroll'){
+   if(recovery && enrollments.has(q.request_id))return enrollments.get(q.request_id);
    assert.ok(rows.length<2);
    const item={generation:key(),profile_id:key(),connection_id:key(),account_ref:null,account_verified:false,
     external_account_verified:false,enrollment:'enrolled',connected:false,native_status:'unverified',status_label:null,
     enrolled_at:'2026-01-01T10:00:00'};
-   rows.push(item);return item;
+   rows.push(item);enrollments.set(q.request_id,item);return item;
   }
   const i=rows.findIndex(r=>r.generation===q.generation);
   assert.notEqual(i,-1);const row=rows[i],id=ids[i];
   if(q.action==='launch_login'){
+   if(recovery){
+    const prior=loginRequests.get(q.generation);
+    if(prior && prior!==q.request_id)throw Error('replay used a new request ID');
+    loginRequests.set(q.generation,q.request_id);
+    if(fault==='launch_login')return row;
+   }
    launches.push(q);
    const window={id,title:'Antigravity',purpose:'agy_account'};
    if(!ws.windows.some(w=>w.id===id))ws.windows.push(window);
@@ -95,10 +110,18 @@ async function run(){
      if(u.pathname==='/provider'){assert.equal(q.action,'access');return reply(q.provider==='antigravity'?slot:manager);}
      if(u.pathname==='/antigravity-profile'){
       assert.ok(req.headers()['x-nexus-key']===session,'missing owning session');
-      return reply(profile(q));
+      if(fault==='denied' && q.action==='list')return r.fulfill({status:403,json:{}});
+      if(fault==='conflict' && q.action==='launch_login'){
+       assert.equal(q.request_id,loginRequests.get(q.generation));
+       fault=null;
+       return r.fulfill({status:409,json:{error:'personal_attempt_conflict'}});
+      }
+      const result=profile(q);
+      if(q.action===fault){fault=null;return r.abort();}
+      return reply(result);
      }
      if(u.pathname==='/terminal/open'){
-      assert.deepEqual(q,{workspace:ids[opens.length]});assert.equal(q.workspace,ws.active);
+      assert.deepEqual(q,{workspace:reopen?ws.active:ids[opens.length]});assert.equal(q.workspace,ws.active);
       opens.push(q.workspace);
       return reply({window:opens.length.toString(16).padStart(16,'0'),proof:'a'.repeat(43),entry:term+'/terminal/enter'});
      }
@@ -146,7 +169,109 @@ async function run(){
    await button(current,'Overiť stav profilu').click();
    await current.getByText(signed,{exact:true}).waitFor();
   }
+  async function restoreAfterF5(){
+   const resume=button(dialog,'Pokračovať v rozpracovanom pripojení');
+   const before=writes.length;
+   await p.reload();await wizard();await resume.waitFor();
+   assert.equal(writes.length,before,'F5 or opening wizard repeated a write');
+   return resume;
+  }
   try{
+   if(reopen){
+    const stored=()=>p.evaluate(key=>JSON.parse(sessionStorage.getItem(key)),loginRequestsKey);
+    async function closeDrawer(){
+     await dialog.waitFor({state:'detached'});
+     await p.locator('#nx-terminal:not([hidden]) iframe:visible').waitFor();
+     await p.locator('.nx-terminal-tab').click();
+     await p.waitForFunction(()=>document.querySelector('#nx-terminal').hidden);
+    }
+    await wizard();await newProfile.click();await closeDrawer();
+    const first=await stored();
+    assert.deepEqual(first.requests,[{generation:rows[0].generation,connection:rows[0].connection_id,request:launches[0].request_id}]);
+    assert.deepEqual(Object.keys(first.requests[0]).sort(),['connection','generation','request']);
+    assert.equal(await p.evaluate(key=>sessionStorage.getItem(key),pendingKey),null);
+    await wizard();await button(group(0),'Otvoriť prihlásenie').click();await closeDrawer();
+    await p.reload();await wizard();
+    assert.equal(launches.length,2);
+    await button(group(0),'Otvoriť prihlásenie').click();await closeDrawer();
+    assert.deepEqual(launches.map(q=>q.request_id),Array(3).fill(first.requests[0].request));
+    assert.deepEqual(ws.windows.map(w=>w.id),[ids[0]]);
+    await wizard();fault='conflict';await button(group(0),'Otvoriť prihlásenie').click();
+    await dialog.getByText('Prihlásenie tohto profilu sa nedá znovu otvoriť. Over jeho stav alebo ho odpoj.',{exact:true}).waitFor();
+    assert.ok(await newProfile.isEnabled());
+    assert.equal(await p.evaluate(key=>sessionStorage.getItem(key),pendingKey),null);
+    await newProfile.click();await closeDrawer();
+    assert.deepEqual(ws.windows.map(w=>w.id),ids);
+    assert.notEqual(launches.at(-1).request_id,first.requests[0].request);
+    await wizard();await button(group(1),'Overiť stav profilu').click();
+    await group(1).getByText(signed,{exact:true}).waitFor();
+    assert.deepEqual((await stored()).requests,first.requests);
+    await button(group(0),'Odpojiť profil').click();
+    await button(group(0),'Potvrdiť odpojenie').click();
+    await group(0).getByText('Profil je odpojený. Okná sú zatvorené a miestne prihlásenie je odstránené.',{exact:true}).waitFor();
+    assert.equal(await stored(),null);
+    assert.deepEqual(ws.windows.map(w=>w.id),[ids[1]]);
+    assert.deepEqual(faults,[]);assert.deepEqual(errors,[]);
+    console.log('PASS Chrome '+browser.version()+' reopen A before confirmation with and without F5, exact original request, 409 leaves B usable, confirmation and withdrawal clean only the selected binding.');
+    return;
+   }
+   if(recovery){
+    const readPending=()=>p.evaluate(key=>JSON.parse(sessionStorage.getItem(key)),pendingKey);
+    const seedPending=value=>p.evaluate(([key,data])=>sessionStorage.setItem(key,JSON.stringify(data)),[pendingKey,value]);
+    const failed=()=>dialog.getByText('Stav profilu sa nepodarilo overiť. Stlač Obnoviť zoznam profilov.',{exact:true}).waitFor();
+    await wizard();fault='enroll';await newProfile.click();await failed();
+    const first=await readPending();
+    assert.equal(first.action,'enroll');
+    assert.equal(rows.length,1);
+    assert.deepEqual(Object.keys(first).sort(),['action','request','scope','until']);
+    let resume=await restoreAfterF5();
+    fault='launch_login';await resume.click();await failed();
+    assert.equal(writes[0].request_id,writes[1].request_id);
+    const second=await readPending();
+    assert.equal(second.action,'launch_login');
+    assert.equal(second.request,writes[2].request_id);
+    assert.equal(second.generation,rows[0].generation);
+    assert.equal(opens.length,0);
+    assert.deepEqual(Object.keys(second).sort(),['action','connection','generation','request','scope','until']);
+    assert.ok(!JSON.stringify(second).includes(session));
+    resume=await restoreAfterF5();await resume.click();await returnFromTerminal(0);
+    assert.equal(writes[2].request_id,writes[3].request_id);
+    assert.equal(rows.length,1);
+    assert.equal(loginRequests.size,1);
+    assert.equal(await readPending(),null);
+    rows[0].connected=false;
+    for(const [name,value,newScope] of [
+     ['expired',{...first,until:Date.now()-1},scope],
+     ['changed session',{...first,scope:'b'.repeat(64)},scope],
+     ['scope unavailable',first,null],
+     ['wrong connection',{...second,connection:key()},scope],
+     ['wrong generation',{...second,generation:key()},scope],
+     ['malformed',{...first,proof:'a'.repeat(43)},scope],
+    ]){
+     await seedPending(value);scope=newScope;
+     await p.reload();await wizard();
+     await p.waitForFunction(k=>sessionStorage.getItem(k)===null,pendingKey);
+     assert.ok(await button(dialog,'Pokračovať v rozpracovanom pripojení').isHidden(),name);
+     assert.equal(writes.length,4,name);
+     scope='a'.repeat(64);
+    }
+    await seedPending(first);fault='denied';
+    await button(dialog,'Obnoviť zoznam profilov').click();
+    await p.waitForFunction(k=>sessionStorage.getItem(k)===null,pendingKey);
+    assert.equal(writes.length,4);
+    fault=null;
+    await seedPending(second);
+    await restoreAfterF5();
+    await button(group(0),'Odpojiť profil').click();
+    await button(group(0),'Potvrdiť odpojenie').click();
+    await group(0).getByText('Profil je odpojený. Okná sú zatvorené a miestne prihlásenie je odstránené.',{exact:true}).waitFor();
+    assert.equal(await readPending(),null);
+    assert.deepEqual(withdrawals,[0]);
+    assert.equal(writes.length,4);
+    assert.deepEqual(faults,[]);assert.deepEqual(errors,[]);
+    console.log('PASS Chrome '+browser.version()+' F5 after dropped enroll and launch, explicit replay, one profile and window, completion, expiry, scope loss, scope change, mismatched binding, malformed storage, 403 and withdrawal cleanup.');
+    return;
+   }
    await wizard();
    assert.equal(probes,0);
    for(const expected of [1,2]){

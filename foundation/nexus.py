@@ -23,6 +23,7 @@ from distribution_archive import installed_distribution
 from console_assets import ASSET_LINK, public_assets, versioned_html
 import datetime
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -702,7 +703,13 @@ def main():
                     inspection=attachment_reader.route(store,db,self.path,payload)
                     return self.respond(200,json.dumps(inspection).encode())
                 if self.path == "/antigravity-profile":
-                    return antigravity_enrollment.owner_http(self,onboarding,access,terminal.workspace if terminal else None,payload)
+                    resume_scope = None
+                    if self.https() and payload.get("action") == "list":
+                        digest = terminal_access.sha(self.headers.get("X-Nexus-Key", ""))
+                        if terminal_authorized(digest):
+                            resume_scope = hmac.new(terminal.seed, b"antigravity-resume\0" + digest, "sha256").hexdigest()
+                    return antigravity_enrollment.owner_http(self,onboarding,access,terminal.workspace if terminal else None,
+                                                           payload,resume_scope=resume_scope)
                 if self.path == "/codex-profile":
                     if not access or not onboarding:
                         return self.respond(403,b'{}')

@@ -9,6 +9,15 @@ const fragment=location.hash.slice(1);
 const menuFragment=fragment.startsWith('/') ? fragment : '';
 const credential=menuFragment ? '' : fragment;
 let token=sessionStorage.getItem('access') || '';
+const antigravityPendingKey='nx-antigravity-pending';
+const antigravityLoginRequestsKey='nx-antigravity-login-requests';
+function clearAntigravityPending(){
+  try{sessionStorage.removeItem(antigravityPendingKey);}catch{}
+}
+function clearAntigravityRecovery(){
+  clearAntigravityPending();
+  try{sessionStorage.removeItem(antigravityLoginRequestsKey);}catch{}
+}
 const resumeThread=credential ? null : history.state?.managerThread;
 history.replaceState(null, '', '/'+(menuFragment ? '#'+menuFragment : ''));
 let db,agentProjection=null;
@@ -475,6 +484,7 @@ window.addEventListener('pagehide',()=>{
   devicePair.forgetTab();
   if(!personal)return;
   abandonedTab=true;
+  clearAntigravityRecovery();
   if(token)void fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},keepalive:true,
     redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'}).catch(()=>{});
   token='';
@@ -491,6 +501,7 @@ async function finishBrowserPair(session,tabOnly=false) {
   }
   clearLogin();
   devicePair.hide();
+  if(token!==session)clearAntigravityRecovery();
   token=session;
   if(tabOnly){
     sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');
@@ -624,12 +635,14 @@ pairForm.addEventListener('submit',async event=>{
   finally{checkingPair=false;pairForm.querySelector('button').disabled=false;if(!pairScreen.hidden && !pairForm.hidden){pairProof.focus();devicePair.show(true,!verifyingAccess());}}
 });
 async function start(){
+  const previousSession=token;
   if(verifyingAccess() && !credential){await showBrowserPair();return;}
   if(credential.startsWith('ticket=')){
     const response=await fetch('/pair',{method:'POST',headers:{'X-Nexus-Key':credential.slice(7)}});
     if(!response.ok && !token){await showBrowserPair(true);return;}
     if(response.ok){token=(await response.json()).session;sessionStorage.removeItem('nx-browser-session');}
   } else if(/^[A-Za-z0-9_-]{43}$/.test(credential)){token=credential;sessionStorage.removeItem('nx-browser-session');}
+  if(token!==previousSession)clearAntigravityRecovery();
   if(!token){await showBrowserPair();return;}
   sessionStorage.setItem('access',token);
   await verifyRisk();
@@ -1146,6 +1159,7 @@ async function openWorkspace(){
         const result=await fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
           redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'});
         if(!result.ok && result.status!==403)throw Error();
+        clearAntigravityRecovery();
         sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');
         location.replace('/');
       }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}

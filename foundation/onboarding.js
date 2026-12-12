@@ -357,14 +357,16 @@ function showOnboarding(parent,chat,providerKey) {
   // A personal terminal is always addressed by the workspace returned for this profile.
   // Leave credentials and the external account choice entirely in the official client.
   const agyAttempts=new Map();
+  const agyLoginRequests=new Map();
+  let agyLoginScope,agyLoginSession;
   function showAntigravity(method){
     vendorText(controls,'p',method,'guide');
     if((method.app_installed ?? slot.app_installed)!==true || !chat.openAntigravityTerminal){
-      add(controls,'p','Osobný terminál Antigravity zatiaľ nie je pripravený.');
+      add(controls,'p','Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.');
       return;
     }
     const rev=generation,session=token;
-    let stopped=false,busy=false;
+    let stopped=false,busy=false,loaded=false,scope=null,pending=null;
     const live=()=>!stopped && rev===generation && session===token && panel.isConnected &&
       !panel.closest('[hidden]') && (!panel.closest('dialog') || panel.closest('dialog').open);
     stopWatching=()=>{stopped=true;};
@@ -374,14 +376,25 @@ function showOnboarding(parent,chat,providerKey) {
       if(!live())throw Error();
       const res=await fetch('/antigravity-profile',{method:'POST',cache:'no-store',
         headers:{'X-Nexus-Key':session,'Content-Type':'application/json'},body:JSON.stringify(data)});
-      if(res.status===403)throw await ownerAccessError(res);
+      if(res.status===403){
+        if(live()){
+          setPending(null);
+          agyLoginRequests.clear();
+          clearAntigravityRecovery();
+        }
+        throw await ownerAccessError(res);
+      }
       const row=await res.json();
       if(!live())throw Error();
+      if(res.status===409 && data.action==='launch_login' &&
+          ['personal_attempt_conflict','personal_profile_not_pending','window_id_used'].includes(row?.error)){
+        return {loginConflict:true};
+      }
       if(res.status===503 && row?.cleanup_pending===true && data.action==='withdraw' &&
           data.generation===row.generation && row.enrollment==='withdrawn')return row;
       if(!res.ok)throw Error();
       if(data.action==='readiness')return row?.ready===true;
-      if(data.action==='list')return row.accounts;
+      if(data.action==='list')return row;
       if(!valid(row.generation) || !valid(row.connection_id) ||
           (data.generation && row.generation!==data.generation))throw Error();
       return row;
@@ -389,6 +402,81 @@ function showOnboarding(parent,chat,providerKey) {
     const box=add(controls,'fieldset');
     add(box,'legend','Osobné profily Antigravity');
     const profiles=add(box,'div');
+    const lifetime=15*60*1000;
+    let expiryTimer;
+    function syncPending(){
+      resume.hidden=!pending;
+      create.disabled=!loaded || Boolean(pending);
+    }
+    function setPending(value){
+      pending=value;
+      clearTimeout(expiryTimer);
+      if(!value)clearAntigravityPending();
+      else{
+        if(scope){
+          try{sessionStorage.setItem(antigravityPendingKey,JSON.stringify({...value,scope}));}catch{}
+        }
+        expiryTimer=setTimeout(()=>{
+          if(live() && pending===value){setPending(null);return;}
+          try{
+            const saved=JSON.parse(sessionStorage.getItem(antigravityPendingKey));
+            if(saved?.scope===scope && saved.request===value.request && saved.until<=Date.now())clearAntigravityPending();
+          }catch{}
+        },Math.max(0,value.until-Date.now()));
+      }
+      syncPending();
+    }
+    function saveLoginRequests(){
+      try{
+        if(scope && agyLoginRequests.size){
+          sessionStorage.setItem(antigravityLoginRequestsKey,JSON.stringify({scope,requests:[...agyLoginRequests.values()]}));
+        }else sessionStorage.removeItem(antigravityLoginRequestsKey);
+      }catch{}
+    }
+    function restoreLoginRequests(){
+      if(agyLoginSession===session && agyLoginScope===scope)return;
+      agyLoginSession=session;
+      agyLoginScope=scope;
+      agyLoginRequests.clear();
+      try{
+        const saved=JSON.parse(sessionStorage.getItem(antigravityLoginRequestsKey));
+        if(scope && saved?.scope===scope && Array.isArray(saved.requests)){
+          for(const row of saved.requests){
+            if(row && Object.keys(row).sort().join(',')==='connection,generation,request' &&
+                valid(row.connection) && valid(row.generation) && valid(row.request) && !agyLoginRequests.has(row.generation)){
+              agyLoginRequests.set(row.generation,row);
+            }
+          }
+        }
+      }catch{}
+      saveLoginRequests();
+    }
+    function forgetLogin(row){
+      if(agyLoginRequests.get(row.generation)?.connection!==row.connection_id)return;
+      agyLoginRequests.delete(row.generation);
+      saveLoginRequests();
+    }
+    function restore(resumeScope){
+      const nextScope=typeof resumeScope==='string' && /^[a-f0-9]{64}$/.test(resumeScope)?resumeScope:null;
+      if(loaded && nextScope===scope){
+        if(pending && pending.until<=Date.now())setPending(null);
+        return;
+      }
+      scope=nextScope;
+      restoreLoginRequests();
+      let saved;
+      try{saved=JSON.parse(sessionStorage.getItem(antigravityPendingKey));}catch{}
+      const until=saved?.until;
+      const keys=saved && Object.keys(saved).sort().join(',');
+      const enrolling=saved?.action==='enroll' && keys==='action,request,scope,until';
+      const login=saved?.action==='launch_login' && keys==='action,connection,generation,request,scope,until'
+        && valid(saved.generation) && valid(saved.connection);
+      if(scope && scope===saved?.scope && valid(saved.request) && Number.isSafeInteger(until)
+          && until>Date.now() && until<=Date.now()+lifetime && (enrolling || login)){
+        const {scope: _scope,...operation}=saved;
+        setPending(operation);
+      }else setPending(null);
+    }
     async function task(fn){
       if(!live() || busy)return;
       busy=true;box.disabled=true;accountStatus.textContent='';
@@ -400,9 +488,14 @@ function showOnboarding(parent,chat,providerKey) {
       if(!agyAttempts.has(key))agyAttempts.set(key,crypto.randomUUID());
       return agyAttempts.get(key);
     }
-    async function launch(source,row,action){
+    async function launch(source,row,action,requestId){
       const key=action+row.generation;
-      const result=await send({action,generation:row.generation,request_id:attempt(key),confirm:true});
+      const result=await send({action,generation:row.generation,request_id:requestId??attempt(key),confirm:true});
+      if(result.loginConflict){
+        if(pending?.request===requestId)setPending(null);
+        accountStatus.textContent='Prihlásenie tohto profilu sa nedá znovu otvoriť. Over jeho stav alebo ho odpoj.';
+        return;
+      }
       if(!live() || result.enrollment!=='enrolled' || result.connection_id!==row.connection_id ||
           typeof result.workspace_id!=='string' || !/^[a-f0-9]{32}$/.test(result.workspace_id))throw Error();
       const modal=source.closest('dialog.nx-wizard');
@@ -410,7 +503,10 @@ function showOnboarding(parent,chat,providerKey) {
         if(live())accountStatus.textContent='Súkromné okno sa neotvorilo. Stlač Overiť stav profilu a skús to znova.';
         return;
       }
-      if(live() && modal?.open)window.nxAgentWizard.close();
+      if(live()){
+        if(action==='launch_login' && pending?.request===requestId)setPending(null);
+        if(modal?.open)window.nxAgentWizard.close();
+      }
     }
     function paint(node,row){
       node.replaceChildren();
@@ -429,11 +525,14 @@ function showOnboarding(parent,chat,providerKey) {
       state.setAttribute('role','status');
       if(!row.cleanup_pending){
         const open=button(node,signed?'Otvoriť odhlásenie':'Otvoriť prihlásenie',()=>
-          task(()=>launch(open,row,signed?'launch_logout':'launch_login')));
+          task(()=>signed?launch(open,row,'launch_logout'):startLogin(open,row)));
         button(node,'Overiť stav profilu',()=>task(async()=>{
           const next=await send({action:'status',generation:ref});
           if(next.connection_id!==row.connection_id)throw Error();
-          if(next.connected===true)agyAttempts.delete('launch_login'+ref);
+          if(next.connected===true || next.enrollment==='withdrawn'){
+            if(pending?.generation===ref)setPending(null);
+            forgetLogin(next);
+          }
           if(next.native_status==='signed_out')agyAttempts.delete('launch_logout'+ref);
           paint(node,next);node.querySelector('button')?.focus();
         }));
@@ -448,36 +547,101 @@ function showOnboarding(parent,chat,providerKey) {
         button(ask,'Potvrdiť odpojenie',()=>task(async()=>{
           const result=await send({action:'withdraw',generation:ref,confirm:true});
           if(result.enrollment!=='withdrawn' || result.connection_id!==row.connection_id)throw Error();
-          agyAttempts.delete('launch_login'+ref);agyAttempts.delete('launch_logout'+ref);
+          if(pending?.generation===ref)setPending(null);
+          forgetLogin(result);
+          agyAttempts.delete('launch_logout'+ref);
           paint(node,result);
         }));
       });
     }
     async function list(){
       profiles.replaceChildren();
-      const rows=await send({action:'list'});
+      const {accounts:rows,resume_scope}=await send({action:'list'});
       if(!Array.isArray(rows) || rows.some(r=>!valid(r?.generation) || !valid(r?.connection_id)) ||
           ['generation','connection_id'].some(k=>new Set(rows.map(r=>r[k])).size!==rows.length))throw Error();
+      restore(resume_scope);
+      loaded=true;
+      const byGeneration=new Map(rows.filter(r=>r.enrollment==='enrolled' && r.connected!==true)
+        .map(row=>[row.generation,row.connection_id]));
+      let pruned=false;
+      for(const [id,operation] of agyLoginRequests){
+        if(byGeneration.get(id)!==operation.connection){
+          agyLoginRequests.delete(id);
+          pruned=true;
+        }
+      }
+      if(pruned)saveLoginRequests();
+      if(pending?.action==='launch_login'){
+        const remembered=agyLoginRequests.get(pending.generation);
+        if(byGeneration.get(pending.generation)!==pending.connection ||
+            (remembered && remembered.request!==pending.request))setPending(null);
+        else if(!remembered)rememberLogin(pending);
+      }
+      syncPending();
       for(const row of rows)if(row.enrollment==='enrolled')paint(add(profiles,'div'),row);
       if(!profiles.childElementCount)add(profiles,'p','Zatiaľ nemáš osobný profil Antigravity. Stlač Pripojiť nový profil Google.');
       return rows;
     }
     button(box,'Obnoviť zoznam profilov',()=>task(list));
-    const create=button(box,'Pripojiť nový profil Google',()=>task(async()=>{
-      accountStatus.textContent='Overujem pripravenosť súkromného terminálu.';
-      if(!await send({action:'readiness'})){
-        if(live())accountStatus.textContent='Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.';
+    const resume=button(box,'Pokračovať v rozpracovanom pripojení',()=>task(()=>resumePending(resume)));
+    resume.hidden=true;
+    const matches=(row,operation)=>row.generation===operation.generation && row.connection_id===operation.connection
+      && row.enrollment==='enrolled' && row.connected!==true;
+    function rememberLogin({generation,connection,request}){
+      agyLoginRequests.set(generation,{generation,connection,request});
+      saveLoginRequests();
+    }
+    function loginOperation(row,until=Date.now()+lifetime){
+      const remembered=agyLoginRequests.get(row.generation);
+      const request=remembered?.connection===row.connection_id?remembered.request:crypto.randomUUID();
+      const operation={action:'launch_login',request,until,generation:row.generation,connection:row.connection_id};
+      rememberLogin(operation);
+      return operation;
+    }
+    async function startLogin(source,row){
+      if(pending){
+        if(matches(row,pending))await resumePending(resume);
+        else accountStatus.textContent='Najprv dokonči rozpracované pripojenie.';
         return;
       }
-      accountStatus.textContent='';
-      const row=await send({action:'enroll',request_id:attempt('enroll'),confirm:true});
+      const operation=loginOperation(row);
+      setPending(operation);
+      await launch(source,row,'launch_login',operation.request);
+    }
+    async function ready(){
+      accountStatus.textContent='Overujem pripravenosť súkromného terminálu.';
+      const available=await send({action:'readiness'});
+      accountStatus.textContent=available?'':'Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.';
+      return available;
+    }
+    async function enroll(source,operation){
+      if(pending!==operation || operation.until<=Date.now())return;
+      const row=await send({action:'enroll',request_id:operation.request,confirm:true});
       if(row.enrollment!=='enrolled')throw Error();
-      agyAttempts.delete('enroll');
-      const fresh=(await list()).find(r=>r.generation===row.generation &&
-        r.connection_id===row.connection_id && r.enrollment==='enrolled');
-      if(!fresh)throw Error();
-      if(!fresh.connected)await launch(create,fresh,'launch_login');
+      if(pending!==operation || operation.until<=Date.now())return;
+      const next=loginOperation(row,operation.until);
+      setPending(next);
+      const fresh=(await list()).find(r=>matches(r,next));
+      if(!fresh || pending!==next)throw Error();
+      await launch(source,fresh,'launch_login',next.request);
+    }
+    async function resumePending(source){
+      const previous=pending;
+      const rows=await list();
+      if(!previous || previous!==pending || previous.until<=Date.now())return;
+      if(previous.action==='enroll'){
+        if(await ready())await enroll(source,previous);
+      }
+      else await launch(source,rows.find(r=>matches(r,previous)),'launch_login',previous.request);
+    }
+    const create=button(box,'Pripojiť nový profil Google',()=>task(async()=>{
+      if(!loaded || pending)return;
+      if(!await ready())return;
+      const operation={action:'enroll',request:crypto.randomUUID(),until:Date.now()+lifetime};
+      setPending(operation);
+      await enroll(resume,operation);
     }));
+    syncPending();
     queueMicrotask(()=>task(list));
   }
 
