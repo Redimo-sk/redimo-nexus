@@ -765,7 +765,7 @@
   "kind": "expand",
   "sha256": "6f4403b345a7e173ed8e9c3f6034b35fc73722901492e67c63899fea53644151",
   "rerunnable": true,
-  "rollback": "Forward-only expand. Restore the previous application (R6c): the B1 launcher then records no measurement of its own, opens no run and a bot runs only after a measurement of the console's native Grok session; R6c charges runs with b1_bot_usage_record (0089) as before. Nothing is removed (No-Delete): the table b1_bot_run with its rows and its data_class row, the procedures b1_grok_window, b1_bot_run_open, b1_bot_run_end, b1_bot_run_close and b1_bot_runs_open, their EXECUTE grants to nexus-grok-nexus and the recorded measurements stay; R6c does not use them. No existing table, column, row or grant is changed by 0090."
+  "rollback": "Forward-only expand. Restore the previous application (R6c): the B1 launcher then records no measurement of its own, opens no run and a bot runs only after a measurement of the console's native Grok session; R6c charges runs with b1_bot_usage_record (0089) as before. Nothing is removed (No-Delete): the tables b1_bot_run and b1_bot_run_audit with their rows and their data_class rows, the procedures b1_grok_window, b1_bot_run_open, b1_bot_run_proc, b1_bot_run_stuck, b1_bot_run_end, b1_bot_run_close and b1_bot_runs_open, their EXECUTE grants to nexus-grok-nexus and the recorded measurements stay; R6c does not use them. No existing table, column, row or grant is changed by 0090."
  },
  {
   "id": "0093",
