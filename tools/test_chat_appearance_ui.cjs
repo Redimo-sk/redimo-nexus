@@ -10,6 +10,9 @@ const baseline=process.argv.includes('--before');
 const output=process.env.CHAT_UI_EVIDENCE;
 const origin='https://owner.invalid';
 const b=(value)=>Math.round(value*10)/10;
+// N4 2001330: every wait ends on a state of the page (a condition in the DOM, polled frame by frame). The ceiling only
+// bounds a page that never gets there, so a busy machine (load 20-28 in skusky-01) slows the run instead of failing it.
+const STATE_MS=30000;
 const slots=['Codex','Claude','Grok'].map(name=>({provider_key:name.toLowerCase(),display_name:name,modes:[]}));
 const conversation=id=>({id,kind:'chat',name:id===17?'Prvý rozhovor':'Projektový rozhovor',detail:'',archived:false,recipients:slots.slice(0,2)});
 const teamText='Podklad je skontrolovaný.';
@@ -41,7 +44,18 @@ async function check(browser,width,forced){
     colorScheme:width===390?'light':'dark',forcedColors:forced?'active':'none',serviceWorkers:'block'});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  page.setDefaultTimeout(7500);
+  page.setDefaultTimeout(STATE_MS);
+  // Reads a value until it is accepted, one animation frame apart (no fixed pause); fails with the last value read.
+  async function until(read,ok,message){
+    const deadline=Date.now()+STATE_MS;
+    for(;;){
+      const value=await read();
+      if(ok(value))return value;
+      if(Date.now()>deadline)assert.fail(message+': '+JSON.stringify(value));
+      await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>done())));
+    }
+  }
+  const holds=(locator,check,message,arg)=>until(()=>locator.evaluate(check,arg),value=>value===true,message);
   await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
   await page.route('**/*',async r=>{
     const url=new URL(r.request().url());
@@ -87,18 +101,20 @@ async function check(browser,width,forced){
     if(!baseline)assert.ok(metrics.menuGap>=6 && metrics.menuGap<=8);
     await nav.hover();
     const tip=nav.locator('.nx-tip');
-    assert.ok(await tip.evaluate(el=>{const r=el.getBoundingClientRect();return getComputedStyle(el).opacity==='1' && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+    await holds(tip,el=>{const r=el.getBoundingClientRect();return getComputedStyle(el).opacity==='1' && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));},
+      'menu tip not shown on hover');
     if(!baseline)await capture('menu-hover');
     await page.keyboard.press('Escape');
     await page.mouse.move(0,0);
     if(!baseline){
       await nav.focus();await nav.press('End');
       const focused=page.locator('#nx-level2 a:focus-visible');
-      assert.ok(await focused.locator('.nx-tip').evaluate(el=>{
+      await holds(focused.locator('.nx-tip'),el=>{
         const r=el.getBoundingClientRect();
         return getComputedStyle(el).opacity==='1' && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-      }));
-      assert.equal(metrics.menuGap,b(await nav.evaluate(el=>el.getBoundingClientRect().top-document.querySelector('header').getBoundingClientRect().bottom)));
+      },'menu tip not shown on focus');
+      await until(async()=>b(await nav.evaluate(el=>el.getBoundingClientRect().top-document.querySelector('header').getBoundingClientRect().bottom)),
+        gap=>gap===metrics.menuGap,'menu gap changed on focus (expected '+metrics.menuGap+')');
       await capture('menu-focus');await focused.press('Escape');
     }
     if(baseline){await capture('chat');return metrics;}
@@ -167,8 +183,9 @@ async function check(browser,width,forced){
     // Owner's request of 7. 12.: no heading over the addressees; the state of delivery is a mark above the name of
     // each addressee, one, two to three or all of them, each with its own state, read without opening anything.
     const trio=page.locator('[data-event-id="m5"]');
-    await trio.scrollIntoViewIfNeeded();
+    // The state first: the message is re-rendered until its targets arrive, and only a settled element scrolls.
     await trio.locator('.nx-recipient[data-provider=codex][data-state=approval]').waitFor();
+    await trio.scrollIntoViewIfNeeded();
     assert.equal(await page.getByText('Adresáti zadania').count(),0);
     assert.equal(await page.locator('.first-transcript .nx-team-review > summary:visible').count(),0);
     const marks=await page.locator('.first-transcript .first-entry[data-speaker=owner] .nx-recipient').evaluateAll(chips=>chips.map(chip=>{
@@ -229,9 +246,10 @@ async function check(browser,width,forced){
     await page.waitForFunction(()=>document.querySelector('[data-event-id="m1"] rd-recipient-list > [data-rd-recipient-detail]')?.matches(':popover-open'));
     const whole=await single.evaluate(chip=>chip.querySelector('.rd-recipient-name').textContent+' · '+chip.querySelector('.rd-state-label').textContent);
     assert.equal(await detail.textContent(),whole);
-    assert.ok(await detail.evaluate(tip=>{const r=tip.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;}));
+    await holds(detail,tip=>{const r=tip.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;},
+      'detail outside the window');
     await page.keyboard.press('Escape');
-    assert.ok(!(await detail.evaluate(tip=>tip.matches(':popover-open'))));
+    await holds(detail,tip=>!tip.matches(':popover-open'),'detail kept open after Escape');
     assert.ok(await single.evaluate(chip=>chip===document.activeElement));
     // The mouse asks for the words the same way.
     await single.evaluate(chip=>chip.blur());
@@ -250,10 +268,10 @@ async function check(browser,width,forced){
     // On a narrow screen Tab brings the next address into view inside its own scrolling cell.
     await opener.focus();await opener.press('Tab');
     const next=trio.locator('button.nx-recipient[data-provider=claude]');
-    assert.ok(await next.evaluate(button=>{
+    await holds(next,button=>{
       const rect=button.getBoundingClientRect(),cell=button.closest('.nx-message-address').getBoundingClientRect();
       return document.activeElement===button && rect.left>=cell.left-1 && rect.right<=cell.right+1;
-    }));
+    },'Tab did not bring the next address into view');
     await opener.focus();await opener.press('Enter');
     await steps.getByRole('button',{name:'Náhľad pre manažéra'}).waitFor();
     await steps.getByText('Agent odpovedal').waitFor();
@@ -262,8 +280,8 @@ async function check(browser,width,forced){
     for(const who of ['codex','claude','grok'])assert.equal(await trio.locator('button.nx-recipient[data-provider='+who+']').getAttribute('aria-expanded'),'true');
     assert.ok(await opener.evaluate(node=>node===document.activeElement));
     await opener.press('Enter');
-    assert.equal(await opener.getAttribute('aria-expanded'),'false');
-    assert.equal(await steps.getByRole('button').count(),0);
+    await until(()=>opener.getAttribute('aria-expanded'),value=>value==='false','steps not closed');
+    await until(()=>steps.getByRole('button').count(),count=>count===0,'buttons of closed steps still offered');
     assert.equal(await page.getByText(dualMessage.manager_delivery.reply,{exact:true}).count(),1);
     const saved=page.locator('[data-event-id="reply-1"]');
     metrics.owner=await sides(page.locator('[data-event-id="m1"]'),OWNER_AT);metrics.reply=await sides(saved,null);
