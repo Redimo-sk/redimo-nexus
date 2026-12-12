@@ -46,6 +46,11 @@ def probe():
     except (ValueError,UnicodeError):return False
     return successful_usage(obj)
 
+def pinned_version_runs():
+    pin=json.loads(Path("/nexus/antigravity-package.json").read_bytes())["version"]
+    result=sp.run([BIN,"--version"],stdin=NULL,stdout=sp.PIPE,stderr=NULL,timeout=25,check=False)
+    return result.returncode==0 and result.stdout.strip()==pin.encode("ascii")
+
 def main(mode):
     os.umask(0o077)
     for path in (".config",".cache",".local",".local/share",".local/state","work"):
@@ -77,7 +82,7 @@ def main(mode):
             return 0 if sp.run([BIN,"--log-file","/dev/null","--include-default-customizations=false"]).returncode==0 and items()==0 else 25
         if mode=="probe":return 0 if before>0 and probe() else 26
         if mode=="signed_out":return 0 if before==0 and not probe() else 27
-        if mode=="empty":return 0 if before==0 else 28
+        if mode=="empty":return 0 if before==0 and pinned_version_runs() else 28
         return 2
     finally:
         bus.terminate()

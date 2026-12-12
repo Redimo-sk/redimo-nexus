@@ -38,7 +38,8 @@ def request(op,**value):
 def client(sockpath,msg,fd=None):
     # The systemd listener and its enclosing directory are root-owned. Ordinary PTYs cannot impersonate it.
     with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as s:
-        s.settimeout(670 if fd is not None else 20);s.connect(sockpath)
+        timeout=670 if fd is not None else 60 if msg.get("op")=="ready" else 20
+        s.settimeout(timeout);s.connect(sockpath)
         if peer(s)!=0:raise Unavailable()
         anc=[] if fd is None else [(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[fd]))]
         s.sendmsg([json.dumps(msg).encode("ascii")],anc)
