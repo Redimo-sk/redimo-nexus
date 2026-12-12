@@ -18,7 +18,8 @@ the manager launcher reads the head of its connection's queue; nothing outside N
 4. the bot process (grok_nexus_bot.py) under the holder's uid: no capabilities, no groups, no new privileges, an
    empty bounding set; its first stdin line is its own profile. Its tool calls come back over its own pipe and go to
    the gateway with this bot's grant only, so a bot can never use another bot's grant, even under the same uid;
-5. after it ends, the measured usage around the run is recorded (b1_bot_usage_record).
+5. the run is recorded before the process starts (b1_bot_run_open) and charged once after it ends and a
+   measurement follows (b1_bot_run_close); a run left open is charged by the next cycle (settle).
 The launcher measures Grok itself (0090): before an admission whose newest measurement is older than a minute, and
 after each run, one short measuring run of the same bot program under the holder's uid reads the holder's included
 usage (the bots' own Grok profile under its lock, billing request only) and records it (b1_grok_window). Measuring
@@ -58,6 +59,7 @@ RUN_SECONDS = 900
 MEASURE_FRESH_SECONDS = 60   # measure before an admission whose newest measurement is older
 MEASURE_RETRY_SECONDS = 60   # after a failed reading the next one waits this long (not after a run)
 MEASURE_RUN_SECONDS = 45     # grok_billing.read itself gives up after 20 s
+MEASURE_AGE_MS = 120000      # a reading older than this (or from the future) is not recorded; b1_grok_window agrees
 ANNOUNCE_SECONDS = 30
 LINE_LIMIT = 256 * 1024
 # A bot's own provider conversation: a stable UUID per identity (never the manager's connection).
@@ -129,7 +131,7 @@ def gateway(request, path=None, timeout=60):
 
 
 class Database:
-    """The launcher's own unix_socket account: EXECUTE on the five b1_* procedures only."""
+    """The launcher's own unix_socket account: EXECUTE on its b1_* procedures only (0089 and 0090)."""
 
     def __init__(self, socket_path=DB_SOCKET, user=ACCOUNT):
         self.socket_path, self.user = socket_path, user
@@ -234,6 +236,8 @@ class Launcher:
 
     def cycle(self):
         """One pass over the queue. True when a bot ran (look again soon)."""
+        if not self.settle():
+            return False   # an earlier run is not charged yet: no new run until it is (fail closed)
         live = {c["identita_id"]: c for c in self.gw({"op": "zoznam"})["pripojenia"]}
         rows = self.db.call("CALL b1_bot_queue()")
         known = {(r["identity_id"], r["connection_id"], r["generation"]) for r in rows}
@@ -260,10 +264,12 @@ class Launcher:
             except VariantError as problem:
                 log("bot_waits", agent=r["agent_key"], code=problem.code)
                 continue
-            admission =self.db.call("CALL b1_bot_admission(%s)", (r["identity_id"],))[0]
-            if ((admission["allowed"] or admission["code"] == "bez_merania") and stale(admission.get("measured_at"))
-                    and self.measure()):
-                admission = self.db.call("CALL b1_bot_admission(%s)", (r["identity_id"],))[0]
+            admission = self.admission(r)
+            if admission is not None and ((admission["allowed"] or admission["code"] == "bez_merania")
+                                          and stale(admission.get("measured_at")) and self.measure()):
+                admission = self.admission(r)
+            if admission is None:
+                continue
             if not admission["allowed"]:
                 log("bot_waits", agent=r["agent_key"], code=admission["code"])
                 continue
@@ -274,21 +280,67 @@ class Launcher:
             return True
         return False
 
+    def admission(self, r):
+        """The admission row of a queued bot, or None (fail closed): a database outage or not exactly one row leaves the
+        bot waiting with a code, never an exception out of the cycle."""
+        try:
+            rows = self.db.call("CALL b1_bot_admission(%s)", (r["identity_id"],))
+        except Exception as problem:
+            log("bot_waits", agent=r["agent_key"], code="prijatie_" + type(problem).__name__)
+            return None
+        if len(rows) != 1 or not isinstance(rows[0], dict):
+            log("bot_waits", agent=r["agent_key"], code="prijatie_riadky")
+            return None
+        return rows[0]
+
+    # Charge invariant (R7 0090 bod 1, decided by the architect): no lock spans measurement - run - measurement, so the
+    # console's Grok manager is never blocked for minutes. Usage in one window only grows, so the charge after - before
+    # is >= the bot's own usage: an error only ever goes up, and a run with another source's measurement inside it is
+    # marked overlap. On a window change the charge is the new window's whole usage (never negative, never less than the
+    # bot's usage in it). b1_bot_run_close computes it; b1_grok_window refuses older and regressive readings.
+
+    def settle(self):
+        """Charge the runs left open (a launcher stopped during a run or a measurement after it failed). True when none
+        is left. A run without an end gets it now (its process is gone with the old launcher); after a reading the
+        newest valid measurement charges it (b1_bot_run_close; without one the run stays open and no bot starts)."""
+        try:
+            rows = self.db.call("CALL b1_bot_runs_open()")
+            if not rows:
+                return True
+            for row in rows:
+                if not row["ended"]:
+                    self.db.call("CALL b1_bot_run_end(%s,%s)", (row["run_id"], 0))
+        except Exception as problem:
+            log("bot_usage_unrecorded", code=type(problem).__name__)
+            return False
+        self.measure()   # a reading after the runs ended; the close takes the newest valid measurement
+        return all([self.close_run(row["run_id"]) for row in rows])
+
+    def close_run(self, run_id):
+        """Charge one ended run (once); False leaves it open for settle()."""
+        try:
+            self.db.call("CALL b1_bot_run_close(%s)", (run_id,))
+            return True
+        except Exception as problem:
+            log("bot_usage_unrecorded", code=type(problem).__name__)
+            return False
+
     def measure(self):
         """One measuring run under the holder's uid; True when a measurement was recorded.
 
-        Only between bot runs (this launcher runs one child at a time) and under the bots' profile lock in the child.
-        The log gets the result and its time only; a failure records nothing."""
+        Only between bot runs (this launcher runs one child at a time) and under the bots' profile lock in the child,
+        which also takes the observation time there. The log gets the result and its time only; a failure records
+        nothing and the next reading waits MEASURE_RETRY_SECONDS (a run's own measurement after it does not wait)."""
         now = time.monotonic()
         if now < self.measure_after:
             return False
         self.measure_after = now + MEASURE_RETRY_SECONDS
         env = dict(launcher.ENV_KEEP, HOME=self.entry.pw_dir, USER=self.entry.pw_name, LOGNAME=self.entry.pw_name)
-        child = launcher.spawn(self.entry, self.runner, env)
-        child.nexus_buffer = b""
-        deadline = time.monotonic() + MEASURE_RUN_SECONDS
-        window, code = None, "meranie_odpoved"
+        child, window, code = None, None, "meranie_odpoved"
         try:
+            child = launcher.spawn(self.entry, self.runner, env)
+            child.nexus_buffer = b""
+            deadline = time.monotonic() + MEASURE_RUN_SECONDS
             send(child, {"meranie": True, "conversation": str(uuid.uuid5(CONVERSATION_NS, "meranie")),
                          "model": {"account": self.grok["account"], "owner_state": self.grok["owner_state"]}}, deadline)
             while True:
@@ -302,18 +354,16 @@ class Launcher:
                     code = str(end.get("kod") or "ok") if isinstance(end, dict) else "ok"
                     break
         except (TimeoutError, EOFError, ValueError, OSError) as problem:
-            window, code = None, child_code(child, problem)
+            window, code = None, child_code(child, problem) if child is not None else "meranie_spustenie"
         finally:
-            launcher.stop(child)
-        observed = datetime.now(timezone.utc).replace(tzinfo=None)
-        used = window.get("used_pct") if isinstance(window, dict) else None
-        reset = window.get("resets_at") if isinstance(window, dict) else None
-        if code != "ok" or type(used) not in (int, float) or not 0 <= used <= 100 or type(reset) is not int:
+            stop(child)
+        sample = reading(window) if code == "ok" else None
+        if sample is None:
             log("grok_measure_failed", code=code if code != "ok" else "meranie_odpoved")
             return False
+        used, reset, observed = sample
         try:
-            self.db.call("CALL b1_grok_window(%s,%s,%s)",
-                         (used, datetime.fromtimestamp(reset, timezone.utc).replace(tzinfo=None), observed))
+            self.db.call("CALL b1_grok_window(%s,%s,%s)", (used, reset, observed))
         except Exception as problem:
             log("grok_measure_unrecorded", code=type(problem).__name__)
             return False
@@ -326,16 +376,23 @@ class Launcher:
             log("bot_no_profile", agent=r["agent_key"])
             return
         token = self.gw({"op": "grant", "pripojenie": cid, "generacia": gen})["token"]
-        started = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
         self.db.call("CALL b1_bot_profile_loaded(%s,%s,%s,%s,%s)", (aid, r["profile_version"], r["profile_sha256"], cid, gen))
+        # The run is recorded before its process starts: if this launcher stops before the charge, the next one
+        # charges it (settle). Without the record no bot process starts.
+        run_id = uuid.uuid4().hex
+        try:
+            self.db.call("CALL b1_bot_run_open(%s,%s,%s,%s)", (run_id, aid, admission["resets_at"], admission["used_pct"]))
+        except Exception as problem:
+            log("bot_waits", agent=r["agent_key"], code="beh_" + type(problem).__name__)
+            return
         env = dict(launcher.ENV_KEEP, HOME=self.entry.pw_dir, USER=self.entry.pw_name, LOGNAME=self.entry.pw_name)
-        child = launcher.spawn(self.entry, self.runner, env)
-        child.nexus_buffer = b""
-        turns, outcome = 0, "ok"
+        child, turns, outcome = None, 0, "ok"
         deadline = time.monotonic() + RUN_SECONDS
         log("bot_started", agent=r["agent_key"], connection=cid, generation=gen, profile=r["profile_version"],
             direct_only=bool(admission["direct_only"]))
         try:
+            child = launcher.spawn(self.entry, self.runner, env)
+            child.nexus_buffer = b""
             send(child, {"identita": r["agent_key"], "conversation": str(uuid.uuid5(CONVERSATION_NS, aid)),
                          "profil": {"version": r["profile_version"], "sha256": r["profile_sha256"], "role": r["role_text"],
                                     "instructions": r["instructions"]},
@@ -365,17 +422,18 @@ class Launcher:
                         outcome = problem.code
         except (TimeoutError, EOFError, ValueError, OSError) as problem:
             # why the bot ended early (doplnok 3): its own code line, exception name or exit status, never its text
-            outcome = child_code(child, problem)
+            outcome = child_code(child, problem) if child is not None else "bot_spustenie"
         finally:
-            launcher.stop(child)
+            stop(child)
             token = None
-        self.measure_after = 0.0
-        self.measure()   # the usage after the run; without it the record charges nothing (b1_bot_usage_record)
         try:
-            self.db.call("CALL b1_bot_usage_record(%s,%s,%s,%s,%s)",
-                         (aid, admission["resets_at"], admission["used_pct"], started, max(0, min(int(turns), 1000))))
-        except Exception as problem:   # the run happened; the next admission sees the measurement anyway
+            self.db.call("CALL b1_bot_run_end(%s,%s)", (run_id, max(0, min(int(turns), 1000))))
+        except Exception as problem:   # the run stays open without an end; settle() ends and charges it
             log("bot_usage_unrecorded", agent=r["agent_key"], code=type(problem).__name__)
+        else:
+            self.measure_after = 0.0
+            self.measure()   # the usage after the run
+            self.close_run(run_id)   # refused without any valid measurement: settle() charges it later
         log("bot_finished", agent=r["agent_key"], connection=cid, answers=turns, code=outcome)
         if outcome == "ok":
             self.backoff.pop(aid, None)
@@ -383,6 +441,36 @@ class Launcher:
             # a failed run does not wake the bot again at once: 60 s, doubling up to 15 min
             failures = self.backoff.get(aid, (0, 0))[1] + 1
             self.backoff[aid] = (time.monotonic() + min(60 * 2 ** (failures - 1), 900), failures)
+
+
+def stop(child):
+    """Stop a child process if one was started; a failure to stop never skips the charge of the run."""
+    if child is None:
+        return
+    try:
+        launcher.stop(child)
+    except Exception as problem:
+        log("child_stop_failed", code=type(problem).__name__)
+
+
+def reading(window):
+    """(used_pct, resets_at, observed) of a measuring run's answer, or None.
+
+    The observation time (measured_ms) is taken by the child right after the billing request, under the profile lock;
+    it must be at most MEASURE_AGE_MS old and not in the future. Types are exact: no bool, no string numbers."""
+    if not isinstance(window, dict) or set(window) != {"used_pct", "resets_at", "measured_ms"}:
+        return None
+    used, reset, at = window["used_pct"], window["resets_at"], window["measured_ms"]
+    now_ms = int(time.time() * 1000)
+    if (type(used) not in (int, float) or not 0 <= used <= 100 or type(reset) is not int or type(at) is not int
+            or not now_ms - MEASURE_AGE_MS <= at <= now_ms + 1000):
+        return None
+    try:
+        reset_at = datetime.fromtimestamp(reset, timezone.utc).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        return None
+    observed = datetime.fromtimestamp(min(at, now_ms) / 1000, timezone.utc).replace(tzinfo=None)
+    return used, reset_at, observed
 
 
 def stale(measured_at):

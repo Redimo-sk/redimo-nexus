@@ -58,14 +58,21 @@ def odpovedz(setup, prompt):
 
 
 def meraj(setup):
-    """{"used_pct": 0-100, "resets_at": epoch seconds} of the holder's included Grok usage, or Failure(code)."""
+    """{"used_pct": 0-100, "resets_at": epoch seconds, "measured_ms": epoch ms} of the holder's included Grok usage,
+    or Failure(code). The observation time is taken right after the billing request, still under the profile lock,
+    so a later reading of another process can never look older than this one (R7 0090)."""
+    import time
     import grok_billing
     app = _application(setup)
     try:
         with app.locked_profile():
             window = grok_billing.read(app.profile)
+            measured_ms = int(time.time() * 1000)
     except Exception:
         raise Failure("meranie_zlyhalo") from None
     if not isinstance(window, dict):
         raise Failure("meranie_bez_okna")
-    return {"used_pct": window["used_pct"], "resets_at": window["resets_at"]}
+    used, reset = window.get("used_pct"), window.get("resets_at")
+    if type(used) not in (int, float) or not 0 <= used <= 100 or type(reset) is not int:
+        raise Failure("meranie_bez_okna")
+    return {"used_pct": used, "resets_at": reset, "measured_ms": measured_ms}

@@ -582,6 +582,54 @@ class BotProcess(unittest.TestCase):
         self.assertEqual(runner.serve(link), (0, "ok"))
         self.assertIn(("hub_ack", {"bot": "nexus", "message_id": "msg_a"}), link.calls)
 
+    def test_real_meraj_checks_the_billing_answer_and_takes_the_time_under_the_lock(self):
+        # R7 0090 (5): the real meraj with a stubbed billing read; the time is taken inside the profile lock (2)
+        import contextlib
+        import grok_billing
+        held = []
+
+        @contextlib.contextmanager
+        def lock():
+            held.append("in")
+            yield
+            held.append("out")
+        app = SimpleNamespace(profile="/p", locked_profile=lock)
+
+        def read_inside(answer):
+            def read(profile):
+                self.assertEqual((profile, held), ("/p", ["in"]))
+                return answer
+            return read
+        cases = [({"kind": "credits", "used_pct": 12.5, "resets_at": 1900000000, "source": "device_app"}, None),
+                 ({"used_pct": 12.5}, "meranie_bez_okna"), ({"resets_at": 1900000000}, "meranie_bez_okna"),
+                 ({"used_pct": "12.5", "resets_at": 1900000000}, "meranie_bez_okna"),
+                 ({"used_pct": True, "resets_at": 1900000000}, "meranie_bez_okna"),
+                 ({"used_pct": 101, "resets_at": 1900000000}, "meranie_bez_okna"),
+                 ({"used_pct": 12.5, "resets_at": 1.9e9}, "meranie_bez_okna"), (None, "meranie_bez_okna")]
+        for answer, code in cases:
+            held.clear()
+            with mock.patch.object(runner.model, "_application", lambda setup: app), \
+                    mock.patch.object(grok_billing, "read", read_inside(answer)):
+                if code is None:
+                    before = int(time.time() * 1000)
+                    got = runner.model.meraj({})
+                    self.assertEqual((got["used_pct"], got["resets_at"]), (12.5, 1900000000))
+                    self.assertTrue(before <= got["measured_ms"] <= int(time.time() * 1000))
+                    self.assertEqual(set(got), {"used_pct", "resets_at", "measured_ms"})
+                else:
+                    with self.assertRaises(runner.model.Failure) as caught:
+                        runner.model.meraj({})
+                    self.assertEqual(str(caught.exception), code, answer)
+            self.assertEqual(held, ["in", "out"])
+
+        def broken(profile):
+            raise OSError("x")
+        with mock.patch.object(runner.model, "_application", lambda setup: app), \
+                mock.patch.object(grok_billing, "read", broken):
+            with self.assertRaises(runner.model.Failure) as caught:
+                runner.model.meraj({})
+        self.assertEqual(str(caught.exception), "meranie_zlyhalo")
+
     def test_measuring_run_writes_only_the_measurement_and_uses_no_tool(self):
         with mock.patch.object(runner.model, "meraj", lambda setup: {"used_pct": 7.5, "resets_at": 1900000000}):
             link = FakeLink({"meranie": True, "model": {"account": 1, "owner_state": "/x"}}, [])
@@ -617,8 +665,14 @@ class FakeDb:
         if sql.startswith("CALL b1_bot_admission"):
             answer = self.admission[args[0]]
             if isinstance(answer, list):
-                return [answer.pop(0) if len(answer) > 1 else answer[0]]
-            return [answer]
+                answer = answer.pop(0) if len(answer) > 1 else answer[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return [] if answer is None else [answer]
+        if sql.startswith("CALL b1_bot_runs_open"):
+            return list(getattr(self, "open_runs", []))
+        if sql.startswith("CALL b1_bot_run_close") and getattr(self, "close_fails", False):
+            raise RuntimeError("bez_merania")
         return []
 
 
@@ -640,7 +694,7 @@ STUB = ("import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.
         "runpy.run_path(script,run_name='__main__')")
 # 0090: the measuring run answers 12.5 % with a reset in a day (the model boundary's meraj replaced, as odpovedz)
 STUB_MEASURE = STUB.replace("def _meraj(setup):\n    raise m.Failure('meranie_qa')\n",
-                            "import time\ndef _meraj(setup):\n    return {'used_pct':12.5,'resets_at':int(time.time())+86400}\n")
+                            "import time\ndef _meraj(setup):\n    return {'used_pct':12.5,'resets_at':int(time.time())+86400,'measured_ms':int(time.time()*1000)}\n")
 
 
 class LauncherB1(unittest.TestCase):
@@ -718,9 +772,12 @@ class LauncherB1(unittest.TestCase):
                    if r.get("op") == "nastroj" and r["nazov"] == "hub_reply"]
         self.assertEqual(sorted(replies), [("con_00000000000000a1", "msg_a", "Odpoveď iris"),
                                            ("con_00000000000000b1", "msg_b", "Odpoveď grok-bot")])
-        usage = [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_usage_record")]
-        self.assertEqual(sorted(a[0] for a in usage), ["idt_a", "idt_b"])
-        self.assertTrue(all(a[4] == 1 for a in usage))
+        # each run is opened for its own bot and ended with its own answers (R7 0090: b1_bot_run instead of usage_record)
+        opened = {args[0]: args[1] for sql, args in self.db.calls if sql.startswith("CALL b1_bot_run_open")}
+        ended = {args[0]: args[1] for sql, args in self.db.calls if sql.startswith("CALL b1_bot_run_end")}
+        self.assertEqual(sorted(opened.values()), ["idt_a", "idt_b"])
+        self.assertEqual(ended, {rid: 1 for rid in opened})
+        self.assertFalse(any(sql.startswith("CALL b1_bot_usage_record") for sql, _ in self.db.calls))
         loaded = [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_profile_loaded")]
         self.assertEqual(sorted((a[0], a[1], a[2]) for a in loaded), [("idt_a", 1, PROFILE["sha256"]), ("idt_b", 1, PROFILE["sha256"])])
 
@@ -806,8 +863,13 @@ class LauncherB1(unittest.TestCase):
                          {"idt_a": [admitted(False, code="bez_merania"), admitted()]}, gw, stub=STUB_MEASURE)
         self.assertTrue(work.cycle())
         names = [sql.split("(")[0] for sql, _ in self.db.calls]
-        self.assertEqual(names, ["CALL b1_bot_queue", "CALL b1_bot_admission", "CALL b1_grok_window", "CALL b1_bot_admission",
-                                 "CALL b1_bot_profile_loaded", "CALL b1_grok_window", "CALL b1_bot_usage_record"])
+        self.assertEqual(names, ["CALL b1_bot_runs_open", "CALL b1_bot_queue", "CALL b1_bot_admission", "CALL b1_grok_window",
+                                 "CALL b1_bot_admission", "CALL b1_bot_profile_loaded", "CALL b1_bot_run_open",
+                                 "CALL b1_bot_run_end", "CALL b1_grok_window", "CALL b1_bot_run_close"])
+        run_ids = {args[0] for sql, args in self.db.calls if sql.startswith(("CALL b1_bot_run_open", "CALL b1_bot_run_end",
+                                                                              "CALL b1_bot_run_close"))}
+        self.assertEqual(len(run_ids), 1)
+        self.assertRegex(run_ids.pop(), r"^[0-9a-f]{32}$")
         from datetime import datetime, timezone
         for sql, args in self.db.calls:
             if sql.startswith("CALL b1_grok_window"):
@@ -818,9 +880,94 @@ class LauncherB1(unittest.TestCase):
         # the measurement is never during the bot's run: one child at a time, the grant only after the first one
         self.assertEqual(self.max_alive[0], 1)
         self.assertEqual(self.spawns[0], 3)
-        kinds = [e for e in self.events if e[0] in ("spawn", "stop") or e == ("gw", "grant")]
-        self.assertEqual(kinds, [("spawn", None), ("stop", None), ("gw", "grant"), ("spawn", None), ("stop", None),
-                                 ("spawn", None), ("stop", None)])
+        kinds = [e for e in self.events if e[0] in ("spawn", "stop") or e == ("gw", "grant")
+                 or e[1] in ("CALL b1_bot_run_open", "CALL b1_bot_run_end", "CALL b1_bot_run_close")]
+        self.assertEqual(kinds, [("spawn", None), ("stop", None), ("gw", "grant"), ("db", "CALL b1_bot_run_open"),
+                                 ("spawn", None), ("stop", None), ("db", "CALL b1_bot_run_end"), ("spawn", None),
+                                 ("stop", None), ("db", "CALL b1_bot_run_close")])
+
+    def test_second_admission_fails_closed_on_db_outage_or_no_row(self):
+        # R7 0090 (4): after a successful measurement the second admission may fail; the bot waits, nothing raises
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        for second, code in ((OSError("db"), "prijatie_OSError"), (None, "prijatie_riadky")):
+            work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
+                             {"idt_a": [admitted(False, code="bez_merania"), second]},
+                             lambda r: {"ok": True, "pripojenia": live}, stub=STUB_MEASURE)
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertFalse(work.cycle())
+            self.assertFalse(any(r.get("op") == "grant" for r in self.requests))
+            self.assertEqual(self.spawns[0], 1)   # only the measuring run
+            waits = [json.loads(x) for x in out.getvalue().splitlines() if '"bot_waits"' in x]
+            self.assertEqual(waits, [{"event": "bot_waits", "agent": "iris", "code": code}])
+
+    def test_old_or_future_reading_is_not_recorded(self):
+        # R7 0090 (2): the child's own observation time decides; older than 2 minutes or ahead of the clock: nothing
+        for shift in ("-130000", "+60000"):
+            stub = STUB.replace("def _meraj(setup):\n    raise m.Failure('meranie_qa')\n",
+                                "import time\ndef _meraj(setup):\n    return {'used_pct':12.5,'resets_at':int(time.time())+86400,"
+                                "'measured_ms':int(time.time()*1000)%s}\n" % shift)
+            live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+            work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
+                             {"idt_a": admitted(False, code="bez_merania")}, lambda r: {"ok": True, "pripojenia": live},
+                             stub=stub)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertFalse(work.cycle())
+            self.assertNotIn("CALL b1_grok_window", [sql.split("(")[0] for sql, _ in self.db.calls], shift)
+
+    def test_open_runs_are_ended_measured_and_charged_before_any_new_run(self):
+        # R7 0090 (3): a run left open by a stopped launcher is ended now and charged after a measurement; while one
+        # cannot be charged (no valid measurement after its end) no new bot starts
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                         lambda r: {"ok": True, "pripojenia": live})
+        self.db.open_runs = [{"run_id": "a" * 32, "ended": 0}, {"run_id": "b" * 32, "ended": 1}]
+        self.db.close_fails = True
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertFalse(work.cycle())
+        self.assertEqual([(sql.split("(")[0], args) for sql, args in self.db.calls],
+                         [("CALL b1_bot_runs_open", ()), ("CALL b1_bot_run_end", ("a" * 32, 0)),
+                          ("CALL b1_bot_run_close", ("a" * 32,)), ("CALL b1_bot_run_close", ("b" * 32,))])
+        self.assertFalse(any(r.get("op") in ("zoznam", "grant") for r in self.requests))
+        self.assertEqual(self.spawns[0], 1)   # the measuring run only
+        # with a measurement both are charged and the cycle goes on
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted(False, code="vypnute")},
+                         lambda r: {"ok": True, "pripojenia": live}, stub=STUB_MEASURE)
+        self.db.open_runs = [{"run_id": "a" * 32, "ended": 0}, {"run_id": "b" * 32, "ended": 1}]
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertFalse(work.cycle())
+        names = [(sql.split("(")[0], args) for sql, args in self.db.calls]
+        self.assertEqual([n for n, _ in names[:5]], ["CALL b1_bot_runs_open", "CALL b1_bot_run_end", "CALL b1_grok_window",
+                                                     "CALL b1_bot_run_close", "CALL b1_bot_run_close"])
+        self.assertEqual([a for _, a in names[3:5]], [("a" * 32,), ("b" * 32,)])
+        self.assertIn("CALL b1_bot_queue", [n for n, _ in names])
+
+    def test_bot_spawn_failure_still_ends_and_charges_the_run(self):
+        # R7 0090 (3): the spawn is inside the handled branch; the run is ended and charged, the cycle does not raise
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+
+        def gw(r):
+            if r["op"] == "zoznam":
+                return {"ok": True, "pripojenia": live}
+            return {"ok": True, "token": "grant-a"}
+        from datetime import datetime, timezone
+        fresh = dict(admitted(), measured_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": fresh}, gw, stub=STUB_MEASURE)
+        real = spustac.launcher.spawn
+        calls = []
+
+        def spawn(entry, argv, env):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("spawn")
+            return real(entry, argv, env)
+        with mock.patch.object(spustac.launcher, "spawn", spawn), mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertTrue(work.cycle())
+        names = [sql.split("(")[0] for sql, _ in self.db.calls]
+        self.assertEqual(names[-4:], ["CALL b1_bot_run_open", "CALL b1_bot_run_end", "CALL b1_grok_window",
+                                      "CALL b1_bot_run_close"])
+        finished = [json.loads(x) for x in out.getvalue().splitlines() if '"bot_finished"' in x]
+        self.assertEqual([x["code"] for x in finished], ["bot_spustenie"])
 
     def test_failed_measurement_records_nothing_and_starts_no_bot(self):
         live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
@@ -964,18 +1111,23 @@ class Static(unittest.TestCase):
             self.assertEqual(hashlib.sha256(data).hexdigest(), unit["sha256"], unit["file"])
         self.assertEqual(len({u["id"] for u in units}), len(units))
         # 0090 (the launcher's own measurement) is appended at the end, after 0086-0088 (architect 11. 12.)
-        self.assertEqual(ids[-5:], ["0089", "0086", "0087", "0088", "0090"])
+        self.assertEqual(ids[-6:], ["0085", "0089", "0086", "0087", "0088", "0090"])
         self.assertEqual((units[-1]["file"], units[-1]["kind"]), ("b1-grok-measure.sql", "expand"))
 
     def test_measure_unit_grants_only_the_launcher_and_writes_only_measurements(self):
         import re
         text = (ROOT / "foundation/b1-grok-measure.sql").read_text()
         body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+        procedures = ["b1_grok_window", "b1_bot_run_open", "b1_bot_run_end", "b1_bot_run_close", "b1_bot_runs_open"]
         self.assertEqual(re.findall(r"GRANT[^;]*;", body),
-                         ["GRANT EXECUTE ON PROCEDURE nexus.b1_grok_window TO 'nexus-grok-nexus'@'localhost';"])
-        self.assertEqual(re.findall(r"CREATE OR REPLACE PROCEDURE (\w+)", body), ["b1_grok_window"])
-        self.assertEqual(re.findall(r"INSERT INTO (\w+)", body), ["seat_limit_window"])
-        for forbidden in ("UPDATE ", "DELETE", "DROP", "ALTER", "CREATE TABLE", "CREATE USER", "TRIGGER", "REVOKE"):
+                         ["GRANT EXECUTE ON PROCEDURE nexus.%s TO 'nexus-grok-nexus'@'localhost';" % p for p in procedures])
+        self.assertEqual(re.findall(r"CREATE OR REPLACE PROCEDURE (\w+)", body), procedures)
+        self.assertEqual(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", body), ["b1_bot_run"])
+        self.assertEqual(re.findall(r"INSERT INTO (\w+)", body), ["seat_limit_window", "b1_bot_run", "b1_bot_usage"])
+        self.assertEqual(re.findall(r"INSERT IGNORE INTO (\w+)", body), ["data_class"])
+        self.assertIn("('b1_bot_run','','T1','while_active'", body)
+        self.assertEqual(re.findall(r"UPDATE (\w+) SET", body), ["b1_bot_run", "b1_bot_run"])
+        for forbidden in ("DELETE", "DROP", "ALTER", "CREATE USER", "TRIGGER", "REVOKE", "PREPARE", "EXECUTE IMMEDIATE"):
             self.assertNotIn(forbidden, body.upper(), forbidden)
         self.assertIn("'b1:spustac','device_app'", body)
         self.assertIn("SQL SECURITY DEFINER", body)
