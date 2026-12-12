@@ -70,11 +70,13 @@ FIELDS = {
     'wallet_grant': ({'action', 'connection_id', 'generation', 'expected_generation', 'wallet_scope', 'request_id',
                       'actor'}, {'expires_in_days'}),
     'wallet_revoke': ({'action', 'connection_id', 'actor'}, set()),
+    'wallet_status': ({'action', 'connection_id', 'actor'}, set()),
     'wallet_check': ({'action', 'connection_id', 'generation', 'owner'}, set()),
     'wallet_revision': ({'action', 'owner'}, set()),
 }
 # Wallet grants (2001318, k9-wallet-grant.sql): the owner's explicit grant of one K9 operation for one connection.
-# wallet_grant and wallet_revoke come from the owner through /api-key-account (k9_console adds the actor);
+# wallet_grant, wallet_revoke and wallet_status come from the owner through /api-key-account (the console adds the
+# actor);
 # wallet_check and wallet_revision are the server-side hooks of /owner-limits (k9_wallet), never browser input.
 GRANT_METHOD = ('deepseek', 'deepseek_vault_api')
 GRANT_DAYS = 90
@@ -373,7 +375,8 @@ class Broker:
                    'status': self.status, 'store': self.store, 'rotate': self.rotate, 'verify': self.verify,
                    'remove': self.remove, 'result': self.result, 'work': self.work,
                    'balance': self.balance, 'wallet_grant': self.wallet_grant, 'wallet_revoke': self.wallet_revoke,
-                   'wallet_check': self.wallet_check, 'wallet_revision': self.wallet_revision}.get(data.get('action'))
+                   'wallet_status': self.wallet_status, 'wallet_check': self.wallet_check,
+                   'wallet_revision': self.wallet_revision}.get(data.get('action'))
         wire.require(handler is not None)
         # A vault method without its adapter would take the key and end as failed/provider_unreachable ("Poskytovateľ
         # nie je dostupný."): store, rotate and verify answer unsupported_method before the key reaches the vault and
@@ -859,8 +862,9 @@ class Broker:
         """The owner grants the DeepSeek wallet read behind exactly one selected connection and attests that the whole
         wallet belongs to it (wallet_scope connection_exclusive). Refused (conflict) for another credential generation
         than expected and for not exactly one active binding of the account (shared or unclear wallet). Every valid
-        grant of the account is replaced: the one of this connection and stale ones of a connection the account is no
-        longer bound to are revoked, then the new one is recorded, each with its event. The same request_id again
+        grant of the account or on this connection is replaced: the one of this connection, stale ones of a connection
+        the account is no longer bound to and stale ones of an account that was bound to this connection before (a
+        replaced key) are revoked, then the new one is recorded, each with its event. The same request_id again
         answers its recorded grant."""
         shape(data)
         connection = wire.identifier(data['connection_id'])
@@ -890,8 +894,9 @@ class Broker:
             cur.execute(VALID_GRANTS + '(account_id=%s OR connection_id=%s) FOR UPDATE',
                         (row['account_id'], connection))
             current = cur.fetchall()
-            # The account has exactly one active binding, this connection: a grant on another connection is stale.
-            wire.require(all(g['account_id'] == row['account_id'] for g in current), 'conflict')
+            # The account has exactly one active binding, this connection, and connection_id is the primary key of
+            # k9_connection, so the admitted row names the only account bound to it: a grant of this account on another
+            # connection or of another account on this connection is stale.
             for g in current:
                 self.grant_event(cur, g['grant_id'], 'revoked', actor)
             cur.execute("""INSERT INTO k9_grant(grant_id,operation,account_id,account_generation,connection_id,
@@ -925,6 +930,22 @@ class Broker:
             for grant in grants:
                 self.grant_event(cur, grant, 'revoked', actor)
         return {'revoked': len(grants)}
+
+    def wallet_status(self, data):
+        """The owner card's view of one connection's wallet grant: the newest valid grant on the connection (not
+        revoked, not expired) or null, and effective, whether the broker reads the wallet behind it for this owner now
+        (the check of wallet_check and balance). Nothing is written, no provider is asked and no value is read."""
+        shape(data)
+        connection = wire.identifier(data['connection_id'])
+        actor = data['actor']
+        wire.require(isinstance(actor, str) and ACTOR_TEXT.fullmatch(actor) is not None)
+        with self.db.transaction() as cur:
+            cur.execute(VALID_GRANTS + 'connection_id=%s ORDER BY granted_at DESC, grant_id LIMIT 1', (connection,))
+            grant = cur.fetchone()
+            if grant is None:
+                return {'grant': None, 'effective': False}
+            return {'grant': self.grant_view(dict(grant, revoked_at=None)),
+                    'effective': self.grant_effective(cur, grant, actor)}
 
     def wallet_check(self, data):
         """Whether this owner may read the wallet behind exactly this selection now (hook of /owner-limits). Reads the

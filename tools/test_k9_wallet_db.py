@@ -184,6 +184,9 @@ class WalletGrants(unittest.TestCase):
                         expected_generation=expected, wallet_scope='connection_exclusive',
                         request_id=rid or str(uuid.uuid4()), actor=actor, **extra)
 
+    def status(self, connection, actor=OWNER):
+        return self.ask(action='wallet_status', connection_id=connection, actor=actor)
+
     def check(self, connection, generation, owner=OWNER):
         return self.ask(action='wallet_check', connection_id=connection, generation=generation, owner=owner)
 
@@ -314,6 +317,29 @@ class WalletGrants(unittest.TestCase):
                "1,'%s',%d,'connection_exclusive','%s',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3) + INTERVAL 1 DAY)"
                % (uuid.uuid4(), account, other, other_generation, OWNER))
         self.assertEqual(self.check(connection, generation), {'allowed': False})
+
+    def test_status_and_replaced_key(self):
+        connection, generation, account = DB.selection('A')
+        self.assertEqual(self.status(connection), {'grant': None, 'effective': False})
+        granted = self.grant(connection, generation)
+        self.assertEqual(self.status(connection), {'grant': granted, 'effective': True})
+        self.assertEqual(self.status(connection, actor='unix:501:other'), {'grant': granted, 'effective': False})
+        # A replaced key: another ready account is bound to this connection; the grant names the old account.
+        spare, _, replacement = DB.selection('B')
+        DB.sql("""UPDATE k9_connection SET state='superseded', ended_at=UTC_TIMESTAMP(3) WHERE connection_id='%s';
+UPDATE k9_connection SET account_id='%s', account_generation=1 WHERE connection_id='%s'""" % (spare, replacement,
+                                                                                         connection))
+        self.assertEqual(self.status(connection), {'grant': granted, 'effective': False})
+        self.assertEqual(self.check(connection, generation), {'allowed': False})
+        # A grant for the new account replaces the stale grant of the old one.
+        regranted = self.grant(connection, generation)
+        self.assertNotIn('error', regranted)
+        self.assertEqual(self.status(connection), {'grant': regranted, 'effective': True})
+        self.assertEqual(DB.value("SELECT COUNT(*) FROM k9_grant WHERE account_id='%s' AND revoked_at IS NULL"
+                                  % account), '0')
+        self.assertEqual(self.ask(action='wallet_revoke', connection_id=connection, actor=OWNER), {'revoked': 1})
+        self.assertEqual(self.status(connection), {'grant': None, 'effective': False})
+        self.assertEqual(self.status(connection, actor='nobody'), {'error': 'invalid_request'})
 
     def test_balance_needs_the_grant_before_and_after_the_read(self):
         connection, generation, account = DB.selection('A')
