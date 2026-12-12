@@ -147,7 +147,7 @@
           "guide_sk": "Vlož kľúč vydaný v pracovnom priestore QwenCloud China North 2 (Peking) a presné ID svojho modelu. Požiadavky smerujú na cn-beijing.maas.qwencloudapi.com. Overenie sa účtuje podľa spotreby.",
           "guide_en": "Enter a key issued in a QwenCloud China North 2 (Beijing) workspace and the exact model ID. Requests go to cn-beijing.maas.qwencloudapi.com. Verification uses pay-as-you-go billing.",
           "guide_url": "https://docs.qwencloud.com/developer-guides/getting-started/regions",
-          "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
+          "console_url": "https://home.qwencloud.com/api-keys"
         },
         {
           "id": "qwen_qianwen_cn_standard",

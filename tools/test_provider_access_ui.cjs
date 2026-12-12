@@ -460,7 +460,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(common)assert.equal(method.guide_url,method.console_url);
       if(method.id==='qwen_cloud_cn_standard'){
         assert.equal(method.guide_url,'https://docs.qwencloud.com/developer-guides/getting-started/regions');
-        assert.equal(method.console_url,'https://docs.qwencloud.com/developer-guides/administration/api-keys');
+        assert.equal(method.console_url,'https://home.qwencloud.com/api-keys');
+        if(await account.locator('input[name=credential]').count()){
+          const dest=account.getByRole('link',{name:'Otvoriť konzolu poskytovateľa',exact:true});
+          assert.equal(await dest.count(),1);
+          assert.equal(await dest.getAttribute('href'),method.console_url);
+          assert.equal(await dest.getAttribute('target'),'_blank');
+          assert.deepEqual(new Set((await dest.getAttribute('rel')).split(/\s+/)),new Set(['noopener','noreferrer']));
+        }
       }
       const label=common
         ? (method.billing==='subscription'?'Návod k členskému plánu':'Návod k API kľúčom')
