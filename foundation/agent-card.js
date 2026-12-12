@@ -323,7 +323,11 @@ async function modelAnswer(who,answer,kind){
     draft.preview={...draft.preview,record:body.record,revision:body.revision,models:body.models,selectable,changes:[]};
     return;
   }
-  if(code==='stale_target'){draft.dead=true;draft.request=null;}
+  if(code==='stale_target'){
+    // The account is read again (no write follows by itself): the card offers a change only for an item of the new list.
+    draft.dead=true;draft.request=null;
+    try{const again=await k9({action:'list'});loaded.k9=again.status===200 ? again.body : null;}catch{loaded.k9=null;}
+  }
   if(code==='request_mismatch')draft.request=null;
   draft.note=k9Words[code] || 'Zmenu sa nepodarilo uložiť. Nič sa neopakuje.';
   draft.error=code!=='no_change';

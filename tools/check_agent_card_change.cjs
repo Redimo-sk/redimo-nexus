@@ -51,7 +51,7 @@ function fixture({connection=true}={}){
 // The stand-in K9: two accounts of the same provider and label; revisions, idempotent request_ids and result as in
 // contract v4 point 5. "hook" changes the state right before an apply (another tab, a revocation); "mode" answers an
 // apply with 403, busy (once), or loses the answer after or before the write.
-function k9Server({oldList=false,nullTarget=false,operations=true,stale=false}={}){
+function k9Server({oldList=false,nullTarget=false,bigTarget=false,operations=true,stale=false}={}){
   const s={calls:[],applies:[],writes:0,hook:null,mode:null,changes:new Map(),
     accounts:[{account_id:7,agent_id:41,connection_id:connA,generation:3,account_generation:5,model:'synt-model-1',revision:4},
       {account_id:8,agent_id:42,connection_id:connB,generation:9,account_generation:2,model:'synt-model-1',revision:1}]};
@@ -71,7 +71,7 @@ function k9Server({oldList=false,nullTarget=false,operations=true,stale=false}={
     const out=record(a);
     if(oldList)return out;
     delete out.agent_id;delete out.account_generation;out.generation=a.account_generation;
-    out.target=nullTarget ? null : {agent_id:a.agent_id,connection_id:a.connection_id,generation:a.generation};
+    out.target=nullTarget ? null : {agent_id:a.agent_id,connection_id:a.connection_id,generation:bigTarget ? 2**53+1 : a.generation};
     return out;
   };
   const find=d=>s.accounts.find(a=>a.connection_id===d.connection_id && a.agent_id===d.agent_id && a.generation===d.generation);
@@ -201,6 +201,12 @@ async function scenario(browser,name,failures,opts,body){
       await openCard(page);
       check(!(await page.getByRole('button',{name:'Navrhnúť zmenu'}).count()),'change offered with target null');
       check(!k9.calls.includes('model_preview'),'preview sent');
+      check(await pair(page,'Model')==='Neoverené','a value of the hidden account is shown');
+    }],
+    ['R0 unsafe generation',{k9:{bigTarget:true}},async(page,k9,check)=>{
+      await openCard(page);
+      check(!(await page.getByRole('button',{name:'Navrhnúť zmenu'}).count()),'change offered over a generation beyond 2^53');
+      check(!k9.calls.includes('model_preview'),'preview sent');
     }],
     ['R0 no operations',{k9:{operations:false}},async(page,k9,check)=>{
       await openCard(page);
@@ -254,7 +260,9 @@ async function scenario(browser,name,failures,opts,body){
       await page.waitForFunction(()=>/už nie je pripojený/.test(document.querySelector('.nx-agent-card-model-note')?.textContent||''),null,{timeout:5000});
       await settle(600);
       check(k9.applies.length===1 && k9.writes===0,`applies ${k9.applies.length} writes ${k9.writes}`);
-      check(!(await page.getByRole('button',{name:/Schváliť zmenu|Skúsiť znova|Odoslať znova/}).count()),'an approval is still offered');
+      const at=k9.calls.lastIndexOf('model_apply');
+      check(k9.calls.indexOf('list',at)>at,'the K9 list is not read again after stale_target');
+      check(!(await page.getByRole('button',{name:/Schváliť zmenu|Skúsiť znova|Odoslať znova|Navrhnúť zmenu/}).count()),'an approval or a change is still offered');
       check(!/uzol B|agent-groq-2/.test(await cardText(page)),'the other account is offered');
       check((await note(page)).focused,'focus not on the status');
     }],
@@ -328,5 +336,5 @@ async function scenario(browser,name,failures,opts,body){
     }
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} agent card change checks`);process.exitCode=1;}
-  else console.log(`PASS Buzz part 3 agent card: R0 (no connection_id, list without target, target null, no operations), C1, C2, C3, C5, lost answer after and before the write, busy, 403, selectable, model_stale; ${steps.length} runs`);
+  else console.log(`PASS Buzz part 3 agent card: R0 (no connection_id, list without target, target null, generation beyond 2^53, no operations), C3 with a new read of the list, C1, C2, C3, C5, lost answer after and before the write, busy, 403, selectable, model_stale; ${steps.length} runs`);
 })().catch(err=>{console.error(err);process.exitCode=1;});
