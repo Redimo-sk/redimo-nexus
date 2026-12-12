@@ -1457,9 +1457,12 @@ class Static(unittest.TestCase):
             data = (ROOT / "foundation" / unit["file"]).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), unit["sha256"], unit["file"])
         self.assertEqual(len({u["id"] for u in units}), len(units))
-        # 0090 (the launcher's own measurement) is appended at the end, after 0086-0088 (architect 11. 12.)
-        self.assertEqual(ids[-6:], ["0085", "0089", "0086", "0087", "0088", "0090"])
-        self.assertEqual((units[-1]["file"], units[-1]["kind"]), ("b1-grok-measure.sql", "expand"))
+        # 0090 (the launcher's own measurement) follows 0086-0088 (architect 11. 12.); later units
+        # (0093 and on) are appended after it, so the B1 run is checked in place, not at the end.
+        start = ids.index("0085")
+        self.assertEqual(ids[start:start + 6], ["0085", "0089", "0086", "0087", "0088", "0090"])
+        measure = units[ids.index("0090")]
+        self.assertEqual((measure["file"], measure["kind"]), ("b1-grok-measure.sql", "expand"))
 
     def test_measure_unit_grants_only_the_launcher_and_writes_only_measurements(self):
         import re
