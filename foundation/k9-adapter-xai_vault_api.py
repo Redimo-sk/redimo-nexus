@@ -15,6 +15,7 @@ HOST = "api.x.ai"
 KEY_INFO = "/v1/api-key"
 LANGUAGE_MODEL = "/v1/language-models/"
 CHAT = "/v1/chat/completions"
+MODEL_LIST = "/v1/models"  # alive: the documented model list, no tokens (decision A of 2001367)
 MODEL = re.compile(r"grok-[A-Za-z0-9][A-Za-z0-9._-]{0,113}")
 KEY = re.compile(r"xai-[A-Za-z0-9_-]{12,500}")
 WORKDIR = Path("/run/redimo-nexus-k9/work-grok")
@@ -41,9 +42,9 @@ def read_request(path):
     return json.loads(raw)
 
 
-def exchange(method, path, key, payload=None):
+def exchange(method, path, key, payload=None, timeout=None):
     """Use only the fixed xAI origin with TLS. No proxy, redirects or retries."""
-    connection = http.client.HTTPSConnection(HOST, timeout=20 if method == "GET" else 240)
+    connection = http.client.HTTPSConnection(HOST, timeout=timeout or (20 if method == "GET" else 240))
     try:
         headers = {"Authorization": "Bearer " + key, "Accept": "application/json"}
         if payload is not None:
@@ -111,9 +112,34 @@ def verify_model(model, key, send):
     return canonical
 
 
+def canonical_connection(value):
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def alive(model, request, key, send):
+    """K9 alive (decision A of 2001367): one GET of the documented model list. It proves the key and the service,
+    spends no tokens, reads no balance and returns nothing of the list. The runtime allows 20 s; the GET 15 s."""
+    if (model != "" or not isinstance(request, dict) or set(request) != {"prompt", "model", "connection_id"}
+            or request["model"] != "" or request["prompt"] != "" or not canonical_connection(request["connection_id"])):
+        raise Refused("provider_failed")
+    try:
+        result = send("GET", MODEL_LIST, key, timeout=15)
+    except Refused as exc:
+        # The list names no model, so its 404 is no model verdict.
+        raise Refused("provider_failed" if str(exc) == "model_unavailable" else str(exc)) from None
+    if "error" in result or not isinstance(result.get("data"), list):
+        raise Refused("provider_invalid_output")
+    return "OK"
+
+
 def run(action, model, key, request, send=exchange):
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise Refused("provider_rejected_key")
+    if action == "alive":
+        return alive(model, request, key, send)
     if action not in ("probe", "work"):
         raise Refused("provider_failed")
     if not isinstance(model, str) or not MODEL.fullmatch(model):
