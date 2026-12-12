@@ -40,6 +40,11 @@ GROK_DEVICE = ('grok', 'subscription', 'grok_device')
 # R6a-CX: the device routes served by the holder's persistent profile behind the bridge launcher (login.sock),
 # with the console's HolderLogin and the 5 s cache of each provider (kept apart per provider).
 HOLDER_ROUTES = {'grok': ('subscription', 'grok_device'), 'codex': ('subscription', 'chatgpt_device')}
+# 2000367 (Codex QA 12. 12.): the first individual plan has no route bound to the selected holder for these
+# selections. codex_adapter.plan() would run in the shared console profile (/run/redimo-nexus/codex), not in
+# the profile of the selected CID. Until the bound route (R6g) exists, such a plan is refused as not sent:
+# before an attempt is recorded, before the one-attempt permit (plan_claimed) is spent, never through plan().
+FIRST_PLAN_UNROUTED = frozenset({('codex', 'subscription', 'chatgpt_device')})
 HOLDER_LOGINS = {'grok': 'holder_login', 'codex': 'codex_holder_login'}
 HOLDER_CACHES = {'grok': '_holder_cache', 'codex': '_codex_holder_cache'}
 # The launcher caches the profile state for 5 s too; ready() runs on every roster/refresh/dispatch check.
@@ -962,6 +967,9 @@ class Onboarding:
             thread = cur.fetchone()['id']
             if self.saved_assignment(cur, thread, rid, name, mode, method):
                 return {"request_id":rid}
+            if (name, mode, method) in FIRST_PLAN_UNROUTED:
+                # The owner sees the existing "not sent, check the agent" sentence; nothing is recorded or spent.
+                raise SetupConflict('agent_readiness_required')
             cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)
             public=manager_bootstrap.read(cur)
             if data.get("brief_digest")!=public["digest"]:
@@ -1020,6 +1028,10 @@ class Onboarding:
         status, reply = 'not_sent', None
         may_finalize, holds_claim = True, False
         try:
+            if (name, mode, method) in FIRST_PLAN_UNROUTED:
+                # An attempt recorded before this guard (another process, an older release): it ends as not sent,
+                # before the cluster permit and before any provider call.
+                raise RuntimeError('official_application_unavailable')
             with self.store.cursor() as cur:
                 require_active_owner(cur)
                 cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)
