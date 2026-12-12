@@ -57,7 +57,7 @@ function offered(key){
   const installed=!needsGateway && state && ['verified','partial'].includes(state.state);
   const login=Boolean(installed && all.some(m=>nativeReady(m,slot)));
   const vault=Boolean(!needsGateway && s.accountsRead && all.some(m=>m.flow==='vault_worker_api'));
-  const unsupported=vault && all.filter(m=>m.flow==='vault_worker_api').every(m=>adapterOff(m.id));
+  const unsupported=vault && keyUnsupported(key);
   return {login,vault,unsupported,why:
     needsGateway?'Pripojenie vyžaduje pripravenú externú bránu.':
     !slot?'Pripojenie zatiaľ nemá zverejnenú metódu.':
@@ -73,6 +73,12 @@ function live(mine){return mine===run && dlg && dlg.open;}
 // the broker still refuses a method without its adapter with unsupported_method before the vault (second guard).
 const UNSUPPORTED='Pripojenie kľúčom API pre tohto poskytovateľa Nexus zatiaľ nepodporuje.';
 function adapterOff(id){return s.adapters?.get(id)===false;}
+// The catalogue has vault methods for the provider and K9 says none of them has its adapter.
+function keyUnsupported(key){
+  const slot=(typeof db==='undefined' ? [] : db?.l0_providers || []).find(x=>x.provider_key===key);
+  const vault=(slot?.access?.methods || []).filter(m=>m?.flow==='vault_worker_api');
+  return vault.length>0 && vault.every(m=>adapterOff(m.id));
+}
 function readAdapters(answer){
   const list=Array.isArray(answer?.body?.methods) ? answer.body.methods : null;
   if(!list)return null;
@@ -234,7 +240,7 @@ function provider(body){
       // A provider whose only vault methods lack their adapter stays open (its accounts are listed), with the sentence.
       add(text,'small',choice.disabled ? (s.entryWay==='key' && route.login ? 'Pripojenie kľúčom API nie je dostupné.' : route.why) :
         s.entryWay==='key' && route.unsupported ? UNSUPPORTED : 'Pripojiť');
-    }
+    }else if(s.entryWay==='key' && keyUnsupported(key))add(text,'small',UNSUPPORTED);
     const count=(s.accounts || []).filter(item=>item.provider===key).length;
     if(count)add(text,'small',count===1 ? '1 účet s kľúčom API' : count+' účty s kľúčom API');
   }
