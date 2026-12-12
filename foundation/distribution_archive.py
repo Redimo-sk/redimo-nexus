@@ -9,20 +9,41 @@ import zipfile
 
 FILE_MODE = 0o100644
 EXECUTABLE_MODE = 0o100755
+# The release carries its own list of executable files (git mode 100755). It is covered by SHA256SUMS, so the
+# modes are part of the revision and every path that packs a release (build, release tool, /source) gives the
+# same bytes. Files stay 0644 on disk; only the archive restores the mode. A release without the list keeps the
+# old format, every entry 0644.
+EXECUTABLES = "EXECUTABLES"
+NAME = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*")
 
 
-def distribution_bytes(files, executable=()):
-    """The only two permission modes are the ones git records: 100755 for the names in
-    `executable`, 100644 for every other file. Nothing else from the filesystem is kept."""
-    executable = frozenset(executable)
-    if not executable <= set(files):
-        raise ValueError("Executable entry missing from the release")
+def executable_names(files):
+    raw = files.get(EXECUTABLES)
+    if raw is None:
+        return frozenset()
+    names = raw.decode("ascii").split("\n")
+    if not names or names.pop() != "" or names != sorted(set(names)):
+        raise ValueError("Invalid list of executable files")
+    for name in names:
+        if not NAME.fullmatch(name) or name in (EXECUTABLES, "SHA256SUMS") or name not in files:
+            raise ValueError("Invalid list of executable files")
+    return frozenset(names)
+
+
+def distribution_bytes(files, executable=None):
+    """The only two modes are the ones git records: 100755 for the executable names, 100644 for every other
+    file. Without `executable` the names come from the release's EXECUTABLES; a given set must equal it."""
+    listed = executable_names(files)
+    if executable is not None:
+        executable = frozenset(executable)
+        if executable != listed:
+            raise ValueError("Executable modes differ from the release's list of executable files")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name in sorted(files):
             entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             entry.create_system = 3
-            entry.external_attr = (EXECUTABLE_MODE if name in executable else FILE_MODE) << 16
+            entry.external_attr = (EXECUTABLE_MODE if name in listed else FILE_MODE) << 16
             archive.writestr(entry, files[name], compress_type=zipfile.ZIP_STORED)
     return buffer.getvalue()
 
@@ -44,7 +65,6 @@ def installed_distribution(root: Path):
     if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 256 * 1024:
         raise ValueError("Invalid release manifest")
     files = {"SHA256SUMS": manifest.read_bytes()}
-    executable = set()
     remaining = 32 * 1024 * 1024 - len(files["SHA256SUMS"])
     for line in files["SHA256SUMS"].decode("ascii").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  ([a-zA-Z0-9_-][a-zA-Z0-9_.-]*)", line)
@@ -58,7 +78,5 @@ def installed_distribution(root: Path):
         if remaining < 0 or hashlib.sha256(data).hexdigest() != match[1]:
             raise ValueError("Release file differs from its manifest")
         files[match[2]] = data
-        # The installer keeps the release's own modes; owner execute marks an executable entry.
-        if path.stat().st_mode & 0o100:
-            executable.add(match[2])
-    return distribution_bytes(files, executable)
+    # Modes come from the release's own EXECUTABLES (covered by the manifest), never from the disk.
+    return distribution_bytes(files)

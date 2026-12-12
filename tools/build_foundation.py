@@ -13,7 +13,7 @@ import subprocess
 import tarfile
 
 from studio_library import verify_studio_library
-from check_distribution import INVENTORY, distribution_bytes, verify_archive
+from check_distribution import INVENTORY, distribution_bytes, executable_names, verify_archive
 from check_public import load_deny
 
 
@@ -34,7 +34,8 @@ def build(revision, deny=()):
             if not item.isfile() or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", item.name):
                 raise ValueError(f"Unexpected installer entry: {item.name}")
             files[item.name] = archive.extractfile(item).read()
-    # git records exactly two file modes; the release keeps them (instalovat.sh and the other 100755 files stay executable).
+    # git records exactly two file modes. The release carries the 100755 names in EXECUTABLES (covered by
+    # SHA256SUMS); it must list exactly those of this commit. A commit without the list keeps the old format.
     executable = set()
     for record in git("ls-tree", "-z", commit + ":foundation").split(b"\0"):
         if record:
@@ -77,6 +78,11 @@ def build(revision, deny=()):
         from build_guide_scene import build as build_scene
         if files["guide-scene-offline.js"] != build_scene(files):
             raise ValueError("Offline scene differs from its Studio assets")
+    if "EXECUTABLES" in files:
+        if executable_names(files) != executable:
+            raise ValueError("EXECUTABLES differs from the committed file modes")
+    else:
+        executable = set()
     result = distribution_bytes(files, executable)
     # Older commits predate the public inventory and can contain a subset of its files.
     # Their own committed SHA256SUMS still has to match every byte.

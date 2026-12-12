@@ -33,46 +33,56 @@ class PublicDistributionTest(unittest.TestCase):
 
     def add_installer(self):
         self.files["instalovat.sh"] = b"#!/bin/sh\nexit 0\n"
+        self.files["EXECUTABLES"] = b"instalovat.sh\n"
         self.executable = {"instalovat.sh"}
-        self.inventory.write_text(self.inventory.read_text() + "instalovat.sh\n")
+        self.inventory.write_text(self.inventory.read_text() + "instalovat.sh\nEXECUTABLES\n")
 
     def modes(self, archive):
         with zipfile.ZipFile(io.BytesIO(archive)) as opened:
             return {entry.filename: entry.external_attr >> 16 for entry in opened.infolist()}
 
+    def repack(self, archive, changed):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(archive)) as source, zipfile.ZipFile(buffer, "w") as target:
+            for entry in source.infolist():
+                copy = zipfile.ZipInfo(entry.filename, date_time=entry.date_time)
+                copy.create_system = 3
+                copy.external_attr = changed.get(entry.filename, entry.external_attr >> 16) << 16
+                target.writestr(copy, source.read(entry), compress_type=zipfile.ZIP_STORED)
+        return buffer.getvalue()
+
     def test_git_modes_are_kept(self):
         self.add_installer()
         archive = self.build()
-        self.assertEqual(self.modes(archive), {"SHA256SUMS": 0o100644, "START.html": 0o100644,
+        self.assertEqual(self.modes(archive), {"SHA256SUMS": 0o100644, "START.html": 0o100644, "EXECUTABLES": 0o100644,
                                                "cover.webp": 0o100644, "instalovat.sh": 0o100755})
-        self.assertEqual(self.verify(archive, executable={"instalovat.sh"})["entries"], 4)
+        self.assertEqual(self.verify(archive, executable={"instalovat.sh"})["entries"], 5)
 
     def test_lost_executable_mode_is_refused(self):
         self.add_installer()
-        self.executable = set()
         with self.assertRaisesRegex(ValueError, "Executable modes"):
-            self.verify(executable={"instalovat.sh"})
+            self.verify(self.repack(self.build(), {"instalovat.sh": 0o100644}))
 
     def test_extra_executable_mode_is_refused(self):
-        self.executable = {"START.html"}
+        self.add_installer()
         with self.assertRaisesRegex(ValueError, "Executable modes"):
+            self.verify(self.repack(self.build(), {"START.html": 0o100755}))
+
+    def test_list_that_differs_from_the_commit_is_refused(self):
+        self.add_installer()
+        with self.assertRaisesRegex(ValueError, "committed tree"):
             self.verify(executable=set())
 
     def test_filesystem_modes_are_refused(self):
         self.add_installer()
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(io.BytesIO(self.build())) as source, zipfile.ZipFile(buffer, "w") as target:
-            for entry in source.infolist():
-                copy = zipfile.ZipInfo(entry.filename, date_time=entry.date_time)
-                copy.create_system = 3
-                copy.external_attr = (0o100775 if entry.filename == "instalovat.sh" else 0o100664) << 16
-                target.writestr(copy, source.read(entry), compress_type=zipfile.ZIP_STORED)
+        archive = self.repack(self.build(), {name: 0o100664 for name in self.files} | {"instalovat.sh": 0o100775,
+                                                                                         "SHA256SUMS": 0o100664})
         with self.assertRaisesRegex(ValueError, "mode"):
-            self.verify(buffer.getvalue())
-        with zipfile.ZipFile(io.BytesIO(buffer.getvalue())) as opened, self.assertRaises(ValueError):
+            self.verify(archive)
+        with zipfile.ZipFile(io.BytesIO(archive)) as opened, self.assertRaises(ValueError):
             archive_executables(opened)
 
-    def test_installed_download_keeps_executable_mode(self):
+    def test_installed_source_takes_modes_from_the_list_not_the_disk(self):
         self.add_installer()
         release = self.inventory.parent / "release-x"
         release.mkdir()
@@ -80,10 +90,10 @@ class PublicDistributionTest(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(original)) as archive:
             archive.extractall(release)
         for path in release.iterdir():
-            path.chmod(0o755 if path.name == "instalovat.sh" else 0o644)
+            path.chmod(0o644)
         self.assertEqual(installed_distribution(release), original)
-        (release / "instalovat.sh").chmod(0o644)
-        self.assertNotEqual(installed_distribution(release), original)
+        (release / "START.html").chmod(0o755)
+        self.assertEqual(installed_distribution(release), original)
 
     def test_exact_package(self):
         self.assertEqual(self.verify(), {"entries": 3, "text_scanned": 2, "media_hashes_verified": 1})

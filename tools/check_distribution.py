@@ -12,7 +12,7 @@ import zipfile
 
 from check_public import check_text, load_deny
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
-from distribution_archive import archive_executables, distribution_bytes
+from distribution_archive import archive_executables, distribution_bytes, executable_names
 
 INVENTORY = Path(__file__).with_name("public-foundation-files.txt")
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
