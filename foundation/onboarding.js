@@ -362,7 +362,7 @@ function showOnboarding(parent,chat,providerKey) {
   function showAntigravity(method){
     vendorText(controls,'p',method,'guide');
     if((method.app_installed ?? slot.app_installed)!==true || !chat.openAntigravityTerminal){
-      add(controls,'p','Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.');
+      add(controls,'p','Osobný terminál Antigravity zatiaľ nie je pripravený.');
       return;
     }
     const rev=generation,session=token;
@@ -493,7 +493,7 @@ function showOnboarding(parent,chat,providerKey) {
       const result=await send({action,generation:row.generation,request_id:requestId??attempt(key),confirm:true});
       if(result.loginConflict){
         if(pending?.request===requestId)setPending(null);
-        accountStatus.textContent='Prihlásenie tohto profilu sa nedá znovu otvoriť. Over jeho stav alebo ho odpoj.';
+        accountStatus.textContent='Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.';
         return;
       }
       if(!live() || result.enrollment!=='enrolled' || result.connection_id!==row.connection_id ||
@@ -601,7 +601,7 @@ function showOnboarding(parent,chat,providerKey) {
     async function startLogin(source,row){
       if(pending){
         if(matches(row,pending))await resumePending(resume);
-        else accountStatus.textContent='Najprv dokonči rozpracované pripojenie.';
+        else accountStatus.textContent='Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).';
         return;
       }
       const operation=loginOperation(row);

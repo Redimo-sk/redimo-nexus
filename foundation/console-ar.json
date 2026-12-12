@@ -836,5 +836,8 @@
   "Zatiaľ nemáš osobný profil Antigravity. Stlač Pripojiť nový profil Google.": "ليس لديك ملف Antigravity شخصي بعد. اضغط ربط ملف Google شخصي جديد.",
   "Prihlásenie je osobné a Nexus nevie overiť, ktorý účet Google je prihlásený. Stav profilu overíš v kroku Účet a prihlásenie tlačidlom Overiť stav profilu. Použitie v chate vyžaduje samostatné oprávnenie.": "تسجيل الدخول شخصي، ولا يستطيع Nexus التحقق من حساب Google المسجَّل. تحقّق من حالة الملف الشخصي في خطوة الحساب وتسجيل الدخول بزر التحقق من حالة الملف الشخصي. يتطلب الاستخدام في الدردشة إذنًا منفصلًا.",
   "Overujem pripravenosť súkromného terminálu.": "جارٍ التحقق من جاهزية الطرفية الخاصة.",
-  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "الطرفية الشخصية لـ Antigravity ليست جاهزة بعد، لذلك لم يُنشأ الملف الشخصي."
+  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "الطرفية الشخصية لـ Antigravity ليست جاهزة بعد، لذلك لم يُنشأ الملف الشخصي.",
+  "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "لا يمكن إعادة فتح تسجيل الدخول لهذا الملف الشخصي. اضغط التحقق من حالة الملف الشخصي. إذا تبيّن أن الملف الشخصي غير مسجَّل الدخول، يمكنك فصله بزر فصل الملف الشخصي وربط ملف Google شخصي جديد.",
+  "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "ربط آخر لم يكتمل بعد. أكمله بزر متابعة الربط غير المكتمل، أو انتظر حتى تنتهي صلاحيته (15 دقيقة على الأكثر).",
+  "Pokračovať v rozpracovanom pripojení": "متابعة الربط غير المكتمل"
 }

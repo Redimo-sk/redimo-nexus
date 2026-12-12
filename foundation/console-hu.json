@@ -836,5 +836,8 @@
   "Zatiaľ nemáš osobný profil Antigravity. Stlač Pripojiť nový profil Google.": "Még nincs személyes Antigravity-profilod. Nyomd meg az Új Google-profil csatlakoztatása gombot.",
   "Prihlásenie je osobné a Nexus nevie overiť, ktorý účet Google je prihlásený. Stav profilu overíš v kroku Účet a prihlásenie tlačidlom Overiť stav profilu. Použitie v chate vyžaduje samostatné oprávnenie.": "A bejelentkezés személyes, és a Nexus nem tudja ellenőrizni, melyik Google-fiók van bejelentkezve. A profil állapotát a Fiók és bejelentkezés lépésben a Profilállapot ellenőrzése gombbal ellenőrizheted. A csevegésben való használathoz külön engedély kell.",
   "Overujem pripravenosť súkromného terminálu.": "A privát terminál készenlétének ellenőrzése.",
-  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "A személyes Antigravity-terminál még nem áll készen, ezért a profil nem jött létre."
+  "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "A személyes Antigravity-terminál még nem áll készen, ezért a profil nem jött létre.",
+  "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "Ennek a profilnak a bejelentkezése nem nyitható meg újra. Nyomd meg a Profilállapot ellenőrzése gombot. Ha azt mutatja, hogy a profil nincs bejelentkezve, leválaszthatod a Profil leválasztása gombbal, és csatlakoztathatsz egy új Google-profilt.",
+  "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Egy másik csatlakoztatás még nincs befejezve. Fejezd be a Befejezetlen csatlakoztatás folytatása gombbal, vagy várd meg, amíg lejár (legfeljebb 15 perc).",
+  "Pokračovať v rozpracovanom pripojení": "Befejezetlen csatlakoztatás folytatása"
 }

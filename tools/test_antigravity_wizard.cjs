@@ -197,7 +197,7 @@ async function run(){
     assert.deepEqual(launches.map(q=>q.request_id),Array(3).fill(first.requests[0].request));
     assert.deepEqual(ws.windows.map(w=>w.id),[ids[0]]);
     await wizard();fault='conflict';await button(group(0),'Otvoriť prihlásenie').click();
-    await dialog.getByText('Prihlásenie tohto profilu sa nedá znovu otvoriť. Over jeho stav alebo ho odpoj.',{exact:true}).waitFor();
+    await dialog.getByText('Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.',{exact:true}).waitFor();
     assert.ok(await newProfile.isEnabled());
     assert.equal(await p.evaluate(key=>sessionStorage.getItem(key),pendingKey),null);
     await newProfile.click();await closeDrawer();
