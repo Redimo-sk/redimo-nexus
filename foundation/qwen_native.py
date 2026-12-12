@@ -23,7 +23,7 @@ UNSUPPORTED_TOKEN_METHOD = 'qwen_cloud_cn_token'
 TOKEN_REGION_ERROR = 'qwen_cn_token_unavailable'
 CLOUD_ENDPOINTS = {
     DEFAULT_METHOD: 'https://maas.qwencloudapi.com/compatible-mode/v1',
-    'qwen_cloud_cn_standard': 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1',
+    'qwen_cloud_cn_standard': 'https://maas.qianwenaiapi.com/compatible-mode/v1',
     'qwen_cloud_intl_token': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
 }
 KEYS = 'https://docs.qwencloud.com/developer-guides/administration/api-keys'

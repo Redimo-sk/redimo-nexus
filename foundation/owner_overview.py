@@ -59,11 +59,27 @@ def _meta_services(scope, thread, resolver):
     return meta_bridge.owner_limits_v3(selection, current_link)["services"]
 
 
+def _qwen_services(scope):
+    selected = {cid for (provider, cid), row in scope.items()
+                if provider == "qwen" and row["access_mode"] == "api"
+                and row["access_method"] == "qwen_vault_api"
+                and row["identity_ok"] and row["api_allowed"]}
+    if not selected:
+        return []
+    import k9_console
+    import qwen_limits
+
+    snapshot = qwen_limits.collect_vault_v3(
+        lambda request: k9_console.handle(request, timeout=1))
+    return [service for service in snapshot["services"] if service["connection_id"] in selected]
+
+
 def _provider_limits(cur, thread, scope, uid, meta_resolver):
     producers = (
         ("grok", lambda: grok_limits.studio_services(cur)),
         ("meta", lambda: _meta_services(scope, thread, meta_resolver)),
         ("claude", lambda: _claude_services(uid, scope)),
+        ("qwen", lambda: _qwen_services(scope)),
     )
     readings = []
     for provider, read in producers:

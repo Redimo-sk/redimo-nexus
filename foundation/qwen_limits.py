@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Provider input for Nexus limits v1. No credential, cache, portal, login or network access.
+"""Provider input for Nexus limits. No credential, cache, portal or login access.
 
 Call only for connection metadata already authorized in the current instance/view.
 The six current Nexus Qwen transports do not publish authoritative per-account quota
@@ -13,7 +13,6 @@ SERVICES = {
     'qwen_cloud_intl_standard': ('api', 'QwenCloud Standard API · International'),
     'qwen_cloud_cn_standard': ('api', 'QwenCloud Standard API · China'),
     'qwen_cloud_intl_token': ('subscription', 'QwenCloud Token Plan · International'),
-    'qwen_cloud_cn_token': ('subscription', 'QwenCloud Token Plan · China'),
     'qwen_vault_api': ('api', 'QwenCloud Standard API · Singapore · Nexus vault'),
 }
 _STATES = {
@@ -47,7 +46,7 @@ def service(connection_id, access_method, *, state):
             'windows': [{'window_id': 'service', 'label': 'Kvóta', 'status': status, 'reason': reason}]}
 
 
-def from_k9_accounts(accounts):
+def from_k9_accounts(accounts, *, studio=False):
     """Convert the current authorized K9 list(provider='qwen') response. Replace the previous view.
 
     Entries without a bound readiness connection cannot be published with an invented ID.
@@ -73,15 +72,27 @@ def from_k9_accounts(accounts):
             raise ValueError('ambiguous Qwen connection binding')
         seen.add(cid)
         if row['state'] != 'removed':
+            if studio:
+                # The broker generation is the credential generation. Console
+                # separately attaches and revalidates the readiness generation.
+                entry['connection_state'] = 'connected' if row['state'] == 'ready' else 'unknown'
             services.append(entry)
-    return {'version': 1, 'services': services}
+    return {'version': 3 if studio else 1, 'services': services}
 
 
-def collect_vault_v1(owner_account_route):
-    """Call from the owner-authorized console context using its existing list route (no new identity).
+def _collect_vault(owner_account_route, *, studio):
+    """Use the existing list route from an owner-authorized console context.
     Pass the route callable for this view. A failed read must invalidate any prior snapshot in the caller.
     """
     status, body = owner_account_route({'action': 'list', 'provider': 'qwen'})
     if status != 200:
         raise ValueError('Qwen account list unavailable')
-    return from_k9_accounts(body)
+    return from_k9_accounts(body, studio=studio)
+
+
+def collect_vault_v1(owner_account_route):
+    return _collect_vault(owner_account_route, studio=False)
+
+
+def collect_vault_v3(owner_account_route):
+    return _collect_vault(owner_account_route, studio=True)

@@ -57,7 +57,7 @@ def must_fail(fn,*args):
 def check_regional_endpoints():
     endpoints = {
         'qwen_cloud_intl_standard': 'https://maas.qwencloudapi.com/compatible-mode/v1',
-        'qwen_cloud_cn_standard': 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1',
+        'qwen_cloud_cn_standard': 'https://maas.qianwenaiapi.com/compatible-mode/v1',
         'qwen_cloud_intl_token': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
     }
     assert app.CLOUD_ENDPOINTS == endpoints
@@ -90,7 +90,7 @@ def main():
     assert app.begin()['url'].startswith('https://docs.qwencloud.com/')
     domains = {
         'qwen_cloud_intl_standard': 'maas.qwencloudapi.com',
-        'qwen_cloud_cn_standard': 'cn-beijing.maas.qwencloudapi.com',
+        'qwen_cloud_cn_standard': 'maas.qianwenaiapi.com',
         'qwen_cloud_intl_token': 'token-plan.maas.qwencloudapi.com',
     }
     assert app.CLOUD_ENDPOINTS == {m: f'https://{host}/compatible-mode/v1' for m,host in domains.items()}
