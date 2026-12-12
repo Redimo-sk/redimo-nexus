@@ -8,6 +8,10 @@ Build over ACP with --tools '' and the denied tool list of grok_native): the mod
 shell and no MCP. The login method is always "subscription" (the holder's Grok login, kept by A1 in the holder's home);
 an API key or paid on-demand usage is never used or enabled here. Each bot has its own provider conversation (its
 stable conversation UUID), never the manager's.
+
+meraj reads the holder's included Grok usage for the B1 limits from the same profile under the same lock as a turn
+(so never during a bot's turn): only the billing request of the pinned Grok application (grok_billing.read), no
+prompt, no model turn. This code writes nothing to the profile; the result is the percentage and the reset only.
 """
 import os
 from pathlib import Path
@@ -19,10 +23,8 @@ class Failure(Exception):
         self.code = code
 
 
-def odpovedz(setup, prompt):
-    """Answer text for one prompt, or Failure(code)."""
-    from bridge_link import fit_reply
-    from provider_application import Connection, ProviderApplication, ProviderOutcomeUnknown
+def _application(setup):
+    from provider_application import Connection, ProviderApplication
     from provider_bridge_catalog import PROVIDERS
     m = setup["model"]
     try:
@@ -38,6 +40,14 @@ def odpovedz(setup, prompt):
         raise Failure("profil_drzitela") from None
     if app.provider.available is not None and not app.provider.available():
         raise Failure("grok_nedostupny")
+    return app
+
+
+def odpovedz(setup, prompt):
+    """Answer text for one prompt, or Failure(code)."""
+    from bridge_link import fit_reply
+    from provider_application import ProviderOutcomeUnknown
+    app = _application(setup)
     try:
         with app.locked_profile():
             return fit_reply(app.reply(prompt))
@@ -45,3 +55,17 @@ def odpovedz(setup, prompt):
         raise Failure("vysledok_neisty") from None
     except Exception:
         raise Failure("grok_zlyhal") from None
+
+
+def meraj(setup):
+    """{"used_pct": 0-100, "resets_at": epoch seconds} of the holder's included Grok usage, or Failure(code)."""
+    import grok_billing
+    app = _application(setup)
+    try:
+        with app.locked_profile():
+            window = grok_billing.read(app.profile)
+    except Exception:
+        raise Failure("meranie_zlyhalo") from None
+    if not isinstance(window, dict):
+        raise Failure("meranie_bez_okna")
+    return {"used_pct": window["used_pct"], "resets_at": window["resets_at"]}

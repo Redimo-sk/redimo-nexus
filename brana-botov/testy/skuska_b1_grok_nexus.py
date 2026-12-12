@@ -5,7 +5,8 @@
 Real: the console (nexus.py, owner nobody), the bridge (most.py, nexus mode), the gateway (brana_boti.py without a
 public address, control socket and B1 socket), the B1 launcher (grok_nexus_spustac.Launcher under nexus-grok-nexus with
 CAP_SETUID/SETGID/SETPCAP and seccomp) and the bot process (grok_nexus_bot.py under the Grok holder's uid via setpriv and
-bridge_child_guard). Replaced only at the model boundary: grok_nexus_model.odpovedz answers "Odpoveď <bot>".
+bridge_child_guard). Replaced only at the model boundary: grok_nexus_model.odpovedz answers "Odpoveď <bot>" and
+grok_nexus_model.meraj (0090) reads the QA control file b1-qa-meranie.json in the holder's state (none: a failed reading).
 
 Checks: P1 two bots answer their own message (answered in the console); P2 revoking iris does not touch grok-bot,
 iris answers again after refresh, a repeated message gets no second answer, after a restart of the services both
@@ -33,6 +34,10 @@ ok, api = k7.ok, k7.api
 LAUNCHER, HOLDER = "nexus-grok-nexus", "nx-b1-holder"
 STUB = ("import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.dirname(script))\n"
         "import grok_nexus_model as m\nm.odpovedz=lambda setup,prompt:'Odpoveď '+setup['identita']\n"
+        "def _meraj(setup):\n    import json,pathlib\n"
+        "    p=pathlib.Path(setup['model']['owner_state'])/'b1-qa-meranie.json'\n"
+        "    if not p.exists():\n        raise m.Failure('meranie_qa')\n"
+        "    return json.loads(p.read_text())\nm.meraj=_meraj\n"
         "runpy.run_path(script,run_name='__main__')")
 
 
@@ -46,8 +51,25 @@ class Env:
                              capture_output=True, text=True, timeout=60, check=True).stdout
         return [line.split("\t") for line in out.splitlines()]
 
+    def idle(self, seconds=120):
+        """Wait until the current launcher has no bot run in flight (bot_started == bot_finished since launcher_ready).
+
+        A delivery receipt reads answered while the run still goes on; its usage (and, since 0090, the launcher's own
+        measurement after it) is recorded only when the bot process ends. A test measurement inserted in between would
+        be charged to that run."""
+        log = self.work / "logs/launcher.log"
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            text = log.read_text(errors="replace") if log.exists() else ""
+            text = text.rsplit('"event":"launcher_ready"', 1)[-1]
+            if text.count('"event":"bot_started"') == text.count('"event":"bot_finished"'):
+                return
+            time.sleep(.5)
+        raise AssertionError("launcher run did not end")
+
     def measure(self, used, error=None):
         """A device-app measurement of the Grok subscription (same reset, so the same weekly window)."""
+        self.idle()
         time.sleep(0.01)
         self.sql("INSERT INTO seat_limit_window(seat_id,window_kind,used_pct,resets_at,window_absent,measured_at,measure_method,"
                  "source,error_code) SELECT id,'credits',%s,'%s',0,UTC_TIMESTAMP(3),'b1-qa','device_app',%s FROM seat "
@@ -368,6 +390,39 @@ def check_profile(e, auth):
     ok("f3", "bot nacital novu verziu; jej hash je ulozeny", loaded == [[str(saved["version"]), "1"]])
 
 
+def check_measure(e, auth):
+    """0090: the launcher measures Grok itself (real launcher, MariaDB, b1_grok_window and its grant)."""
+    control = Path(e.owner_state) / "b1-qa-meranie.json"
+    holder = pwd.getpwnam(HOLDER)
+    own = lambda: e.sql("SELECT COUNT(*) FROM seat_limit_window WHERE measure_method='b1:spustac'")[0][0]  # noqa: E731
+    e.reset = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S.000")   # a new weekly window
+    reset_epoch = int(datetime.strptime(e.reset[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
+    e.measure(50, error="device_offline")   # the newest measurement is invalid
+    blocked, pending = unanswered(auth, "grok-bot")
+    ok("m1", "bez vlastneho merania (citanie zlyha): bot sa nespusti a nic sa nezapise", blocked and own() == "0")
+    control.write_text(json.dumps({"used_pct": 30.0, "resets_at": reset_epoch}))
+    os.chown(control, holder.pw_uid, holder.pw_gid)
+    control.chmod(0o600)
+    row = answered(auth, pending[1], pending[0], pending[2]["agent_id"], seconds=150)
+    ok("m2", "spustac si sam zmeria Groka (b1_grok_window) a bot odpovie", row.get("state") == "answered")
+    # the answer is stored during the run; the measurement after it follows when the bot process has ended
+    end = time.monotonic() + 90
+    while True:
+        rows = e.sql("SELECT used_pct,resets_at,source,window_kind FROM seat_limit_window WHERE measure_method='b1:spustac' ORDER BY id")
+        if len(rows) >= 2 or time.monotonic() > end:
+            break
+        time.sleep(1)
+    ok("m3", "meranie pred behom a po nom: zaznamy b1:spustac (credits, device_app, 30.0, cas obnovy)",
+       len(rows) >= 2 and all(r == ["30.0", e.reset, "device_app", "credits"] for r in rows))
+    lines = [json.loads(x) for x in (e.work / "logs/launcher.log").read_text(errors="replace").splitlines()
+             if x.startswith("{") and '"grok_measure' in x]
+    measured = [x for x in lines if x["event"] == "grok_measured"]
+    ok("m4", "dennik: len vysledok a cas merania (grok_measured), chyba len kodom",
+       measured and all(set(x) == {"event", "used_pct", "measured"} for x in measured)
+       and all(set(x) == {"event", "code"} for x in lines if x["event"] != "grok_measured"))
+    control.unlink()
+
+
 def run(db, client, owner_state):
     with tempfile.TemporaryDirectory(prefix="nexus-b1-", dir="/run") as tmp, ExitStack() as stack:
         work = Path(tmp)
@@ -414,6 +469,7 @@ def run(db, client, owner_state):
                 check_after_restart(e, auth)
                 check_limits(e, auth)
                 check_profile(e, auth)
+                check_measure(e, auth)
             try:
                 socket.create_connection(("192.168.3.230", 3306), timeout=2).close()  # check-public: allow private-ip (rule 132 probe: the Redimo host must be unreachable)
                 reached = True

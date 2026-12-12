@@ -582,6 +582,19 @@ class BotProcess(unittest.TestCase):
         self.assertEqual(runner.serve(link), (0, "ok"))
         self.assertIn(("hub_ack", {"bot": "nexus", "message_id": "msg_a"}), link.calls)
 
+    def test_measuring_run_writes_only_the_measurement_and_uses_no_tool(self):
+        with mock.patch.object(runner.model, "meraj", lambda setup: {"used_pct": 7.5, "resets_at": 1900000000}):
+            link = FakeLink({"meranie": True, "model": {"account": 1, "owner_state": "/x"}}, [])
+            self.assertEqual(runner.serve(link), (0, "ok"))
+        self.assertEqual(link.calls, [("write", {"meranie": {"used_pct": 7.5, "resets_at": 1900000000}})])
+
+        def fail(setup):
+            raise runner.model.Failure("meranie_zlyhalo")
+        with mock.patch.object(runner.model, "meraj", fail):
+            link = FakeLink({"meranie": True, "model": {"account": 1, "owner_state": "/x"}}, [])
+            self.assertEqual(runner.serve(link), (0, "meranie_zlyhalo"))
+        self.assertEqual(link.calls, [])
+
     def test_model_failure_leaves_message_unacknowledged(self):
         def fail(setup, prompt):
             raise runner.model.Failure("grok_zlyhal")
@@ -592,15 +605,20 @@ class BotProcess(unittest.TestCase):
 
 
 class FakeDb:
-    def __init__(self, queue, admission):
+    def __init__(self, queue, admission, events=None):
         self.queue, self.admission, self.calls = queue, admission, []
+        self.events = [] if events is None else events
 
     def call(self, sql, args=()):
         self.calls.append((sql, args))
+        self.events.append(("db", sql.split("(")[0]))
         if sql.startswith("CALL b1_bot_queue"):
             return self.queue
         if sql.startswith("CALL b1_bot_admission"):
-            return [self.admission[args[0]]]
+            answer = self.admission[args[0]]
+            if isinstance(answer, list):
+                return [answer.pop(0) if len(answer) > 1 else answer[0]]
+            return [answer]
         return []
 
 
@@ -618,17 +636,22 @@ def admitted(allowed=True, direct=False, code="ok"):
 
 STUB = ("import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.dirname(script))\n"
         "import grok_nexus_model as m\nm.odpovedz=lambda setup,prompt:'Odpoveď '+setup['identita']\n"
+        "def _meraj(setup):\n    raise m.Failure('meranie_qa')\nm.meraj=_meraj\n"
         "runpy.run_path(script,run_name='__main__')")
+# 0090: the measuring run answers 12.5 % with a reset in a day (the model boundary's meraj replaced, as odpovedz)
+STUB_MEASURE = STUB.replace("def _meraj(setup):\n    raise m.Failure('meranie_qa')\n",
+                            "import time\ndef _meraj(setup):\n    return {'used_pct':12.5,'resets_at':int(time.time())+86400}\n")
 
 
 class LauncherB1(unittest.TestCase):
     """The real Launcher and the real bot process (child, same uid here); the model is the stub above."""
 
-    def make(self, queue, admission, gateway_answer):
-        self.requests = []
+    def make(self, queue, admission, gateway_answer, stub=STUB):
+        self.requests, self.events, self.alive, self.max_alive, self.spawns = [], [], [0], [0], [0]
 
         def fake_gateway(request, path=None, timeout=60):
             self.requests.append(request)
+            self.events.append(("gw", request.get("op")))
             answer = gateway_answer(request)
             if not answer.get("ok"):
                 raise spustac.GatewayError(answer.get("chyba"))
@@ -640,20 +663,30 @@ class LauncherB1(unittest.TestCase):
             drop = dict(user=65534, group=65534, extra_groups=[]) if os.getuid() == 0 else {}
             child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env=dict(env, PATH="/usr/bin:/bin"), bufsize=0, cwd="/", **drop)
+            self.alive[0] += 1
+            self.spawns[0] += 1
+            self.max_alive[0] = max(self.max_alive[0], self.alive[0])
+            self.events.append(("spawn", None))
             return child
+
+        def fake_stop(child):
+            child.wait(10)
+            child.stdin.close(), child.stdout.close(), child.stderr.close()
+            self.alive[0] -= 1
+            self.events.append(("stop", None))
 
         for name, value in (("gateway", fake_gateway),):
             patcher = mock.patch.object(spustac, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name, value in (("spawn", fake_spawn), ("stop", lambda child: (child.wait(10), child.stdin.close(), child.stdout.close(), child.stderr.close()))):
+        for name, value in (("spawn", fake_spawn), ("stop", fake_stop)):
             patcher = mock.patch.object(spustac.launcher, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         entry = SimpleNamespace(pw_dir="/nonexistent", pw_name="holder", pw_uid=os.getuid(), pw_gid=os.getgid())
         runner_argv = [sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--",
-                       sys.executable, "-I", "-B", "-c", STUB, str(ROOT / "foundation/grok_nexus_bot.py")]
-        self.db = FakeDb(queue, admission)
+                       sys.executable, "-I", "-B", "-c", stub, str(ROOT / "foundation/grok_nexus_bot.py")]
+        self.db = FakeDb(queue, admission, self.events)
         return spustac.Launcher(entry, {"account": 1, "owner_state": "/nonexistent"}, self.db, runner=runner_argv)
 
     def test_each_bot_calls_tools_only_with_its_own_grant(self):
@@ -759,6 +792,60 @@ class LauncherB1(unittest.TestCase):
                          {"idt_a": admitted(True, True, "len_priame")}, lambda r: {"ok": True, "pripojenia": live})
         self.assertFalse(work.cycle())
         self.assertFalse(any(r.get("op") == "grant" for r in self.requests))
+
+    def test_launcher_measures_grok_before_admission_and_after_the_run(self):
+        # 0090: without a fresh measurement the launcher measures itself, then admits; after the run it measures again
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        def gw(r):
+            if r["op"] == "zoznam":
+                return {"ok": True, "pripojenia": live}
+            if r["op"] == "grant":
+                return {"ok": True, "token": "grant-a"}
+            return {"ok": True, "vysledok": {"spravy": []} if r.get("nazov") == "hub_inbox" else {"ok": True}}
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
+                         {"idt_a": [admitted(False, code="bez_merania"), admitted()]}, gw, stub=STUB_MEASURE)
+        self.assertTrue(work.cycle())
+        names = [sql.split("(")[0] for sql, _ in self.db.calls]
+        self.assertEqual(names, ["CALL b1_bot_queue", "CALL b1_bot_admission", "CALL b1_grok_window", "CALL b1_bot_admission",
+                                 "CALL b1_bot_profile_loaded", "CALL b1_grok_window", "CALL b1_bot_usage_record"])
+        from datetime import datetime, timezone
+        for sql, args in self.db.calls:
+            if sql.startswith("CALL b1_grok_window"):
+                used, reset, observed = args
+                now = datetime.now(timezone.utc).replace(tzinfo=None)
+                self.assertEqual(used, 12.5)
+                self.assertTrue(now < reset and 0 <= (now - observed).total_seconds() < 30, (reset, observed))
+        # the measurement is never during the bot's run: one child at a time, the grant only after the first one
+        self.assertEqual(self.max_alive[0], 1)
+        self.assertEqual(self.spawns[0], 3)
+        kinds = [e for e in self.events if e[0] in ("spawn", "stop") or e == ("gw", "grant")]
+        self.assertEqual(kinds, [("spawn", None), ("stop", None), ("gw", "grant"), ("spawn", None), ("stop", None),
+                                 ("spawn", None), ("stop", None)])
+
+    def test_failed_measurement_records_nothing_and_starts_no_bot(self):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
+                         {"idt_a": admitted(False, code="bez_merania")}, lambda r: {"ok": True, "pripojenia": live})
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertFalse(work.cycle())
+            # a second cycle within the retry minute starts no new measuring run
+            self.assertFalse(work.cycle())
+        self.assertNotIn("CALL b1_grok_window", [sql.split("(")[0] for sql, _ in self.db.calls])
+        self.assertFalse(any(r.get("op") == "grant" for r in self.requests))
+        self.assertEqual(self.spawns[0], 1)
+        failed = [json.loads(x) for x in out.getvalue().splitlines() if '"grok_measure_failed"' in x]
+        self.assertEqual(failed, [{"event": "grok_measure_failed", "code": "meranie_qa"}])
+
+    def test_fresh_measurement_or_other_refusal_does_not_measure(self):
+        from datetime import datetime, timezone
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        fresh = dict(admitted(False, code="strop_bota"), measured_at=datetime.now(timezone.utc).replace(tzinfo=None))
+        for admission in (fresh, admitted(False, code="vypnute"), admitted(False, code="strop_botov")):
+            work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admission},
+                             lambda r: {"ok": True, "pripojenia": live})
+            self.assertFalse(work.cycle())
+            self.assertEqual(self.spawns[0], 0, admission["code"])
 
     def test_unknown_connection_is_announced_not_run(self):
         live = [{"pripojenie": "con_00000000000000c3", "generacia": 3, "identita": "iris", "identita_id": "idt_a"}]
@@ -876,9 +963,26 @@ class Static(unittest.TestCase):
             data = (ROOT / "foundation" / unit["file"]).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), unit["sha256"], unit["file"])
         self.assertEqual(len({u["id"] for u in units}), len(units))
+        # 0090 (the launcher's own measurement) is appended at the end, after 0086-0088 (architect 11. 12.)
+        self.assertEqual(ids[-5:], ["0089", "0086", "0087", "0088", "0090"])
+        self.assertEqual((units[-1]["file"], units[-1]["kind"]), ("b1-grok-measure.sql", "expand"))
+
+    def test_measure_unit_grants_only_the_launcher_and_writes_only_measurements(self):
+        import re
+        text = (ROOT / "foundation/b1-grok-measure.sql").read_text()
+        body = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
+        self.assertEqual(re.findall(r"GRANT[^;]*;", body),
+                         ["GRANT EXECUTE ON PROCEDURE nexus.b1_grok_window TO 'nexus-grok-nexus'@'localhost';"])
+        self.assertEqual(re.findall(r"CREATE OR REPLACE PROCEDURE (\w+)", body), ["b1_grok_window"])
+        self.assertEqual(re.findall(r"INSERT INTO (\w+)", body), ["seat_limit_window"])
+        for forbidden in ("UPDATE ", "DELETE", "DROP", "ALTER", "CREATE TABLE", "CREATE USER", "TRIGGER", "REVOKE"):
+            self.assertNotIn(forbidden, body.upper(), forbidden)
+        self.assertIn("'b1:spustac','device_app'", body)
+        self.assertIn("SQL SECURITY DEFINER", body)
 
     def test_no_redimo_dependency_and_no_manager_login(self):
-        for name in ("foundation/b1-grok-nexus.sql", "foundation/grok_nexus_spustac.py", "foundation/grok_nexus_bot.py",
+        for name in ("foundation/b1-grok-nexus.sql", "foundation/b1-grok-measure.sql", "foundation/grok_nexus_spustac.py",
+                     "foundation/grok_nexus_bot.py",
                      "foundation/grok_nexus_model.py", "foundation/grokbot-grok-nexus.unit"):
             # statements only: comments and docstrings may name what B1 deliberately does not use
             text = "\n".join(line for line in (ROOT / name).read_text().splitlines()
