@@ -292,5 +292,108 @@ class Joint(unittest.TestCase):
         self.grant.assert_not_called()
         self.wallet.assert_not_called()
 
+class K9Hooks(unittest.TestCase):
+    """K9 2001318: the real hooks of k9_wallet (as nexus.py builds them) with a stand-in broker answering from local
+    grant records. The broker's own records run on MariaDB in tools/test_k9_wallet_db.py. The fixture of Joint is
+    reused, its tests are not run twice."""
+    OWNER = 'unix:500:owner'
+    snapshot, rows = Joint.snapshot, Joint.rows
+    def setUp(self):
+        Joint.setUp(self)
+        import k9_wallet
+        self.k9_wallet = k9_wallet
+        self.granted = {uuid(3): 13}
+        self.events = 1
+        self.down = False
+        self.calls = []
+        def broker(path, message, **options):
+            self.calls.append((message['action'], message.get('connection_id')))
+            if self.down:
+                raise k9_wallet.wire.Refused('unavailable')
+            self.assertEqual(message['owner'], self.OWNER)
+            if message['action'] == 'wallet_check':
+                return {'allowed': self.granted.get(message['connection_id']) == message['generation']}
+            self.assertEqual(set(message), {'action', 'owner'})
+            state = json.dumps([sorted(self.granted.items()), self.events]).encode()
+            return {'revision': __import__('hashlib').sha256(state).hexdigest()}
+        for name, value in (('rpc', broker), ('uid_of', lambda name: 0)):
+            patcher = patch.object(k9_wallet.wire, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+    def hooks(self):
+        authorize, revision = self.k9_wallet.hooks(self.store, 500, self.OWNER, self.auth, socket_path='k9.sock')
+        return dict(authorize_deepseek=authorize, grant_revision=revision)
+    def revoke(self, connection):
+        self.granted.pop(connection, None)
+        self.events += 1
+    def test_real_hooks_read_only_the_granted_wallet(self):
+        rows = self.rows(self.snapshot(**self.hooks()))
+        self.assertEqual(set(rows), {1,2,3,5,6,7,8})
+        self.assertEqual(rows[3]['windows'][0]['value'], 0)
+        self.wallet.assert_called_once_with(uuid(3),13,socket_path=None)
+        self.assertIn(('wallet_check', uuid(4)), self.calls)
+    def test_real_hooks_selection_must_be_current(self):
+        hooks = self.hooks()
+        key = cards.Selection(500,71,'deepseek',uuid(3),13,3,'test3','api','deepseek_vault_api')
+        binding = deepseek_limits.Binding(uuid(3),13,'deepseek_vault_api')
+        self.assertIs(hooks['authorize_deepseek'](key, binding), True)
+        for other_key, other_binding in (
+                (cards.Selection(500,71,'deepseek',uuid(3),13,4,'test3','api','deepseek_vault_api'), binding),
+                (cards.Selection(500,72,'deepseek',uuid(3),13,3,'test3','api','deepseek_vault_api'), binding),
+                (cards.Selection(501,71,'deepseek',uuid(3),13,3,'test3','api','deepseek_vault_api'), binding),
+                (key, deepseek_limits.Binding(uuid(3),12,'deepseek_vault_api')),
+                (key, NS(connection_id=uuid(3), generation=13, method='deepseek_vault_api'))):
+            self.calls.clear()
+            self.assertIs(hooks['authorize_deepseek'](other_key, other_binding), False)
+            self.assertEqual(self.calls, [])
+        # The selection is read again on every call: a rebinding after the first answer refuses the next one.
+        self.cur.rows[2]['generation'] = 23
+        self.assertIs(hooks['authorize_deepseek'](key, binding), False)
+    def test_real_hooks_revocation_of_a_while_b_is_read(self):
+        self.granted[uuid(4)] = 14
+        def balance(connection, generation, socket_path=None):
+            if connection == uuid(4):
+                self.revoke(uuid(3))
+            return dict(is_available=False, balance_infos=[dict(currency='USD', total_balance='0.00',
+                        granted_balance='0.00', topped_up_balance='0.00')])
+        self.wallet.side_effect = balance
+        with self.assertRaises(InactiveOwner):
+            self.snapshot(**self.hooks())
+        self.assertEqual([c.args[0] for c in self.wallet.call_args_list], [uuid(3), uuid(4)])
+    def test_real_hooks_revision_both_routes_and_changes(self):
+        hooks = self.hooks()
+        first = self.snapshot(**hooks)['lease']['revision']
+        self.assertEqual(self.snapshot(check_only=True, **hooks)['revision'], first)
+        self.revoke(uuid(3))
+        revoked = self.snapshot(check_only=True, **hooks)['revision']
+        self.assertNotEqual(revoked, first)
+        self.granted[uuid(3)] = 13
+        self.events += 1  # the same grants again, but a new event
+        self.assertNotIn(self.snapshot(check_only=True, **hooks)['revision'], (first, revoked))
+    def test_real_hooks_unavailable_broker_keeps_the_page(self):
+        self.down = True
+        hooks = self.hooks()
+        result = self.snapshot(**hooks)
+        rows = self.rows(result)
+        self.assertEqual(set(rows), {1,2,5,6,7,8})
+        self.wallet.assert_not_called()
+        down = result['lease']['revision']
+        self.assertEqual(self.snapshot(check_only=True, **hooks)['revision'], down)
+        self.down = False
+        self.assertNotEqual(self.snapshot(check_only=True, **hooks)['revision'], down)
+    def test_real_hooks_scope_contacts_no_provider(self):
+        self.snapshot(check_only=True, **self.hooks())
+        self.wallet.assert_not_called()
+        self.assertEqual({c[0] for c in self.calls}, {'wallet_revision'})
+    def test_real_hooks_inactive_owner(self):
+        hooks = self.hooks()
+        self.owner = False
+        with self.assertRaises(InactiveOwner):
+            hooks['grant_revision']()
+        self.assertIs(hooks['authorize_deepseek'](
+            cards.Selection(500,71,'deepseek',uuid(3),13,3,'test3','api','deepseek_vault_api'),
+            deepseek_limits.Binding(uuid(3),13,'deepseek_vault_api')), False)
+        self.assertEqual(self.calls, [])
+
 if __name__ == '__main__':
     unittest.main()

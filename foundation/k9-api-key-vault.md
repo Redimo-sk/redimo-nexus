@@ -120,6 +120,47 @@ while the vault holds another version of the leaf than the database. `work`
 an adapter code `provider_rejected_key, provider_unreachable, model_unavailable, provider_timeout,
 provider_invalid_output, provider_failed`.
 
+## Wallet grants (2001318, unit 0094)
+
+The owner card reads a DeepSeek wallet (`balance`: one GET /user/balance, no prompt) only with the owner's explicit
+grant for exactly that connection. An API key, a successful verification, `api_allowed` or a single visible account
+is never a grant. Tables `k9_grant` and `k9_grant_event` (`k9-wallet-grant.sql`); rows are never deleted.
+
+* `wallet_grant` (route `/api-key-account`; the console adds the actor): `connection_id`, `generation` (readiness
+  generation of the selection), `expected_generation` (credential generation of the account), `wallet_scope`
+  `connection_exclusive` (the owner attests that the whole wallet belongs to this connection), `request_id` and
+  optional `expires_in_days` 1-366 (default 90). It admits the selection like `work` (active binding, ready account,
+  current readiness row) and records the grant with a `granted` event. `conflict` for another credential generation
+  and for not exactly one active binding of the account (shared or unclear wallet); `unsupported_method` for any
+  method but `deepseek_vault_api`. Every valid grant of the account or on the connection is revoked and replaced:
+  the one of the same connection, stale ones of a connection the account is no longer bound to (after a
+  reassignment) and stale ones of an account bound to this connection before (a replaced key). The same
+  `request_id` again answers its recorded grant, another connection, generation or actor with it is `conflict`.
+  Answer `{"grant_id", "connection_id", "expires_at", "revoked"}`.
+* `wallet_revoke` (route `/api-key-account`; actor added): `connection_id`. Revokes every unrevoked grant of the
+  connection, each with a `revoked` event; needs no current binding. Answer `{"revoked": n}`.
+* `wallet_status` (route `/api-key-account`; actor added): `connection_id`. The card's view of the grant: answer
+  `{"grant": {"grant_id", "connection_id", "expires_at", "revoked": false} | null, "effective": bool}`, the newest
+  valid grant on the connection and whether it is in effect for this owner now (the check of `wallet_check`). A
+  grant that is not in effect (rotation, reassignment, replaced key, another owner) shows `effective: false`; the
+  owner grants again or revokes. Nothing is written, no provider is asked and no wallet value is read.
+* `wallet_check` and `wallet_revision` are console-socket actions of `k9_wallet` only, not in
+  `k9_console.ACTIONS`. `wallet_check` answers `{"allowed": true}` only for an admitted selection with exactly one
+  valid grant of this owner: not revoked, not expired, the same connection, readiness generation and credential
+  generation, exclusive scope, exactly one active binding of the account and no other valid grant of the account or
+  on the connection. `wallet_revision` answers the SHA-256 of the release (`SHA256SUMS`), the grant event counter and
+  the owner's valid grants with whether each is in effect now; it changes on a grant, revocation, expiry, rotation,
+  reassignment and a new release, also when a revocation and a new grant restore the same grants.
+* `balance` requires the valid grant in the transaction of the admission and again after the read; otherwise
+  `consent_required`, and an answer read meanwhile is discarded.
+* `k9_wallet.hooks(store, uid, actor, owner)` gives nexus.py the two hooks of
+  `owner_overview.private_vault_snapshot` for `/owner-limits` and `/owner-limits/scope`: `authorize_deepseek`
+  re-reads the owner's current selection (`owner_limit_cards._bindings`) and asks `wallet_check` on every call;
+  `grant_revision` mixes `wallet_revision` with the owner. When the broker does not answer, the revision is that of
+  the unavailable authority, never a valid one: no wallet row, and the rest of the page works (no 403 for the route).
+* The grant button of the card belongs to Konzola. Until it exists no grant is made and no wallet is read. Retention
+  of both tables (data_class `audit_chain`) is confirmed by the lawyer before the public release, like `k9_consent`.
+
 ## Adapter runtime contract (W2-W5)
 
 `/etc/redimo-nexus/k9-adapters/<method>` (released as `k9-adapter-<method>.py` with its line in `SHA256SUMS` and installed without the suffix by
