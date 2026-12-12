@@ -6,7 +6,9 @@
 Body: zjednotenie a zdroje, revizia, vstupy, zastarana revizia (pred skuskou aj v transakcii), skuska pred zapisom (presny
 dotaz, TokenHandler SDK), navrh kanonickeho tvaru, presna zhoda povodnych hodnot pred SDK, autorizacia (variant A s poistkou,
 typ uid), jeden parser zoznamu UID (brana = instalator), audit bez celych adries, bot_redirect_missing (aj v transakcii),
-prazdne spojenie od uid brany (aj v zozname vlastnika), kontrola env pri starte (povodne polozky)."""
+prazdne spojenie od uid brany (aj v zozname vlastnika), kontrola env pri starte (povodne polozky).
+R7 kolo 2: H1 (zdroj parametrov ako SDK: typ obsahu, viac hlaviciek, metoda; rozdielova skuska so Starlette), O2 (audit pri
+prazdnom zozname), M1 (zachovanie dotazu aj pre env), M4 (uid brany vzdy nepovolene-uid), O1 (zneplatnenie vydanych kodov)."""
 import asyncio
 import json
 import os
@@ -57,6 +59,12 @@ def env_kontrola(tmp):
         bod("E4", "env: medzera, prazdna polozka alebo duplicita zastavi start (bez orezania)", rc != 0 and "e.skuska" not in err.replace("NEXUS", ""), rc)
     rc, err = start("")
     bod("E5", "prazdne env brana prijme (ziadna predvolena adresa)", rc == 0, err[-300:])
+    for zla in ("https://e.skuska.test/cb?c=", "https://e.skuska.test/cb?code=x"):
+        rc, err = start(zla)
+        bod("E7", "env s dotazom, ktory ostre presmerovanie SDK nezachova, zastavi start (%s)" % zla.split("?")[1], rc != 0
+            and "NEXUS_BRANA_REDIRECT" in err and "e.skuska" not in err.replace("NEXUS", ""), (rc, err[-200:]))
+    rc, err = start("https://e.skuska.test/cb?tenant=a&x=%2F")
+    bod("E8", "env s dotazom, ktory presmerovanie zachova, brana prijme", rc == 0, err[-300:])
     for zle_uid in ("root", "0,x", "1 0"):
         r = subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, %r); import brana_boti" % BALIK],
                            env=dict(prostredie(tmp, ""), NEXUS_BRANA_VLASTNIK_UID=zle_uid), capture_output=True, text=True, timeout=60)
@@ -79,10 +87,12 @@ def main():
     B.jadro_autorizuj = falosne_jadro
     konzola = {"uid": VLASTNIK, "cez": "konzola", "sluzba_uid": KONZOLA, "gid": KONZOLA, "pid": 1}
     def op(p, s=konzola):
+        # neocakavana vynimka operacie = to iste, co vrati riadiaci socket (vlastnik_spojenie): vnutorna-chyba; kontrola
+        # bodu ju porovna s ocakavanou odpovedou (R7 kolo 2, O5: vynimka nie je zachytenie mutacie)
         try:
             return asyncio.run(B.riadenie_op(p, s))
-        except Exception as e:   # dalej za kontrolami tejto skusky (jadro je nahradene): len trieda vynimky
-            return {"vynimka": e.__class__.__name__}
+        except Exception:
+            return {"ok": False, "chyba": "vnutorna-chyba"}
 
     def sprievodca():
         with B.UL.citaj() as db:
@@ -161,6 +171,11 @@ def main():
     zvlastny = "https://w3.skuska.test/cb?a=%2F&b=x+y&c="
     bod("V11", "skuska: povodny dotaz s kodovanim a prazdnou hodnotou sa musi zachovat presne", sk(zvlastny, {zvlastny})
         == (B.construct_redirect_uri(zvlastny, code="k", state="s").startswith(zvlastny + "&")), sk(zvlastny, {zvlastny}))
+    zachovane = [B.construct_redirect_uri(a, code="kk", state="ss") == a + ("&" if "?" in a else "?") + "code=kk&state=ss"
+                 for a in (W1, W2, "https://w4.skuska.test/cb?a=%2F&b=x+y")]
+    bod("V14", "ostre presmerovanie (construct_redirect_uri ako authorize brany) zachova dotaz prijatych adries; "
+        "prijatie = zachovanie", all(zachovane) and all(B.redirect_dotaz_zachovany(a) for a in (W1, W2))
+        and not B.redirect_dotaz_zachovany(zvlastny), zachovane)
     st, telo = asyncio.run(B._skuska_token(*skuska_token_vstup(B, "zly")))
     bod("V12", "ostry TokenHandler SDK v skuske: zly verifier -> 400 invalid_grant", (st, telo.get("error")) == (400, "invalid_grant"), (st, telo))
     st, telo = asyncio.run(B._skuska_token(*skuska_token_vstup(B, "dobry")))
@@ -191,6 +206,37 @@ def main():
              "redirect_tvar")):
         vys = B.surove_redirect(*args, pov)
         bod(kod, "presna zhoda pred SDK: %s -> %s" % (args[0], cak), vys == cak, vys)
+    mp = (b'--b\r\nContent-Disposition: form-data; name="redirect_uri"\r\n\r\nhttps://zle.skuska.test/cb\r\n--b--\r\n')
+    ue = "application/x-www-form-urlencoded"
+    for kod, args, typy, cak in (
+            ("R10", ("/authorize", "POST", b"redirect_uri=" + W1.encode(), {"content-type": "multipart/form-data; boundary=b"}, mp),
+             ["multipart/form-data; boundary=b"], "redirect_typ_obsahu"),
+            ("R11", ("/authorize", "POST", b"", {"content-type": ue}, mp), ["multipart/form-data; boundary=b", ue], "redirect_typ_obsahu"),
+            ("R12", ("/authorize", "HEAD", b"redirect_uri=" + W1.encode(), {"content-type": ue}, b"redirect_uri=https://zle.skuska.test/cb"),
+             [ue], "redirect_metoda"),
+            ("R13", ("/authorize", "POST", b"", {}, b"redirect_uri=" + W1.encode()), [], "redirect_typ_obsahu"),
+            ("R14", ("/authorize", "POST", b"", {"content-type": "text/plain"}, b"redirect_uri=" + W1.encode()), ["text/plain"],
+             "redirect_typ_obsahu"),
+            ("R15", ("/authorize", "POST", b"redirect_uri=https://zle.skuska.test/cb", {"content-type": "Application/X-WWW-Form-Urlencoded ; charset=utf-8"},
+                     b"redirect_uri=" + W1.encode()), ["Application/X-WWW-Form-Urlencoded ; charset=utf-8"], None),
+            ("R16", ("/authorize", "GET", b"redirect_uri=" + W1.encode(), {}, b""), [], "redirect_nenastaveny"),
+            ("R17", ("/register", "POST", b"", {}, json.dumps({"redirect_uris": [W1]}).encode()), [], "redirect_nenastaveny")):
+        vys = B.surove_redirect(*args, set() if kod in ("R16", "R17") else pov, typy)
+        bod(kod, "zdroj ako SDK / prazdny zoznam: %s %s -> %s" % (args[1], (typy or ["-"])[0][:22], cak), vys == cak, vys)
+    # rozdielova skuska: pri prijatom POST urlencoded brana vidi presne tie redirect_uri ako SDK (Request.form() Starlette)
+    tela = [b"redirect_uri=" + W1.encode(), b"a=1;redirect_uri=https://zle.skuska.test/cb", b"redirect_uri=" + W1.encode() + b";x=1",
+            b"redirect_uri=https%3A%2F%2Fw1.skuska.test%2Foauth%2Fcallback", b"redirect_uri=" + W1.encode() + b"&redirect_uri=" + W1.encode(),
+            b"redirect%5Furi=https://zle.skuska.test/cb", b"redirect_uri=https://zle.skuska.test/cb", b"+redirect_uri=x",
+            b"redirect_uri=" + W1.encode() + b"%00", b"&&redirect_uri=" + W1.encode() + b"&", b"redirect_uri", b"redirect_uri=",
+            b"redirect_uri=" + W1.encode().replace(b"/", b"%2f")]
+    rozdiel = []
+    for telo in tela:
+        sdk = [v for k, v in asyncio.run(starlette_formular(telo, [ue.encode()])) if k == "redirect_uri"]
+        cak = "redirect_duplicitny" if len(sdk) > 1 else ("redirect_presna_zhoda" if sdk and sdk[0] not in pov else None)
+        vys = B.surove_redirect("/authorize", "POST", b"", {"content-type": ue}, telo, pov, [ue])
+        if vys != cak:
+            rozdiel.append((telo, vys, cak))
+    bod("R18", "rozdielova skuska %d tiel: verdikt brany = verdikt z hodnot, ktore vidi SDK (Starlette form)" % len(tela), not rozdiel, rozdiel)
 
     # ---- autorizacia: len konzola, poistka vlastnika, jadro ----
     priamo = {"uid": 0, "gid": 0, "pid": 1}
@@ -228,6 +274,29 @@ def main():
     chyby = {x.get("kod") for x in audity() if x.get("operacia") == "redirect_nastav" and x.get("ok") is False}
     bod("D3", "audit odmietnuti: vela, zly, zmena, skuska, uid, vlastnik, jadro",
         {"vela-redirect", "zly-redirect", "zmena-medzitym", "skuska-neprela", "nepovolene-uid", "vlastnik-nenastaveny", "cudzia-uroven"} <= chyby, chyby)
+
+    # ---- O1: odobratie adresy zneplatni vydany nevymeneny kod; vratenie adresy ho neobnovi ----
+    rev = op({"op": "redirect_stav"})["revizia"]
+    odp = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1, W2], "revizia": rev})
+    with B.UL.transakcia() as db:
+        for h, adresa in (("o1-w2", W2), ("o1-w1", W1), ("o1-env", ENV)):
+            db.execute("INSERT INTO kody (hash, pripojenie, generacia, client_id, data, exp) VALUES (?, ?, 1, ?, ?, ?)",
+                       (h, "con_" + "2" * 16, "nxc_o1", json.dumps({"redirect_uri": adresa, "scopes": ["mcp"], "code_challenge": "x",
+                                                                   "explicit": True}), time.time() + 300))
+    def kody():
+        with B.UL.citaj() as db:
+            return sorted(r[0] for r in db.execute("SELECT hash FROM kody WHERE hash LIKE 'o1-%'"))
+    odp1 = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1], "revizia": odp["revizia"]})
+    po_odobrati = kody()
+    odp2 = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1, W2], "revizia": odp1["revizia"]})
+    a_o1 = [x for x in audity() if x.get("operacia") == "redirect_nastav" and x.get("ok") is True][-2:]
+    bod("O1", "odobratie W2 zneplatni kod na W2 (W1 a env ostanu), vratenie W2 ho neobnovi, v audite len pocet",
+        odp1.get("ok") and odp2.get("ok") and po_odobrati == ["o1-env", "o1-w1"] and kody() == ["o1-env", "o1-w1"]
+        and [x.get("zneplatnene_kody") for x in a_o1] == [1, 0], (po_odobrati, kody(), [x.get("zneplatnene_kody") for x in a_o1]))
+    with B.UL.transakcia() as db:
+        db.execute("DELETE FROM kody WHERE hash LIKE 'o1-%'")
+    rev = op({"op": "redirect_stav"})["revizia"]
+    op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1], "revizia": rev})
 
     # ---- prazdne zjednotenie: bot zvonku nepripoji, B1 ano; /register 400 ----
     rev = op({"op": "redirect_stav"})["revizia"]
@@ -328,6 +397,22 @@ def skuska_token_vstup(B, druh):
     return B._SkuskaPoskytovatel(info, kod), form
 
 
+async def starlette_formular(telo, typy):
+    """Hodnoty formulara presne tak, ako ich vidi SDK pri POST /authorize: Request.form() Starlette nad tymi istymi bajtmi."""
+    from starlette.requests import Request
+    poslane = False
+
+    async def prijmi():
+        nonlocal poslane
+        if poslane:
+            return {"type": "http.disconnect"}
+        poslane = True
+        return {"type": "http.request", "body": telo, "more_body": False}
+    r = Request({"type": "http", "method": "POST", "path": "/authorize", "query_string": b"",
+                 "headers": [(b"content-type", t) for t in typy]}, prijmi)
+    return list((await r.form()).multi_items())
+
+
 def klient(cesta, rezim):
     """Druhy ucet (iny uid ako brana): spojenie bez dat."""
     s = socket.socket(socket.AF_UNIX)
@@ -390,10 +475,26 @@ async def prazdne_spojenie(B, tmp, audity):
     await spoj()
     await pockaj()
     bod("S6", "uid brany v zozname vlastnika, spojenie bez dat -> ziadny zaznam", vsetky() == n, (n, vsetky()))
+    n = pocet()
     odp = await spoj(b'{"op":"redirect_stav"}\n', 15)
     await pockaj()
-    bod("S7", "uid brany v zozname vlastnika s poziadavkou -> spracuje sa (prvy bajt sa nestrati)", b'"ok": true' in odp or b'"ok":true' in odp, odp)
+    bod("S7", "uid brany v zozname vlastnika s poziadavkou -> zaznam a odmietnutie nepovolene-uid (nikdy sa nespracuje)",
+        pocet() == n + 1 and b"nepovolene-uid" in odp, (n, pocet(), odp))
+    n = pocet()
+    t = time.monotonic()
+    odp = await spoj(cakaj=20)
+    await pockaj()
+    bod("S8", "uid brany v zozname vlastnika, otvorene bez dat do 10 s -> zaznam a nepovolene-uid (nie zla-poziadavka)",
+        pocet() == n + 1 and b"nepovolene-uid" in odp and time.monotonic() - t >= 9, (n, pocet(), odp))
     B.VLASTNIK_UID = stare_vl
+    # uid konzoly = uid brany (chybna konfiguracia): ani tak sa poziadavka od uid brany nespracuje
+    stara_k = B.KONZOLA_UID
+    B.KONZOLA_UID = os.getuid()
+    n = pocet()
+    odp = await spoj(b'{"op":"redirect_stav","za_uid":%d}\n' % VLASTNIK, 15)
+    await pockaj()
+    B.KONZOLA_UID = stara_k
+    bod("S9", "uid brany zhodne s uid konzoly -> zaznam a nepovolene-uid", pocet() == n + 1 and b"nepovolene-uid" in odp, (n, pocet(), odp))
     server.close()
 
 

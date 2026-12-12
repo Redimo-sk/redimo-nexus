@@ -10,7 +10,7 @@ B=$(/usr/bin/python3 -IB -c "import sys; sys.path.insert(0,'$TOP/foundation'); i
 fail=0
 bod() { if [ "$2" = 0 ]; then echo "OK   $1"; else echo "ZLE  $1"; fail=1; fi; }
 priprav() {   # $1 = cesta ExecStart brány pred behom, $2 = riadok NEXUS_BRANA_VLASTNIK_UID pred behom (prázdny = bez riadku)
-    unset CP INSTAL_ZLE FAIL_START INSTAL_UID INSTAL_MODE
+    unset CP CP_ZLE CP_MENI INSTAL_ZLE FAIL_START INSTAL_UID INSTAL_MODE INSTAL_VLASTNIK FAKE_ARGV
     T=$(mktemp -d); export ROOT=$T
     mkdir -p $T/etc/systemd/system $T/etc/redimo-nexus $T/etc/redimo-nexus-brana-boti $T/state
     for u in redimo-nexus-most.service redimo-nexus-brana-boti.service; do
@@ -23,7 +23,9 @@ priprav() {   # $1 = cesta ExecStart brány pred behom, $2 = riadok NEXUS_BRANA_
 #!/bin/bash
 echo "\$*" >> $T/state/volania
 case "\$1" in
-show) echo "{ path=\$(sed -n 's/^ExecStart=\\([^ ]*\\).*/\\1/p' $T/etc/systemd/system/\$5) ; argv[]=x }";;
+show) f=$T/etc/systemd/system/\$5
+      a=\$(sed -n 's/^ExecStart=//p' \$f); [ -n "\${FAKE_ARGV:-}" ] && [ "\$5" = redimo-nexus-brana-boti.service ] && a=\$FAKE_ARGV
+      echo "{ path=\$(sed -n 's/^ExecStart=\\([^ ]*\\).*/\\1/p' \$f) ; argv[]=\$a ; ignore_errors=no ; start_time=[n/a] }";;
 is-active) exit 0;;
 start) [ "\${FAIL_START:-0}" = 1 ] && exit 1; exit 0;;
 esac
@@ -38,13 +40,15 @@ done
 f=$T/etc/redimo-nexus-brana-boti/brana.env; t=\$(mktemp -p $T/etc/redimo-nexus-brana-boti)
 { grep -v '^NEXUS_BRANA_VLASTNIK_UID=' \$f; echo "NEXUS_BRANA_VLASTNIK_UID=\${INSTAL_UID:-0,1000}"; } > \$t; chmod \${INSTAL_MODE:-0600} \$t; mv \$t \$f
 [ "\${INSTAL_ZLE:-0}" = 1 ] && { echo "chyba"; exit 1; }
+echo "GrokBot: vlastník brány uid \${INSTAL_VLASTNIK:-1000} je v NEXUS_BRANA_VLASTNIK_UID."
 echo local_gateway_internal
 EOF
-    # cp, ktorý zlyhá pri kopírovaní do cieľa obsahujúceho \$CP_ZLE (len pre skúšku zlyhanej zálohy)
+    # cp, ktorý zlyhá pri kopírovaní do cieľa obsahujúceho \$CP_ZLE, alebo pred kopírovaním do cieľa s \$CP_MENI zmení zdroj
     cat > $T/cp <<'EOF'
 #!/bin/bash
-for a in "$@"; do last=$a; done
-case "$last" in *"$CP_ZLE"*) exit 1;; esac
+for a in "$@"; do prev=${last:-}; last=$a; done
+case "$last" in *"${CP_ZLE:-@@}"*) exit 1;; esac
+case "$last" in *"${CP_MENI:-@@}"*) echo "# zmena medzi snimkou a kopiou" >> "$prev";; esac
 exec /bin/cp "$@"
 EOF
     chmod +x $T/systemctl $T/install $T/cp
@@ -121,6 +125,52 @@ sleep 1
 out=$(bash "$SKRIPT" instalacia 2>&1); rc=$?
 wait $drzi
 bod "súbežný beh: odmietne zámok (rc 2), inštalátor sa nespustil" $([ $rc = 2 ] && [ ! -e $ROOT/state/instalator ] && echo 0 || ukaz "$out")
+
+# --- R7 kolo 2 (rozhodnutie architekta 12. 12.): H2 a M5
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python ""
+pred=$(povodne)
+out=$(CP=$ROOT/cp CP_MENI=/zaloha- bash "$SKRIPT" instalacia 2>&1); rc=$?
+bod "H2: zdroj zmenený medzi snímkou a kópiou: záloha neplatí (rc 1), inštalátor sa nespustil" $([ $rc = 1 ] \
+    && [ ! -e $ROOT/state/instalator ] && echo "$out" | grep -q "nesedí so snímkou" && echo 0 || ukaz "$out")
+
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python ""
+out=$(bash "$SKRIPT" instalacia 2>&1); rc=$?
+C=$(echo "$out" | sed -n 's/^CAS \([0-9T-]*\) .*/\1/p'); Z=$ROOT/etc/redimo-nexus-brana-boti/zaloha-$C
+po=$(povodne); echo "# poskodena zaloha" >> $Z/brana.env; : > $ROOT/state/volania
+out=$(bash "$SKRIPT" navrat "$C" 2>&1); rc=$?
+bod "H2: poškodená záloha pri návrate: rc 1, nič sa nezastavilo ani neprepísalo" $([ $rc = 1 ] && [ "$(povodne)" = "$po" ] \
+    && ! grep -q "^stop" $ROOT/state/volania && echo "$out" | grep -q "nesedí so snímkou" && echo 0 || ukaz "$out")
+
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python ""
+out=$(bash "$SKRIPT" instalacia 2>&1); rc=$?
+C=$(echo "$out" | sed -n 's/^CAS \([0-9T-]*\) .*/\1/p')
+out=$(FAKE_ARGV="/opt/nexus-grokbot/6723a7d6/venv/bin/python iny-argument" bash "$SKRIPT" navrat "$C" 2>&1); rc=$?
+bod "H2: návrat s iným argumentom ExecStart pri rovnakom interprete: FAIL (rc 1)" $([ $rc = 1 ] \
+    && echo "$out" | grep -q "brána nebeží z pôvodného balíka" && echo 0 || ukaz "$out")
+
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python "NEXUS_BRANA_VLASTNIK_UID=0,01000"
+out=$(INSTAL_UID=0,1000 bash "$SKRIPT" instalacia 2>&1); rc=$?
+bod "M5: 01000 a 1000 je to isté uid: nič neodobraté, PASS" $([ $rc = 0 ] && echo 0 || ukaz "$out")
+
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python ""
+pred=$(povodne)
+out=$(INSTAL_UID=0,2000 bash "$SKRIPT" instalacia 2>&1); rc=$?
+bod "M5: zoznam s 0 a iným uid bez vlastníka 1000: FAIL a návrat (rc 3)" $([ $rc = 3 ] && [ "$(povodne)" = "$pred" ] \
+    && echo "$out" | grep -q "chýba uid vlastníka 1000" && echo 0 || ukaz "$out")
+
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python "NEXUS_BRANA_VLASTNIK_UID=0,1000"
+out=$(INSTAL_UID=0,1000,abc bash "$SKRIPT" instalacia 2>&1); rc=$?
+bod "M5: neplatná položka v zozname po inštalácii: FAIL (rc 3)" $([ $rc = 3 ] && echo 0 || ukaz "$out")
+
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python ""
+chmod 0644 $ROOT/etc/redimo-nexus-brana-boti/brana.env
+out=$(INSTAL_MODE=0644 bash "$SKRIPT" instalacia 2>&1); rc=$?
+bod "M5: nezmenené 0644 (inštalátor nesprísnil na 0640): FAIL a návrat (rc 3)" $([ $rc = 3 ] \
+    && echo "$out" | grep -q "voľnejšie ako 640" && echo 0 || ukaz "$out")
+
+priprav /opt/nexus-grokbot/6723a7d6/venv/bin/python ""
+out=$(INSTAL_MODE=0400 bash "$SKRIPT" instalacia 2>&1); rc=$?
+bod "M5: inštalátor zmenil prísne práva 0600 na 0400: FAIL (rc 3)" $([ $rc = 3 ] && echo 0 || ukaz "$out")
 
 [ $fail = 0 ] && echo "VYSLEDOK PASS" || echo "VYSLEDOK FAIL"
 exit $fail

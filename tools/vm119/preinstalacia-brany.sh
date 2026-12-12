@@ -34,9 +34,15 @@ bad()  { echo "FAIL $*"; fail=1; }
 info() { echo "INFO $*"; }
 sha()  { sha256sum "$1" 2>/dev/null | cut -d" " -f1; }
 ex()   { $SYSTEMCTL show -p ExecStart --value "$1" | grep -o "path=[^ ;]*" | head -1 | cut -d= -f2; }
+# celý príkaz ExecStart (interpret aj argumenty), nie len cesta interpretu (R7 kolo 2, H2)
+argv() { $SYSTEMCTL show -p ExecStart --value "$1" | grep -o "argv\[\]=[^;]*" | head -1 | sed 's/^argv\[\]=//; s/ *$//'; }
 uidy() { grep "^NEXUS_BRANA_VLASTNIK_UID=" "$1" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '\r'; }
-# zoznam UID ako množina (rovnaké pravidlo ako brána: čísla oddelené čiarkou, okrajové medzery a prázdne položky sa ignorujú)
-mnozina() { echo "$1" | tr ',' '\n' | tr -d ' \t' | grep -v '^$' | sort -u; }
+# zoznam UID ako množina čísel (rovnaké pravidlo ako brána: okrajové medzery a prázdne položky sa ignorujú, úvodné nuly
+# nemenia číslo: 01000 = 1000); neplatná položka je X (R7 kolo 2, M5)
+mnozina() { echo "$1" | tr ',' '\n' | tr -d ' \t' | grep -v '^$' \
+    | awk '/^[0-9]+$/ { sub(/^0+/, ""); print ($0 == "" ? "0" : $0); next } { print "X" }' | sort -u; }
+# práva voľnejšie ako 0640 (akýkoľvek bit mimo rw-r-----)
+volne() { [ $(( 8#$1 & ~8#640 )) != 0 ]; }
 koniec() { [ "$fail" = 0 ] && { echo "VYSLEDOK PASS"; exit 0; } || { echo "VYSLEDOK FAIL"; exit 1; }; }
 bundle() { /usr/bin/python3 -IB -c "import sys; sys.path.insert(0,'$REL'); import install_grokbot as g; print(g.BUNDLE)" 2>/dev/null; }
 [ "$(id -u)" = 0 ] || { echo "spusti cez sudo"; exit 2; }
@@ -73,12 +79,22 @@ kontrola() {
 
 # kópia so zachovaním práv a overením obsahu; zlyhanie = nenulový kód
 kopia() { $CP -a "$1" "$2" && [ -f "$2" ] && [ "$(sha "$1")" = "$(sha "$2")" ]; }
+# záloha behu sedí so snímkou v stav (odtlačky troch súborov, vlastník a práva brana.env): overuje sa voči odtlačkom
+# zapísaným PRED kopírovaním, nie voči živým súborom (R7 kolo 2, H2)
+zaloha_ok() {
+    local Z=$1 s; s=$(cat "$Z/stav" 2>/dev/null) || return 1
+    v() { echo "$s" | grep "^$1=" | cut -d= -f2-; }
+    [ -n "$(v env)" ] && [ "$(sha "$Z/brana.env")" = "$(v env)" ] && [ "$(sha "$Z/$U_MOST")" = "$(v most)" ] \
+        && [ "$(sha "$Z/$U_BRANA")" = "$(v brana)" ] && [ "$(stat -c '%U:%G %a' "$Z/brana.env")" = "$(v env_prava)" ]
+}
 
 navrat() {   # $1 = CAS; každý krok sa kontroluje, výsledok overí odtlačky aj beh mosta a brány
     local C=$1 Z=$ETCB/zaloha-$1
     [ -f "$Z/stav" ] && [ -f "$Z/brana.env" ] && [ -f "$Z/$U_BRANA" ] && [ -f "$Z/$U_MOST" ] || { echo "beh $C nemá úplnú zálohu"; exit 2; }
     local s; s=$(cat "$Z/stav")
     hod() { echo "$s" | grep "^$1=" | cut -d= -f2-; }
+    # najprv overiť zálohu voči snímke, až potom zastaviť a prepísať (poškodená záloha nesmie prepísať funkčné súbory)
+    zaloha_ok "$Z" || { bad "záloha behu $C nesedí so snímkou: nič sa nezastavilo ani neprepísalo"; return; }
     $SYSTEMCTL stop $U_BRANA $U_MOST || bad "stop mosta a brány zlyhal"
     for u in $U_MOST $U_BRANA; do
         if [ "$(sha $SYSD/$u)" != "$(sha $Z/$u)" ]; then
@@ -96,8 +112,10 @@ navrat() {   # $1 = CAS; každý krok sa kontroluje, výsledok overí odtlačky 
         && ok "jednotky ako pred inštaláciou" || bad "jednotky iné ako pred inštaláciou"
     [ "$(sha $ENVF)" = "$(hod env)" ] && [ "$(stat -c '%U:%G %a' "$ENVF")" = "$(hod env_prava)" ] \
         && ok "brana.env ako pred inštaláciou (obsah aj práva)" || bad "brana.env iné ako pred inštaláciou"
-    [ "$(ex $U_BRANA)" = "$(hod exec)" ] && $SYSTEMCTL is-active -q $U_BRANA && ok "brána beží z pôvodného balíka" || bad "brána nebeží z pôvodného balíka"
-    [ "$(ex $U_MOST)" = "$(hod exec_most)" ] && $SYSTEMCTL is-active -q $U_MOST && ok "most beží z pôvodného balíka" || bad "most nebeží z pôvodného balíka"
+    [ "$(ex $U_BRANA)" = "$(hod exec)" ] && [ "$(argv $U_BRANA)" = "$(hod exec_argv)" ] && $SYSTEMCTL is-active -q $U_BRANA \
+        && ok "brána beží z pôvodného balíka (celý ExecStart)" || bad "brána nebeží z pôvodného balíka"
+    [ "$(ex $U_MOST)" = "$(hod exec_most)" ] && [ "$(argv $U_MOST)" = "$(hod exec_most_argv)" ] && $SYSTEMCTL is-active -q $U_MOST \
+        && ok "most beží z pôvodného balíka (celý ExecStart)" || bad "most nebeží z pôvodného balíka"
 }
 
 case $REZIM in
@@ -110,13 +128,15 @@ instalacia)
     # záloha pred inštaláciou: nový adresár behu (CAS s PID, zámok), stav s odtlačkami a tri overené kópie;
     # akékoľvek zlyhanie = inštalátor sa nespustí
     mkdir -m 0700 "$Z" || { bad "adresár zálohy $Z nejde založiť"; echo "záloha zlyhala, nič sa nemení"; koniec; }
-    ( umask 077; printf "env=%s\nenv_prava=%s\nmost=%s\nbrana=%s\nexec=%s\nexec_most=%s\nrel=%s\nuid=%s\n" "$(sha $ENVF)" \
-        "$(stat -c '%U:%G %a' "$ENVF")" "$(sha $SYSD/$U_MOST)" "$(sha $SYSD/$U_BRANA)" "$(ex $U_BRANA)" "$(ex $U_MOST)" \
-        "$(readlink -f $REL)" "$(uidy "$ENVF")" > "$Z/stav" ) || bad "zápis stavu zálohy zlyhal"
+    ( umask 077; printf "env=%s\nenv_prava=%s\nmost=%s\nbrana=%s\nexec=%s\nexec_most=%s\nexec_argv=%s\nexec_most_argv=%s\nrel=%s\nuid=%s\n" \
+        "$(sha $ENVF)" "$(stat -c '%U:%G %a' "$ENVF")" "$(sha $SYSD/$U_MOST)" "$(sha $SYSD/$U_BRANA)" "$(ex $U_BRANA)" "$(ex $U_MOST)" \
+        "$(argv $U_BRANA)" "$(argv $U_MOST)" "$(readlink -f $REL)" "$(uidy "$ENVF")" > "$Z/stav" ) || bad "zápis stavu zálohy zlyhal"
     [ -n "$(sha $ENVF)" ] && [ -n "$(sha $SYSD/$U_MOST)" ] && [ -n "$(sha $SYSD/$U_BRANA)" ] || bad "chýba súbor na zálohu"
     kopia "$ENVF" "$Z/brana.env" || bad "záloha brana.env zlyhala"
     kopia "$SYSD/$U_MOST" "$Z/$U_MOST" || bad "záloha $U_MOST zlyhala"
     kopia "$SYSD/$U_BRANA" "$Z/$U_BRANA" || bad "záloha $U_BRANA zlyhala"
+    # kópie musia sedieť s odtlačkami zapísanými pred kopírovaním (zmena zdroja medzi krokmi = záloha neplatí)
+    [ "$fail" = 0 ] && { zaloha_ok "$Z" || bad "záloha nesedí so snímkou (zdroj sa medzitým zmenil)"; }
     [ "$fail" = 0 ] || { echo "záloha zlyhala, inštalátor sa nespustil, nič sa nezmenilo"; koniec; }
     ok "záloha overená ($Z)"
     echo "CAS $C (návrat: sudo bash $0 navrat $C)"
@@ -124,26 +144,35 @@ instalacia)
     info "install_grokbot.py rc $rc: $(echo "$out" | tail -3 | tr '\n' ' ')"
     B=$(bundle)
     if [ $rc = 0 ] && echo "$out" | grep -q "local_gateway_active\|local_gateway_internal"; then
-        [ "$(ex $U_BRANA)" = "/opt/nexus-grokbot/$B/venv/bin/python" ] && $SYSTEMCTL is-active -q $U_BRANA \
-            && ok "brána beží z /opt/nexus-grokbot/$B" || bad "brána nebeží z balíka $B"
-        [ "$(ex $U_MOST)" = "/opt/nexus-grokbot/$B/venv/bin/python" ] && $SYSTEMCTL is-active -q $U_MOST \
-            && ok "most beží z /opt/nexus-grokbot/$B" || bad "most nebeží z balíka $B"
+        case "$(ex $U_BRANA) $(argv $U_BRANA)" in
+            "/opt/nexus-grokbot/$B/venv/bin/python /opt/nexus-grokbot/$B/venv/bin/python"*)
+                $SYSTEMCTL is-active -q $U_BRANA && ok "brána beží z /opt/nexus-grokbot/$B" || bad "brána nie je active" ;;
+            *) bad "brána nebeží z balíka $B" ;;
+        esac
+        case "$(ex $U_MOST) $(argv $U_MOST)" in
+            "/opt/nexus-grokbot/$B/venv/bin/python /opt/nexus-grokbot/$B/venv/bin/python"*)
+                $SYSTEMCTL is-active -q $U_MOST && ok "most beží z /opt/nexus-grokbot/$B" || bad "most nie je active" ;;
+            *) bad "most nebeží z balíka $B" ;;
+        esac
+        # UID číselne (R7 kolo 2, M5): nič neodobraté, žiadna neplatná položka, uid vlastníka (z výpisu inštalátora) je
+        # v zozname a je > 0; bez predošlého zoznamu presne {0, uid vlastníka}
         pred=$(mnozina "$(grep '^uid=' "$Z/stav" | cut -d= -f2-)"); po=$(mnozina "$(uidy "$ENVF")")
-        # nič neodobraté; pribudlo aspoň jedno uid > 0; bez predošlého zoznamu presne 0 a uid vlastníka
+        vl=$(echo "$out" | sed -n 's/^GrokBot: vlastník brány uid \([0-9]*\) je v NEXUS_BRANA_VLASTNIK_UID\.$/\1/p' | tail -1)
+        vl=$(mnozina "$vl")
         chyba_uid=$(comm -23 <(echo "$pred") <(echo "$po") | grep -c .)
-        nove=$(comm -13 <(echo "$pred") <(echo "$po") | grep -vc '^0$')
-        if [ -z "$pred" ]; then
-            [ "$(echo "$po" | grep -c .)" = 2 ] && echo "$po" | grep -qx 0 && [ "$nove" = 1 ] \
-                && ok "NEXUS_BRANA_VLASTNIK_UID = 0 a uid vlastníka" || bad "NEXUS_BRANA_VLASTNIK_UID po inštalácii nie je 0 a uid vlastníka"
-        else
-            [ "$chyba_uid" = 0 ] && { [ "$nove" -ge 1 ] || [ "$po" = "$pred" ]; } && echo "$po" | grep -qv '^0$' \
-                && ok "NEXUS_BRANA_VLASTNIK_UID: nič neodobraté, uid vlastníka je v zozname" || bad "NEXUS_BRANA_VLASTNIK_UID: odobraté uid alebo chýba vlastník"
-        fi
-        # práva: rovnaké, alebo voľnejšie ako 0640 sprísnené na 0640 (kontrakt 2001161); vlastník vždy rovnaký
-        pp=$(grep '^env_prava=' "$Z/stav" | cut -d= -f2-); pa=$(stat -c '%U:%G %a' "$ENVF")
-        if [ "$pa" = "$pp" ]; then ok "brana.env: rovnaké práva a vlastník"
-        elif [ "${pa% *}" = "${pp% *}" ] && [ "${pa##* }" = 640 ] && [ $(( 8#${pp##* } & ~8#640 )) != 0 ]; then ok "brana.env: voľnejšie práva ${pp##* } sprísnené na 640"
-        else bad "brana.env: zmenené práva alebo vlastník"; fi
+        if [ -z "$vl" ] || [ "$vl" = 0 ] || [ "$vl" = X ]; then bad "inštalátor neuviedol uid vlastníka"
+        elif echo "$po" | grep -qx X; then bad "NEXUS_BRANA_VLASTNIK_UID má neplatnú položku"
+        elif [ "$chyba_uid" != 0 ]; then bad "NEXUS_BRANA_VLASTNIK_UID: inštalátor odobral uid"
+        elif ! echo "$po" | grep -qx "$vl"; then bad "NEXUS_BRANA_VLASTNIK_UID: chýba uid vlastníka $vl"
+        elif [ -z "$pred" ] && [ "$po" != "$(printf '0\n%s\n' "$vl" | sort -u)" ]; then bad "NEXUS_BRANA_VLASTNIK_UID po inštalácii nie je 0 a uid vlastníka"
+        else ok "NEXUS_BRANA_VLASTNIK_UID: nič neodobraté, uid vlastníka $vl je v zozname"; fi
+        # práva: vlastník rovnaký; výsledok nikdy voľnejší ako 0640; voľnejšie práva musia byť sprísnené práve na 0640
+        pp=$(grep '^env_prava=' "$Z/stav" | cut -d= -f2-); pa=$(stat -c '%U:%G %a' "$ENVF"); mp=${pp##* }; ma=${pa##* }
+        if [ "${pa% *}" != "${pp% *}" ]; then bad "brana.env: zmenený vlastník alebo skupina"
+        elif volne "$ma"; then bad "brana.env: práva $ma voľnejšie ako 640"
+        elif [ "$ma" = "$mp" ]; then ok "brana.env: rovnaké práva a vlastník"
+        elif volne "$mp" && [ "$ma" = 640 ]; then ok "brana.env: voľnejšie práva $mp sprísnené na 640"
+        else bad "brana.env: zmenené práva ($mp -> $ma)"; fi
     else
         bad "install_grokbot.py neskončil aktívnou bránou"
     fi

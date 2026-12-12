@@ -168,13 +168,33 @@ def redirect_chyba(a):
     return None
 
 
+def redirect_dotaz_zachovany(adresa, kod="k" * 43, state="s" * 22):
+    """Ostre presmerovanie SDK (construct_redirect_uri, to iste volanie ako authorize brany) rozlozi dotaz adresy a znova ho
+    zakoduje (napr. zahodi parameter s prazdnou hodnotou). Adresa plati, len ak sa povodny dotaz zachova bajtovo presne,
+    za nim pribudnu presne code a state (kazdy raz) a zvysok adresy sa nezmeni. Rovnaka kontrola pre env pri starte aj pre
+    skusku sprievodcu (R7 kolo 2, M1). Ocakava adresu, ktora presla redirect_chyba."""
+    from mcp.server.auth.provider import construct_redirect_uri as _skladaj
+    try:
+        cesta = _skladaj(adresa, code=kod, state=state)
+        p, o = urlparse(cesta), urlparse(adresa)
+    except (ValueError, TypeError):
+        return False
+    if (p.scheme, p.netloc, p.path, p.params) != (o.scheme, o.netloc, o.path, o.params) or p.fragment:
+        return False
+    if p.query != o.query + ("&" if o.query else "") + urlencode([("code", kod), ("state", state)]):
+        return False
+    q = [k for k, _ in parse_qsl(p.query, keep_blank_values=True)]
+    return q.count("code") == 1 and q.count("state") == 1
+
+
 _REDIRECT_SUROVE = os.environ.get("NEXUS_BRANA_REDIRECT", "")
 _REDIRECT_POLOZKY = _REDIRECT_SUROVE.split(",") if _REDIRECT_SUROVE else []
-# povodne polozky sa kontroluju presne tak, ako su (medzera, prazdna polozka aj duplicita = chyba), az potom zoznam
+# povodne polozky sa kontroluju presne tak, ako su (medzera, prazdna polozka aj duplicita = chyba), az potom zoznam;
+# kazda adresa musi prejst aj zachovanim dotazu pri ostrom presmerovani (ako skuska sprievodcu)
 if (len(_REDIRECT_POLOZKY) > REDIRECT_MAX or len(set(_REDIRECT_POLOZKY)) != len(_REDIRECT_POLOZKY)
-        or any(redirect_chyba(x) for x in _REDIRECT_POLOZKY)):
+        or any(redirect_chyba(x) or not redirect_dotaz_zachovany(x) for x in _REDIRECT_POLOZKY)):
     sys.exit("NEXUS_BRANA_REDIRECT: najviac 5 roznych adries oddelenych ciarkou bez medzier, kazda absolutna https:// "
-             "v presnom tvare, bez fragmentu, prihlasovacich udajov a hviezdicky.")
+             "v presnom tvare, bez fragmentu, prihlasovacich udajov a hviezdicky, s dotazom, ktory presmerovanie zachova.")
 REDIRECT_ENV = sorted(_REDIRECT_POLOZKY)
 
 
@@ -1088,15 +1108,8 @@ async def redirect_skuska(adresa, povolene):
         if uri != adresa:
             return False
         kod, state = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
-        cesta = construct_redirect_uri(uri, code=kod, state=state)
-        p, o = urlparse(cesta), urlparse(adresa)
-        if (p.scheme, p.netloc, p.path, p.params) != (o.scheme, o.netloc, o.path, o.params) or p.fragment:
-            return False
         # povodny dotaz musi zostat bajtovo rovnaky (SDK ho rozlozi a znova zakoduje); za nim presne code a state
-        if p.query != o.query + ("&" if o.query else "") + urlencode([("code", kod), ("state", state)]):
-            return False
-        q = parse_qsl(p.query, keep_blank_values=True)
-        if [k for k, _ in q].count("code") != 1 or [k for k, _ in q].count("state") != 1:
+        if not redirect_dotaz_zachovany(uri, kod, state):
             return False
         verifier = secrets.token_urlsafe(48)
         posk = _SkuskaPoskytovatel(info, AuthorizationCode(
@@ -1204,9 +1217,21 @@ async def redirect_nastav(p, subjekt, z, zle):
         t = time.time()
         for a in sorted(nove):
             db.execute("INSERT INTO redirect_sprievodca (adresa, zalozene) VALUES (?, ?)", (a, t))
+        # R7 kolo 2, O1: vydany a nevymeneny kod na adresu, ktora po zmene nie je v zjednotenom zozname, sa v tej istej
+        # transakcii zneplatni (vratenie adresy ho uz neobnovi); kod nie je tajomstvo vlastnika, v audite len pocet
+        povolene_po, zneplatnene = set(REDIRECT_ENV) | set(nove), 0
+        for k in db.execute("SELECT hash, data FROM kody").fetchall():
+            try:
+                adresa_kodu = json.loads(k["data"]).get("redirect_uri")
+            except (ValueError, AttributeError):
+                adresa_kodu = None
+            if adresa_kodu not in povolene_po:
+                db.execute("DELETE FROM kody WHERE hash = ?", (k["hash"],))
+                zneplatnene += 1
         zoznam = redirect_zoznam(sorted(nove))
         UL.audit_v(db, "riadenie", dict(z, ok=True, stary_sha=hash_z(stare), novy_sha=hash_z(nove), pocet=len(nove),
-                                        hostitelia=sorted({urlparse(a).hostname for a in nove}), skuska="ok"), None)
+                                        hostitelia=sorted({urlparse(a).hostname for a in nove}), skuska="ok",
+                                        zneplatnene_kody=zneplatnene), None)
     return {"ok": True, "redirect": zoznam, "revizia": redirect_revizia(zoznam, nove), "skuska": "ok"}
 
 
@@ -1496,26 +1521,24 @@ async def vlastnik_spojenie(reader, writer):
             pid = uid = gid = None
         subjekt = {"uid": uid, "gid": gid, "pid": pid}
         konzola = uid is not None and KONZOLA_UID is not None and uid == KONZOLA_UID
-        prvy = b""
-        if uid is not None and uid == os.getuid():
+        brana = uid is not None and uid == os.getuid()
+        if brana:
             # Overenie pocuvania z grokbot-console-socket.py (ExecStartPost brany, uid brany): pripoji sa a bez dat
-            # zavrie. Len taketo prazdne spojenie (EOF pred prvym bajtom) sa zahodi bez auditu a bez odpovede, a to pred
-            # kazdym vetvenim (aj ked je uid brany v zozname vlastnika). Prvy bajt alebo 10 s = bezne spracovanie s auditom.
+            # zavrie. Len taketo prazdne spojenie (EOF pred prvym bajtom) sa zahodi bez auditu a bez odpovede. Od uid brany
+            # sa poziadavka nikdy nespracuje (ani ked je uid brany v zozname vlastnika alebo je to uid konzoly): prvy bajt
+            # aj 10 s bez dat = auditovane nepovolene-uid (kontrakt, R7 kolo 2, M4).
             try:
                 prvy = await asyncio.wait_for(reader.read(1), 10)
             except (asyncio.TimeoutError, OSError):
                 prvy = None
             if prvy == b"":
                 return
-        if uid is None or (uid not in VLASTNIK_UID and not konzola):
+        if brana or uid is None or (uid not in VLASTNIK_UID and not konzola):
             UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "nepovolene-uid", "subjekt": subjekt})
             odp = {"ok": False, "chyba": "nepovolene-uid"}
-        elif prvy is None:
-            UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "zla-poziadavka", "subjekt": subjekt})
-            odp = {"ok": False, "chyba": "zla-poziadavka"}
         else:
             try:
-                riadok = prvy + (await asyncio.wait_for(reader.readline(), 10) if prvy != b"\n" else b"")
+                riadok = await asyncio.wait_for(reader.readline(), 10)
                 if len(riadok) > 16384:
                     raise ValueError
                 p = json.loads(riadok.decode("utf-8"))
@@ -2104,20 +2127,31 @@ def _bez_duplicit(pary):
     return d
 
 
-def surove_redirect(cesta, metoda, query, hl, telo, povolene):
+def surove_redirect(cesta, metoda, query, hl, telo, povolene, typy_obsahu=None):
     """Presna zhoda POVODNYCH hodnot pred SDK (SDK ich normalizuje cez AnyUrl): redirect_uri z dotazu alebo formulara
     /authorize a kazda polozka redirect_uris z tela /register musi byt bez upravy v zjednoteni env ∪ sprievodca.
     None = v poriadku (alebo poziadavku odmietne SDK samo), inak kod pre audit."""
     if cesta == "/authorize":
-        if metoda == "POST" and hl.get("content-type", "").split(";")[0].strip().lower() == "application/x-www-form-urlencoded":
+        # Brana kontroluje presne ten vstup, ktory cita SDK (AuthorizationHandler, mcp 1.30): pri GET dotaz, pri kazdej inej
+        # metode telo cez request.form() Starlette (urlencoded aj multipart). R7 kolo 2, H1: pri POST len jedna hlavicka
+        # Content-Type application/x-www-form-urlencoded (Starlette cita prvu hlavicku, slovnik hl poslednu), multipart,
+        # iny alebo chybajuci typ a viac hlaviciek sa odmietnu pred SDK; HEAD a ine metody tiez (SDK by citalo telo).
+        if metoda == "GET":
+            text = query.decode("latin-1")
+        elif metoda == "POST":
+            typy = typy_obsahu if typy_obsahu is not None else ([hl["content-type"]] if "content-type" in hl else [])
+            if len(typy) != 1 or typy[0].split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+                return "redirect_typ_obsahu"
             if not telo.isascii():
                 return "redirect_tvar"
             text = telo.decode("ascii")
         else:
-            text = query.decode("latin-1")
+            return "redirect_metoda"
         hodnoty = [v for k, v in parse_qsl(text, keep_blank_values=True) if k == "redirect_uri"]
         if len(hodnoty) > 1:
             return "redirect_duplicitny"
+        if hodnoty and not povolene:
+            return "redirect_nenastaveny"
         if hodnoty and hodnoty[0] not in povolene:
             return "redirect_presna_zhoda"
         return None
@@ -2127,6 +2161,8 @@ def surove_redirect(cesta, metoda, query, hl, telo, povolene):
         except ValueError:
             return "redirect_tvar"
         uri = d.get("redirect_uris") if isinstance(d, dict) else None
+        if isinstance(uri, list) and uri and not povolene:
+            return "redirect_nenastaveny"
         if isinstance(uri, list) and any(not isinstance(u, str) or u not in povolene for u in uri):
             return "redirect_presna_zhoda"
     return None
@@ -2385,13 +2421,15 @@ class Straz:
                 if not identita_id:
                     identita_id = OAUTH.identita_obnovovacieho(f.get("refresh_token"), klient)
         if cesta in ("/authorize", "/register"):
-            kod_r = surove_redirect(cesta, scope.get("method"), scope.get("query_string", b""), hl, telo, redirect_povolene())
+            typy_obsahu = [v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"content-type"]
+            kod_r = surove_redirect(cesta, scope.get("method"), scope.get("query_string", b""), hl, telo, redirect_povolene(), typy_obsahu)
             if kod_r:
                 udalost = "oauth-registracia" if cesta == "/register" else "oauth-autorizacia"
                 UL.audit(udalost, {"udalost": udalost, "ok": False, "kod": kod_r, "ip": ip, "pripojenie": r["id"]}, r["id"])
                 self._zly("pip:%s|%s" % (r["id"], ip), ip, r["id"], kod_r, t)
                 return await self._odpoved(send, 400, {"error": "invalid_redirect_uri" if cesta == "/register" else "invalid_request",
-                                                       "error_description": "redirect_uri not allowed"})
+                                                       "error_description": "unsupported authorization request"
+                                                       if kod_r in ("redirect_typ_obsahu", "redirect_metoda") else "redirect_uri not allowed"})
         if identita_id:
             if not self._limit("id:" + identita_id, t):
                 return await self._odpoved(send, 429, {"chyba": "limit"})

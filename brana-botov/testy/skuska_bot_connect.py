@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 from unittest.mock import patch
@@ -274,6 +274,28 @@ def check(owner, bridge, gw, work, dump):
     stav = control(cli, {"op": "redirect_stav", "za_uid": 65534}, user="nobody")
     zmena = control(cli, {"op": "redirect_nastav", "za_uid": 65534, "redirect": [REDIRECT], "revizia": stav["revizia"]}, user="nobody")
     ok("k11", "adresa sa vrati (dalsie body s nou pocitaju)", zmena.get("ok") is True)
+    r = httpx.post(base + "/token", headers=host, timeout=20, data={"grant_type": "authorization_code", "code": code1,
+                   "redirect_uri": REDIRECT, "client_id": public_client, "code_verifier": verifier, "resource": address})
+    ok("k12", "kod vydany pred odobratim adresy ostane neplatny aj po jej vrateni (spravny verifier) -> 400 invalid_grant",
+       r.status_code == 400 and r.json().get("error") == "invalid_grant")
+    # R7 kolo 2, H1: SDK cita pri POST telo cez form() (aj multipart, prva hlavicka Content-Type), pri HEAD tiez telo;
+    # adresa, ktoru SDK znormalizuje na povolenu, by bez kontroly brany presla na 302
+    bnd = "k7hranica"
+    mp = "".join("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (bnd, k_, v_)
+                 for k_, v_ in dict(params, redirect_uri=upper).items()) + "--%s--\r\n" % bnd
+    for kod_k, popis, hlav in (("k13", "multipart", [("Content-Type", "multipart/form-data; boundary=" + bnd)]),
+                               ("k14", "dve hlavicky Content-Type (prva multipart)", [("Content-Type", "multipart/form-data; boundary=" + bnd),
+                                                                                      ("Content-Type", "application/x-www-form-urlencoded")])):
+        r = httpx.post(base + "/authorize", headers=list(host.items()) + hlav, content=mp.encode(), follow_redirects=False, timeout=20)
+        ok(kod_k, "POST /authorize %s s adresou, ktoru SDK znormalizuje -> 400 pred SDK bez presmerovania" % popis,
+           r.status_code == 400 and "location" not in r.headers and r.json().get("error_description") == "unsupported authorization request")
+    r = httpx.request("HEAD", base + "/authorize", headers=dict(host, **{"Content-Type": "application/x-www-form-urlencoded"}),
+                      content=urlencode(dict(params, redirect_uri=upper)).encode(), follow_redirects=False, timeout=20)
+    ok("k15", "HEAD /authorize s telom -> 400 pred SDK bez presmerovania", r.status_code == 400 and "location" not in r.headers)
+    r = httpx.post(base + "/authorize", headers=dict(host, **{"Content-Type": "application/x-www-form-urlencoded"}),
+                   content=urlencode(dict(params, redirect_uri=REDIRECT, state="s2")).encode(), follow_redirects=False, timeout=20)
+    ok("k16", "POST /authorize urlencoded s presnou adresou: 302 (podporovany tvar ostava)", r.status_code == 302
+       and r.headers.get("location", "").startswith(REDIRECT + "?"))
 
     # ---- OAuth and MCP with the issued address; message from the owner and the bot's reply ----
     token = oauth_token(httpx, address, gw)

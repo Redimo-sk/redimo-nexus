@@ -186,7 +186,7 @@ class Install(unittest.TestCase):
         self.assertEqual(g.origin("https://QA.example.test:443/"),"https://qa.example.test")
     def test_payload_and_prepare_entry(self):
         # 2001161: the gateway files of this release, installed into a new bundle (6723a7d6 and R5's f46f452c stay)
-        pins={"brana_boti.py":"cb782a40f3423f64d2bd37077368a56fa5cf031e37d861c203351e537696db8c",
+        pins={"brana_boti.py":"b23f69b58e13cf3e106c1b530e6d96021a0b6dce9eedd6f5447066c6e40a0e61",
               "most.py":"c48d3f42f4614df597e89f0d0677df80a67fc1b3f586e11dfe1443dd4350c196",
               "texty.py":"c63e4f152cc71472c46fcafa4ca121e0bb4cb21660eca858f251ba694574553b",
               "ulozisko_brany.py":"3ac9081418ace179773a1ea144f2f7340ece213b1eb5d9d13bc7a487eee0fbca",
@@ -258,9 +258,14 @@ class Install(unittest.TestCase):
         def spy(path,data,mode=0o644,owner=None):
             if Path(path)==self.conf: writes.append((data,mode))
             return orig(path,data,mode,owner)
-        with patch.object(g,"put",spy):
+        import contextlib,io
+        out=io.StringIO()
+        with patch.object(g,"put",spy),contextlib.redirect_stdout(out):
             self.install()   # clean install: no public origin yet (customer_https_origin_required)
         self.assertEqual(writes,[(g.CONFIG+OWN,0o640)])
+        # R7 kolo 2 (nizky bod M5): aj cista instalacia zapise do logu doplnenie uid vlastnika
+        self.assertIn("vlastník brány doplnený do %s"%g.OWNER_KEY,out.getvalue())
+        self.assertIn("vlastník brány uid",out.getvalue())
         self.assertEqual(stat.S_IMODE(self.conf.stat().st_mode),0o640)
     def test_owner_looser_mode_tightened_to_0640(self):
         self.conf.parent.mkdir()

@@ -18,7 +18,7 @@ SOURCE = Path(__file__).resolve().parent
 USER = "redimo-nexus-brana"
 # Bundle id = first 8 hex of sha256 over the sorted lines "<file> <sha256>" of FILES (test_grokbot_install checks it).
 # 2001161 changed the gateway files, so this release installs them into a new directory; 6723a7d6 stays untouched.
-BUNDLE = "0200ceb4"
+BUNDLE = "81db6cde"
 APP = Path("/opt/nexus-grokbot") / BUNDLE
 CONF = Path("/etc/redimo-nexus-brana-boti/brana.env")
 WHEELS = "94c0de56f01c8cf0372452ce979f94b59910fb45f134c007f62b89b7abbfa5e6"
@@ -393,6 +393,7 @@ def install(root,source,ops,validate=checked):
         conf.parent.mkdir(mode=0o750,exist_ok=True)
         put(conf,with_owner(CONFIG,uid),CONF_MODE)
         changed["gateway"]=True
+        print("GrokBot: vlastník brány doplnený do %s (uid %d)."%(OWNER_KEY,uid))
     # 2001161: the owner's uid in NEXUS_BRANA_VLASTNIK_UID (redirect_nastav accepts only that uid from the console).
     # Existing file: atomic, same owner and group, other lines untouched; the mode is kept unless it is looser than
     # 0640 (then 0640, recorded in the setup log); the gateway restarts in this step when the content changed.
@@ -408,6 +409,8 @@ def install(root,source,ops,validate=checked):
     if after!=before:
         changed["gateway"]=True
         print("GrokBot: vlastník brány doplnený do %s (uid %d)."%(OWNER_KEY,uid))
+    # vždy, aj bez zmeny: preinstalacia-brany.sh podľa toho overí členstvo vlastníka číselne
+    print("GrokBot: vlastník brány uid %d je v %s."%(uid,OWNER_KEY))
     pending=conf.parent/"grokbot-activate.pending"
     if present(pending):
         validate(pending)
