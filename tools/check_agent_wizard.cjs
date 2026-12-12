@@ -556,6 +556,8 @@ function rotatingK9(start){
       return {json:answer};
     }
     if(body.action==='result')return {json:st.recorded[body.request_id] || {state:'unknown'}};
+    // Route contract 2: without st.methods the fixture is a broker of contract 1 (400 invalid_request).
+    if(body.action==='methods')return st.methods ? {json:{methods:st.methods}} : {status:400,json:{error:'invalid_request'}};
     if(body.action==='verify'){st.verifyGen.push(body.expected_generation);
       if(st.verifyAbort){st.verifyAbort=false;return 'abort';}
       if(body.expected_generation!==a.generation)return {status:409,json:{error:'conflict'}};
@@ -815,6 +817,51 @@ async function runRotate(browser,failures,mutate=null){
       check(!errors.length,'double click on Zistiť stav: page errors: '+errors.join(' | '));
     }finally{await ctx.close();}
   }
+  {
+    // 2000938: K9 says the gemini method has no adapter. The provider stays open with the sentence, its account row keeps
+    // "Overiť znova" and "Zadať kľúč znova" visible but inactive with words, the new-account form names the method,
+    // inactive, with the sentence; no verify, store or rotate goes out.
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      k9state.methods=[{id:'gemini_vault_api',adapter:false},{id:'groq_vault_api',adapter:true}];
+      await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+      await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-providers button[data-provider="gemini"]'),null,{timeout:5000});
+      await page.waitForTimeout(200);
+      const p=await page.evaluate(()=>{const b=document.querySelector('.nx-wizard-providers button[data-provider="gemini"]');
+        return {off:b.disabled,text:b.textContent};});
+      check(!p.off && /Nexus zatiaľ nepodporuje/.test(p.text),'no adapter: the provider does not say it '+JSON.stringify(p));
+      await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();
+      await page.waitForSelector('.nx-wizard-accounts li',{timeout:5000});
+      await page.waitForFunction(()=>/Nexus zatiaľ nepodporuje/.test(document.querySelector('.nx-wizard-k9-why')?.textContent || ''),null,{timeout:5000}).catch(()=>{});
+      const v=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        const desc=b=>{const id=b?.getAttribute('aria-describedby');return id ? document.getElementById(id)?.textContent : null;};
+        const again=li.querySelector('button[data-act=rotate-open]'),verify=[...li.querySelectorAll('button')].find(b=>b.textContent==='Overiť znova');
+        const method=document.querySelector('.nx-wizard-k9 .nx-wizard-method');
+        return {again:!!again?.disabled,againWhy:desc(again),verify:!!verify?.disabled,verifyWhy:desc(verify),
+          method:method?.getAttribute('aria-disabled'),methodWhy:desc(method),fields:document.querySelector('.nx-wizard-k9 fieldset')?.disabled};});
+      check(v.again && v.verify && /Nexus zatiaľ nepodporuje/.test(v.againWhy || '') && /Nexus zatiaľ nepodporuje/.test(v.verifyWhy || ''),
+        'no adapter: the row actions are not inactive with words '+JSON.stringify(v));
+      check(v.method==='true' && /Nexus zatiaľ nepodporuje/.test(v.methodWhy || '') && v.fields===true,
+        'no adapter: the new-account form is not inactive with the sentence '+JSON.stringify(v));
+      await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').click({timeout:500}).catch(()=>{});
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click({timeout:500}).catch(()=>{});
+      const writes=posts.filter(p=>p.path==='/api-key-account' && ['store','rotate','verify'].includes(JSON.parse(p.body).action)).length;
+      check(writes===0,'no adapter: K9 writes '+writes);
+      check(!errors.length,'no adapter: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // 2000938: adapter null (K9 could not tell) leaves the method usable; the broker stays the second guard.
+    const {ctx,page,errors,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      k9state.methods=[{id:'gemini_vault_api',adapter:null}];
+      await enterRow(page);
+      const v=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+        return {again:li.querySelector('button[data-act=rotate-open]')?.disabled===false,text:document.querySelector('.nx-wizard')?.textContent || ''};});
+      check(v.again && !/Nexus zatiaľ nepodporuje/.test(v.text),'adapter null: the method is not usable '+JSON.stringify({again:v.again}));
+      check(!errors.length,'adapter null: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
   for(const [state,words] of [['verifying',null],['vault_unavailable',/Keď bude trezor znova dostupný/],['vault_locked',/Keď bude trezor znova dostupný/]]){
     const {ctx,page,errors}=await open(browser,1440,{k9:rotatingK9({...ACC,state,reason:undefined}),mutate});
     try{
@@ -838,6 +885,9 @@ const rotateMutants=[
   ['an incomplete list unlocks the row',"const known=Boolean(row) && typeof row.state==='string' && Object.hasOwn(k9States,row.state);","const known=Boolean(list);"],
   ['ready from the list after a lost answer is not connected',"if(known && row?.state==='ready'){","if(known && row?.state==='ready' && !why){"],
   ['a second Zistiť stav while one runs',"if(settling.has(item.account_id) || ask.disabled)return;ask.disabled=true;",""],
+  ['K9 adapter false ignored',"function adapterOff(id){return s.adapters?.get(id)===false;}","function adapterOff(id){return false;}"],
+  ['K9 adapter null taken as missing',"function adapterOff(id){return s.adapters?.get(id)===false;}","function adapterOff(id){return Boolean(s.adapters) && s.adapters.get(id)!==true;}"],
+  ['row actions open without the adapter',"for(const b of line.querySelectorAll('button[data-act=rotate-open], button[data-act=verify]')){b.disabled=true;","for(const b of []){"],
   ['a wait that ran out is taken as the state',"if(typeof answer?.state!=='string' || answer.state==='verifying'){await settle(id,host,mine,null);return;}",""],
   ['rotate answer replaces the row',"{...old,...item,provider:item.provider || old.provider || s.provider,state:'verifying'}","{...item,provider:item.provider || s.provider,state:'verifying'}"],
 ];
@@ -915,7 +965,7 @@ async function runNoMethod(browser,failures){
     await page.waitForFunction(()=>/zatiaľ neponúka/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
     const f=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>n.matches(':disabled'));
     check(f,'key field active without a vault method');
-    check(!posts.some(p=>p.path==='/api-key-account' && JSON.parse(p.body).action!=='list'),'a K9 write without a vault method');
+    check(!posts.some(p=>p.path==='/api-key-account' && !['list','methods'].includes(JSON.parse(p.body).action)),'a K9 write without a vault method');
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -930,7 +980,7 @@ async function runNoK9(browser,failures){
     await page.waitForFunction(()=>/po aktualizácii trezoru/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
     const f=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>({disabled:n.matches(':disabled'),why:n.closest('fieldset')?.getAttribute('aria-describedby')}));
     check(f.disabled && f.why==='nx-wizard-k9-why','key field not shown inactive without K9 '+JSON.stringify(f));
-    check(!posts.some(p=>p.path==='/api-key-account' && JSON.parse(p.body).action!=='list'),'a K9 write without K9');
+    check(!posts.some(p=>p.path==='/api-key-account' && !['list','methods'].includes(JSON.parse(p.body).action)),'a K9 write without K9');
     await page.keyboard.press('Escape');await frames(page);
     const back=await page.evaluate(()=>({gone:!document.querySelector('dialog.nx-wizard'),focus:document.activeElement?.id}));
     check(back.gone && back.focus==='test-opener','Escape did not close cleanly '+JSON.stringify(back));
