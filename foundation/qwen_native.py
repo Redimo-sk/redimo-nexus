@@ -24,6 +24,7 @@ TOKEN_REGION_ERROR = 'qwen_cn_token_unavailable'
 CLOUD_ENDPOINTS = {
     DEFAULT_METHOD: 'https://maas.qwencloudapi.com/compatible-mode/v1',
     'qwen_cloud_cn_standard': 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1',
+    'qwen_qianwen_cn_standard': 'https://maas.qianwenaiapi.com/compatible-mode/v1',
     'qwen_cloud_intl_token': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
 }
 KEYS = 'https://docs.qwencloud.com/developer-guides/administration/api-keys'
@@ -87,10 +88,17 @@ def cloud_mode(method):
     return 'subscription' if method.endswith('_token') else 'api'
 
 
+def _session_matches(method=None):
+    if _session is None or len(_session) != 4:
+        return False
+    _, _, selected, endpoint = _session
+    return (selected in CLOUD_ENDPOINTS and endpoint == CLOUD_ENDPOINTS[selected]
+            and (method is None or selected == method))
+
+
 def ready(method=None):
     with _lock:
-        return (_session is not None and _session[2] in CLOUD_ENDPOINTS
-                and (method is None or _session[2] == method) and available())
+        return _session_matches(method) and available()
 
 
 def _stop(process):
@@ -110,13 +118,13 @@ def disconnect():
             _stop(_child)
 
 
-def _command(model, subscription=False, method=DEFAULT_METHOD):
+def _command(model, subscription=False, method=DEFAULT_METHOD, *, endpoint=None):
     # Bare disables implicit hooks, memory extraction and context discovery.
     # The explicit deny list removes tools on the pinned version; zero calls
     # additionally enforces an execution limit even for unexpected tool requests.
     return [str(ROOT/'node/bin/node'), str(ROOT/'lib/cli-entry.js'), '--bare',
             '--no-telemetry', '--approval-mode', 'default', '--auth-type',
-            *(['qwen-subscription'] if subscription else ['openai','--openai-base-url',CLOUD_ENDPOINTS[method]]), '--model', model, '--core-tools', 'nexus_no_tools',
+            *(['qwen-subscription'] if subscription else ['openai','--openai-base-url',endpoint or CLOUD_ENDPOINTS[method]]), '--model', model, '--core-tools', 'nexus_no_tools',
             '--exclude-tools', *DENIED, '--max-tool-calls', '0', '--max-session-turns', '1',
             '--max-wall-time', '90', '--output-format', 'json',
             '--system-prompt', 'Produce a text answer only.', '-p', 'Answer the supplied task.']
@@ -173,7 +181,7 @@ def _cancel_subscription_turn():
             _stop(_child)
 
 
-def _run(key, model, prompt, epoch, subscription_home=None, *, method=DEFAULT_METHOD):
+def _run(key, model, prompt, epoch, subscription_home=None, *, method=DEFAULT_METHOD, endpoint=None):
     global _child, _child_subscription
     subscription = subscription_home is not None
     def cancelled():
@@ -191,7 +199,9 @@ def _run(key, model, prompt, epoch, subscription_home=None, *, method=DEFAULT_ME
                 with _lock:
                     if cancelled() or _child is not None:
                         raise ProviderError('Qwen Code pracuje alebo bolo volanie zrušené.')
-                    process = subprocess.Popen(_command(model,subscription,method), env=env, cwd=work, stdin=source,
+                    if not subscription and (endpoint is None or endpoint != CLOUD_ENDPOINTS.get(method)):
+                        raise ProviderError('Zvolený koncový bod Qwen sa zmenil. Pripoj správny účet znova.')
+                    process = subprocess.Popen(_command(model,subscription,method,endpoint=endpoint), env=env, cwd=work, stdin=source,
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
                     _child = process
                     _child_subscription = subscription
@@ -237,14 +247,15 @@ def connect(key, model, method=DEFAULT_METHOD):
     if not isinstance(model,str) or not re.fullmatch(r'qwen[a-z0-9._-]{1,100}',model):
         raise ProviderError('Zadaj presný identifikátor textového modelu Qwen.')
     with _lock:
+        endpoint = CLOUD_ENDPOINTS[method]
         disconnect()
         epoch = _epoch
-    if _run(key,model,PROBE,epoch,method=method).upper().strip(' .') != 'OK':
+    if _run(key,model,PROBE,epoch,method=method,endpoint=endpoint).upper().strip(' .') != 'OK':
         raise ProviderError('Qwen Code nepotvrdil skúšobné spojenie.')
     with _lock:
-        if epoch != _epoch:
+        if epoch != _epoch or CLOUD_ENDPOINTS.get(method) != endpoint:
             raise ProviderError('Pripojenie Qwen Code bolo zrušené.')
-        _session = (key,model,method)
+        _session = (key,model,method,endpoint)
     return {'model':model}
 
 
@@ -256,11 +267,11 @@ def plan(prompt, method=DEFAULT_METHOD):
     if prompt != BRIEF and not is_public_brief(prompt):
         raise ProviderError('Qwen Code prijíma iba schválené prvé zadanie migrácie.')
     with _lock:
-        if _session is None or _session[2] != method:
+        if not _session_matches(method):
             raise ProviderError('Pripoj účet v aplikácii Qwen Code.')
-        key, model, _ = _session
+        key, model, _, endpoint = _session
         epoch = _epoch
-    return _run(key,model,prompt,epoch,method=method)
+    return _run(key,model,prompt,epoch,method=method,endpoint=endpoint)
 
 
 if __name__ == '__main__':

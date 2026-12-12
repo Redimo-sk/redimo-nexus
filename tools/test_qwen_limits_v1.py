@@ -72,6 +72,56 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.from_k9_accounts({'error':'vault_unavailable'})
 
+    def test_owner_overview_qwen_v3_is_scoped_and_current(self):
+        import k9_console
+        import owner_overview as overview
+        from provider_limits_schema import valid_service
+
+        one, two, foreign = account(), account(), account()
+        def selection(row, generation):
+            return {'provider_key': 'qwen', 'connection_id': row['connection_id'],
+                    'seat_id': generation, 'generation': generation, 'access_mode': 'api',
+                    'access_method': 'qwen_vault_api', 'identity_ok': True, 'api_allowed': True}
+
+        a = ('qwen', one['connection_id'])
+        b = ('qwen', two['connection_id'])
+        scope = {a: selection(one, 7), b: selection(two, 9)}
+        new_scope = {a: scope[a], b: dict(scope[b], generation=10)}
+        cur = object()
+        with patch.object(overview, 'require_active_owner', return_value='owner-thread'), \
+                patch.object(overview, '_claude_services', return_value=[]), \
+                patch.object(overview.grok_limits, 'studio_services', return_value=[]), \
+                patch.object(overview, '_scope', return_value=scope) as current, \
+                patch.object(k9_console, 'handle', return_value=(200, {'accounts': [one, two, foreign]})) as read:
+            snapshot = overview._provider_limits(cur, 'owner-thread', scope, 1, None)
+            self.assertEqual(snapshot['version'], 3)
+            services = snapshot['services']
+            self.assertEqual({(s['connection_id'], s['generation']) for s in services},
+                             {(a[1], 7), (b[1], 9)})
+            read.assert_called_once_with({'action': 'list', 'provider': 'qwen'}, timeout=1)
+            for service in services:
+                self.assertTrue(valid_service(service))
+                self.assertEqual(service['connection_state'], 'connected')
+                self.assertEqual(service['windows'][0]['status'], 'unknown')
+                self.assertNotIn('context', service)
+            for row in (one, two, foreign):
+                self.assertNotIn(row['account_id'], json.dumps(snapshot))
+            self.assertNotIn(foreign['connection_id'], json.dumps(snapshot))
+
+            current.return_value = new_scope
+            self.assertEqual(overview._provider_limits(cur, 'owner-thread', scope, 1, None)['services'],
+                             services[:1])
+            current.return_value = scope
+            read.return_value = (200, {'accounts': [dict(one, state='removed'), two]})
+            self.assertEqual(overview._provider_limits(cur, 'owner-thread', scope, 1, None)['services'],
+                             services[1:])
+            read.return_value = (424, {'error': 'vault_unavailable'})
+            self.assertEqual(overview._provider_limits(cur, 'owner-thread', scope, 1, None)['services'], [])
+            read.reset_mock()
+            denied = {a: dict(scope[a], api_allowed=False)}
+            self.assertEqual(overview._provider_limits(cur, 'owner-thread', denied, 1, None)['services'], [])
+            read.assert_not_called()
+
 
 if __name__ == '__main__':
     SCHEMA=json.loads(Path(sys.argv.pop(1)).read_text(encoding='utf-8-sig'))
