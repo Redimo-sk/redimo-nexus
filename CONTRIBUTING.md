@@ -38,5 +38,19 @@ wide phone.
 
 ## Licence of contributions
 
-By contributing you agree that your contribution is licensed under AGPL-3.0-only with the
-additional terms in `ADDITIONAL-TERMS.md` (design assets: CC BY 4.0).
+External contributions (pull requests from people outside the project) are accepted only after
+the contributor has signed the REDIMO Nexus Contributor License Agreement (CLA):
+
+- an individual signs `CLA/CLA-individual.md`;
+- a company or other organisation signs `CLA/CLA-entity.md` through a person authorised to act
+  for it.
+
+To sign, post the comment requested by the CLA bot in your pull request.
+When you sign, we store your GitHub account name, the time of signing and the CLA version,
+only to prove the licence of your contribution, for as long as the contribution is used.
+
+A pull request from a contributor without a signed CLA is not merged. Feedback and bug reports as
+issues are welcome without a CLA.
+
+The project itself remains licensed under AGPL-3.0-only with the additional terms in
+`ADDITIONAL-TERMS.md` (version 2; design assets: CC BY 4.0).

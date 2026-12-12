@@ -5,8 +5,6 @@ The names **REDIMO** and **REDIMO Nexus**, the REDIMO word marks and the REDIMO 
 `console/static/theme/redimo/assets/`) identify the work of Ing. Mgr. Milan Pleško – REDIMO.
 They are not licensed under the AGPL-3.0 or CC BY 4.0.
 
-Status: draft, to be reviewed by legal counsel before the repository becomes public.
-
 ## What you may do without asking
 
 - Keep the attribution "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk" that the
