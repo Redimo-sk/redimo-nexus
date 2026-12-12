@@ -100,6 +100,11 @@ class BalanceRouteTest(unittest.TestCase):
         self.worker.run = self.adapter_run
         self.active_generations = [3, 5]
         self.wallet_granted = True
+        # K9 2001318: the broker's own grant records (k9_grant), separate from the owner hook above. A grant names
+        # the readiness generation it was given for; a later reassignment does not move it.
+        self.broker_grants = [True, True]
+        self.grant_generations = list(self.active_generations)
+        self.active_bindings = 1
         self.override_provider = False
         self.now = datetime(2026, 12, 12, 10, tzinfo=timezone.utc)
 
@@ -116,6 +121,15 @@ class BalanceRouteTest(unittest.TestCase):
                             is_active=1, access_mode='api', access_method=METHOD,
                             provider_key='deepseek' if not self.override_provider else 'groq',
                             account_generation=1)
+        elif 'FROM k9_grant' in query:
+            idx = ACCOUNTS.index(target)
+            self.assertEqual(params, (ACCOUNTS[idx], CONNECTIONS[idx]))
+            grant = dict(grant_id=TICKET, actor='unix:101:owner', account_id=ACCOUNTS[idx], account_generation=1,
+                         connection_id=CONNECTIONS[idx], connection_generation=self.grant_generations[idx],
+                         wallet_scope='connection_exclusive', expires_at=self.now)
+            self.rows = [grant] if self.broker_grants[idx] else []
+        elif 'FROM k9_connection' in query:
+            self.row = dict(n=self.active_bindings)
         else:
             self.row = dict(account_id=target, state='ready', generation=1, kv_version=1,
                             access_method=METHOD, provider='deepseek' if not self.override_provider else 'groq',
@@ -123,6 +137,9 @@ class BalanceRouteTest(unittest.TestCase):
 
     def fetchone(self):
         return self.row
+
+    def fetchall(self):
+        return self.rows
 
     def issue(self, row, action, connection, generation):
         self.assertEqual(action, 'balance')
@@ -190,6 +207,23 @@ class BalanceRouteTest(unittest.TestCase):
         self.after_read = lambda: setattr(self, 'wallet_granted', False)
         self.assertIsNone(self.read())
         self.assertEqual(len(self.requests), 1)
+
+    def test_broker_refuses_without_its_grant(self):
+        """K9 2001318: the broker reads no wallet without its own valid grant, even when the owner hook allows it."""
+        for change in (lambda: self.broker_grants.__setitem__(0, False),
+                       lambda: setattr(self, 'active_bindings', 2),
+                       lambda: self.grant_generations.__setitem__(0, 2)):
+            self.broker_grants, self.grant_generations, self.active_bindings = [True, True], [3, 5], 1
+            change()
+            row = self.read()
+            self.assertNotIn('value', row['windows'][0])
+            self.assertEqual(self.requests, [])
+
+    def test_broker_grant_revoked_during_read_discards_result(self):
+        self.after_read = lambda: self.broker_grants.__setitem__(0, False)
+        row = self.read()
+        self.assertNotIn('value', row['windows'][0])
+        self.assertEqual(self.requests, [('GET', '/user/balance', 0)])
 
     def test_redirect_is_never_followed(self):
         self.status = 302
