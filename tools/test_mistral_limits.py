@@ -13,7 +13,7 @@ def ident(): return str(uuid4())
 class Limits(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2030, 3, 10, 14, tzinfo=timezone.utc)
-        self.a, self.b = (Binding(ident(), 1, "mistral_account") for _ in range(2))
+        self.a, self.b = (Binding(ident(), 1, "mistral_account", "Vibe") for _ in range(2))
         self.pool = SharedPool(ident(), ident(), (self.a, self.b))
         self.view = {b.connection:(b, True, self.pool) for b in self.pool.members}
         self.cap = Capture(self.a, self.pool.pool, "vibe_account_read", self.now,
@@ -62,7 +62,7 @@ class Limits(unittest.TestCase):
         self.assertEqual(self.read(remove,[self.a.connection]),[])
 
     def test_service_separation(self):
-        c,d=Binding(ident(),1,"mistral_agents_api"),Binding(ident(),1,"mistral_vault_api")
+        c,d=Binding(ident(),1,"mistral_agents_api", "Studio"),Binding(ident(),1,"mistral_vault_api", "Studio")
         pool=SharedPool(ident(),ident(),(c,d)); self.view={v.connection:(v,True,pool) for v in (c,d)}
         raw={"vibe_budget":{"usage_percentage":70,"initial_budget":331},"api_budget":{"usage_percentage":0,"initial_budget":128}}
         a,b=self.read(lambda v:replace(self.cap,binding=v,pool=pool.pool,source="billing_budget",payload=raw))
@@ -87,9 +87,9 @@ class Limits(unittest.TestCase):
     def test_no_hidden_accounts_or_duplicate_rows(self):
         self.assertEqual(self.read(ids=[ident()]),[])
         with self.assertRaises(ValueError): self.read(ids=[self.a.connection]*2)
-        with self.assertRaises(ValueError): Binding("personal-label",1,"mistral_account")
+        with self.assertRaises(ValueError): Binding("personal-label",1,"mistral_account", "Vibe")
         for method in ("mistral_account","mistral_api","mistral_agents_api","mistral_vault_api"):
-            b=Binding(ident(),1,method);self.view={b.connection:(b,True,None)}
+            b=Binding(ident(),1,method,"Studio");self.view={b.connection:(b,True,None)}
             self.assertEqual(self.read()[0]["reason"],"source_unavailable")
 
 if __name__=="__main__": unittest.main()
