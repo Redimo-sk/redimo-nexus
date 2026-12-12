@@ -846,5 +846,7 @@
   "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Osobní terminál Antigravity zatím není připravený, proto se profil nevytvořil.",
   "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "Přihlášení tohoto profilu nelze znovu otevřít. Stiskněte Ověřit stav profilu. Pokud ukáže, že profil není přihlášený, můžete ho odpojit tlačítkem Odpojit profil a připojit nový profil Google.",
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Jiné připojení ještě není dokončené. Dokončete ho tlačítkem Pokračovat v rozpracovaném připojení, nebo počkejte, až vyprší (nejvýše 15 minut).",
-  "Pokračovať v rozpracovanom pripojení": "Pokračovat v rozpracovaném připojení"
+  "Pokračovať v rozpracovanom pripojení": "Pokračovat v rozpracovaném připojení",
+  "Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.": "Plán se neodeslal. Nic se nespustilo. Vybraný účet Codex zatím není připraven přijímat plány. Dokončete jeho připojení a pošlete plán znovu.",
+  "Neodoslané – po pripojení Codexa pošli znova": "Neodesláno – po připojení Codexu pošlete znovu"
 }

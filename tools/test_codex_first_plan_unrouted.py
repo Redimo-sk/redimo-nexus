@@ -120,7 +120,7 @@ class Guarded(Base):
     def test_assign_refuses_before_anything_is_recorded(self):
         with self.assertRaises(SetupConflict) as refused:
             self.ob.assign("codex", "subscription", "chatgpt_device", {"request_id": RID, "brief_digest": "d"})
-        self.assertEqual(str(refused.exception), "agent_readiness_required")
+        self.assertEqual(str(refused.exception), "first_plan_route_unavailable")
         self.assertEqual(self.written("INSERT"), [])
         self.assertEqual(self.written("UPDATE"), [])
         self.assertEqual(self.cluster_calls, [])

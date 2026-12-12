@@ -69,6 +69,8 @@ function showOnboarding(parent,chat,providerKey) {
         throw Error('Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.');
       }
       if(code==='agent_readiness_required' || code==='agent_busy') throw Error('Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
+      // 2001373: the selected Codex holder has no plan route yet; nothing was recorded or started.
+      if(code==='first_plan_route_unavailable') throw Error('Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.');
       if(code==='agent_connection_changed') throw Object.assign(Error('Pripojenie agenta sa zmenilo. Pôvodný pokus nemožno opakovať cez iný účet.'),{reviewId});
     }
     if(response.status===403)throw await ownerAccessError(response);
@@ -891,7 +893,9 @@ function showOnboarding(parent,chat,providerKey) {
       const link=add(results,'a','Prejsť na rozhovor');
       link.href='#first-chat-title';
     }
-    if(previous?.status==='not_sent') add(results,'p','Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
+    // 2001373: a Codex chatgpt_device attempt ends as not sent while its holder has no plan route.
+    const unrouted=previous?.status==='not_sent' && previous.provider==='codex' && previous.mode==='subscription' && previous.access_method==='chatgpt_device';
+    if(previous?.status==='not_sent') add(results,'p',unrouted?'Neodoslané – po pripojení Codexa pošli znova':'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
     if(session.ready && (!previous || ['uncertain','not_sent'].includes(previous.status))) {
       add(results,'h3','Zadanie migrácie');
       for(const paragraph of snapshot.brief.split('\n\n'))add(results,'p',paragraph).dataset.userContent='';
@@ -904,7 +908,7 @@ function showOnboarding(parent,chat,providerKey) {
           if(!error.reviewId || !previous || rev!==generation || !controls.isConnected)throw error;
           controls.replaceChildren();
           add(controls,'h3','Posúdiť nové zadanie');
-          add(controls,'p',previous.status==='not_sent'?'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.':
+          add(controls,'p',unrouted?'Neodoslané – po pripojení Codexa pošli znova':previous.status==='not_sent'?'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.':
             'Predchádzajúci pokus mohol byť doručený. Pred ďalším odoslaním over jeho výsledok.');
           const summary=add(controls,'dl');
           add(summary,'dt','Aktuálne pripojenie');

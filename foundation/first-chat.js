@@ -212,6 +212,9 @@ function renderFirstChat(item, heading, detail) {
           add(label,'span','Úloha');label.append(' #'+row.task_id);
         }
         if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
+        // 2001373: a Codex chatgpt_device plan not sent while its holder has no plan route.
+        else if(row.status==='not_sent' && row.provider==='codex' && row.mode==='subscription' && row.access_method==='chatgpt_device')
+          add(answer,'p','Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.');
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');
       } else {
         const ownerEntry=chatEntry(content,'owner','CEO',chatTime(event.at));

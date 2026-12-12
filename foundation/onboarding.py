@@ -968,8 +968,8 @@ class Onboarding:
             if self.saved_assignment(cur, thread, rid, name, mode, method):
                 return {"request_id":rid}
             if (name, mode, method) in FIRST_PLAN_UNROUTED:
-                # The owner sees the existing "not sent, check the agent" sentence; nothing is recorded or spent.
-                raise SetupConflict('agent_readiness_required')
+                # Nothing is recorded or spent; the console shows the reviewed "plan not sent" sentence (Konzola 12. 12.).
+                raise SetupConflict('first_plan_route_unavailable')
             cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)
             public=manager_bootstrap.read(cur)
             if data.get("brief_digest")!=public["digest"]:
