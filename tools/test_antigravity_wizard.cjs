@@ -37,8 +37,15 @@ async function run(){
  const rows=[],launches=[],opens=[],withdrawals=[],checks=[],faults=[],errors=[];
  const ids=['a'.repeat(32),'b'.repeat(32)];
  const session=crypto.randomBytes(32).toString('base64url');
- let mismatch=true,entries=0;
+ let mismatch=true,entries=0,probes=0;
  function profile(q){
+  if(q.action==='readiness'){
+   assert.deepEqual(q,{action:'readiness'});
+   probes++;
+   if(probes===1)return {ready:false,reason:'personal_runtime_unavailable'};
+   if(probes===2)return {ready:'true'};
+   return {ready:true};
+  }
   if(q.action==='list')return {accounts:rows.filter(r=>r.enrollment==='enrolled')};
   if(['enroll','launch_login'].includes(q.action)){
    assert.equal(q.confirm,true);assert.match(q.request_id,/^[0-9a-f-]{36}$/);
@@ -140,7 +147,15 @@ async function run(){
    await current.getByText(signed,{exact:true}).waitFor();
   }
   try{
-   await wizard();await newProfile.click();await returnFromTerminal(0);
+   await wizard();
+   assert.equal(probes,0);
+   for(const expected of [1,2]){
+    await newProfile.click();
+    await dialog.getByText('Osobný terminál Antigravity zatiaľ nie je pripravený.',{exact:true}).waitFor();
+    assert.equal(probes,expected);assert.equal(rows.length,0);assert.equal(launches.length,0);
+   }
+   await newProfile.click();await returnFromTerminal(0);
+   assert.equal(probes,3);
    await newProfile.click();await dialog.getByText('Stav profilu sa nepodarilo overiť. Obnov zoznam pripojení.',{exact:true}).waitFor();
    assert.equal(mismatch,false);assert.deepEqual(opens,[ids[0]]);assert.equal(entries,1);
    assert.ok(await drawer.evaluate(e=>e.hidden));assert.equal(rows.length,2);
@@ -156,7 +171,7 @@ async function run(){
    await button(group(1),'Overiť stav profilu').click();
    await p.waitForFunction(old=>!old.isConnected,before);
    await group(1).getByText(signed,{exact:true}).waitFor();
-   assert.deepEqual(checks,[0,1,1]);assert.deepEqual(rows[1],B);assert.deepEqual(withdrawals,[0]);assert.deepEqual(opens,ids);
+   assert.equal(probes,4);assert.deepEqual(checks,[0,1,1]);assert.deepEqual(rows[1],B);assert.deepEqual(withdrawals,[0]);assert.deepEqual(opens,ids);
    assert.deepEqual(ws.windows.map(w=>w.id),[ids[1]]);assert.equal(launches.length,3);
    assert.deepEqual(faults,[]);assert.deepEqual(errors,[]);
    console.log('PASS Chrome '+browser.version()+' Antigravity wizard, two profiles, exact terminals and immediate ABC, mismatched connection rejected, retry, return, status and withdraw A with B intact.');
