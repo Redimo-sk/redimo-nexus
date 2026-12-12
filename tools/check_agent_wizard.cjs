@@ -542,7 +542,8 @@ function rotatingK9(start){
   return (body,st)=>{
     if(!st.init){st.init=true;st.accounts.push({...start});st.recorded={};st.verifyGen=[];}
     const a=st.accounts[0];
-    if(body.action==='list'){if(st.listAbort){st.listAbort--;return 'abort';}return {json:{accounts:st.accounts}};}
+    if(body.action==='list'){st.lists=(st.lists || 0)+1;if(st.listAbort){st.listAbort--;return 'abort';}
+      if(st.listQueue?.length)return st.listQueue.shift();return {json:{accounts:st.accounts}};}
     if(body.action==='rotate'){
       if(st.recorded[body.request_id])return {json:st.recorded[body.request_id]};
       if(st.failNext){const c=st.failNext;st.failNext=null;return c;}
@@ -738,6 +739,82 @@ async function runRotate(browser,failures,mutate=null){
       check(!errors.length,'status broke off: page errors: '+errors.join(' | '));
     }finally{await ctx.close();}
   }
+  const rowView=page=>page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
+    return {label:li?.querySelector('bdi')?.textContent,state:li?.querySelector('.nx-wizard-state')?.textContent,
+      rotateOff:!!li?.querySelector('button[data-act=rotate-open]')?.disabled,settle:!!li?.querySelector('button[data-act=verify-settle]'),
+      status:[...document.querySelectorAll('.nx-wizard-status')].map(n=>n.textContent).join(' | ')};});
+  const until=async(page,f)=>{for(let i=0;i<160 && !f();i++)await page.waitForTimeout(50);};
+  {
+    // R7 after R6c, finding 1: after a verify answer that did not arrive, a list that does arrive but is empty, lacks the
+    // account or names a state the wizard does not know is not K9's word on the account: the row stays locked.
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      await enterRow(page);
+      const other={...ACC,account_id:'acc-syntheticky-2',label:'Iný účet'};
+      k9state.verifyAbort=true;
+      k9state.listQueue=[{json:{accounts:[]}},{json:{accounts:[other]}},{json:{accounts:[{...ACC,state:'neznamy'}]}},{json:{accounts:[{...ACC,state:undefined}]}}];
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
+      const base=k9state.lists || 0;
+      for(const [i,name] of [[0,'empty list'],[1,'list without the account'],[2,'unknown state'],[3,'no state']]){
+        if(i>0)await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').click({timeout:3000}).catch(()=>{});
+        await until(page,()=>(k9state.lists || 0)>=base+i+1);
+        await page.waitForTimeout(200);
+        const v=await rowView(page);
+        check(v.label===ACC.label && v.state==='Overuje sa spojenie' && v.rotateOff && v.settle && /nepodarilo zistiť/.test(v.status),
+          `incomplete list (${name}): the row is not kept locked `+JSON.stringify(v));
+      }
+      k9state.accounts[0].state='failed';k9state.accounts[0].reason='provider_rejected_key';
+      await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').click();
+      await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overenie zlyhalo',null,{timeout:8000}).catch(()=>{});
+      const w=await rowView(page);
+      check(w.state==='Overenie zlyhalo' && !w.rotateOff && !w.settle,'incomplete list: a whole list did not unlock the row '+JSON.stringify(w));
+      check(rot(posts).length===0,'incomplete list: rotates '+rot(posts).length);
+      check(!errors.length,'incomplete list: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // R7 after R6c, finding 2: K9 makes the account ready but the answer to verify does not arrive; the list says ready,
+    // so the wizard is connected and says so, without the transport words.
+    const {ctx,page,errors,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      await enterRow(page);
+      k9state.verifyAbort=true;k9state.accounts[0].state='ready';delete k9state.accounts[0].reason;
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
+      const ok=await connected(page).then(()=>true,()=>false);
+      const v=await rowView(page);
+      check(ok && v.state==='Pripojený' && /Účet je pripojený/.test(v.status) && !/neprišla/.test(v.status),
+        'lost verify answer, list ready: not connected '+JSON.stringify({ok,...v}));
+      check(!errors.length,'lost verify answer, list ready: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // R7 after R6c, finding 3: a double click on "Zistiť stav" sends one list; its late answer is the only one applied
+    // and no second verify goes out.
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      await enterRow(page);
+      k9state.verifyAbort=true;k9state.listAbort=1;
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
+      await page.waitForSelector('.nx-wizard-accounts li button[data-act=verify-settle]',{timeout:8000});
+      let release;const held=new Promise(r=>{release=r;});
+      k9state.accounts[0].state='verifying';
+      k9state.listQueue=[held.then(()=>({json:{accounts:[{...ACC,state:'failed',reason:'provider_rejected_key'}]}})),
+        {json:{accounts:[{...ACC,state:'verifying'}]}}];
+      const lists=k9state.lists,verifies=k9state.verifyGen.length;
+      await page.locator('.nx-wizard-accounts li button[data-act=verify-settle]').dblclick();
+      await page.waitForTimeout(300);
+      const off=await page.evaluate(()=>!!document.querySelector('.nx-wizard-accounts li button[data-act=verify-settle]')?.disabled);
+      release();
+      await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overenie zlyhalo',null,{timeout:8000}).catch(()=>{});
+      await page.waitForTimeout(300);
+      const v=await rowView(page);
+      check(off,'Zistiť stav stays active while K9 is asked');
+      check(k9state.lists-lists===1,'double click on Zistiť stav: lists sent '+(k9state.lists-lists));
+      check(k9state.verifyGen.length===verifies,'double click on Zistiť stav: a second verify went out');
+      check(v.state==='Overenie zlyhalo','double click on Zistiť stav: the answer was not applied '+JSON.stringify(v));
+      check(!errors.length,'double click on Zistiť stav: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
   for(const [state,words] of [['verifying',null],['vault_unavailable',/Keď bude trezor znova dostupný/],['vault_locked',/Keď bude trezor znova dostupný/]]){
     const {ctx,page,errors}=await open(browser,1440,{k9:rotatingK9({...ACC,state,reason:undefined}),mutate});
     try{
@@ -757,7 +834,10 @@ const rotateMutants=[
   ['uncertain rotate not resolved by result',"if(unsure){","if(false){"],
   ['verify click leaves the row as it was',"update(item.account_id,{state:'verifying',reason:null});",""],
   ['an unsure row is unlocked without K9',"if(open)update(id,{state:'verifying',unsure:true});",""],
-  ['a list that did not arrive empties the rows',"if(read){s.k9=true;s.accountsRead=true;s.accounts=answer.body.accounts;}","s.accounts=read ? answer.body.accounts : [];"],
+  ['a list that did not arrive empties the rows',"if(known){s.k9=true;s.accountsRead=true;s.accounts=list;}","s.accounts=list || [];"],
+  ['an incomplete list unlocks the row',"const known=Boolean(row) && typeof row.state==='string' && Object.hasOwn(k9States,row.state);","const known=Boolean(list);"],
+  ['ready from the list after a lost answer is not connected',"if(known && row?.state==='ready'){","if(known && row?.state==='ready' && !why){"],
+  ['a second Zistiť stav while one runs',"if(settling.has(item.account_id) || ask.disabled)return;ask.disabled=true;",""],
   ['a wait that ran out is taken as the state',"if(typeof answer?.state!=='string' || answer.state==='verifying'){await settle(id,host,mine,null);return;}",""],
   ['rotate answer replaces the row',"{...old,...item,provider:item.provider || old.provider || s.provider,state:'verifying'}","{...item,provider:item.provider || s.provider,state:'verifying'}"],
 ];

@@ -67,6 +67,11 @@ function nativeReady(m,slot){
     (m.flow==='official_terminal' || Boolean(m.nexus_mode && slot.modes?.includes(m.nexus_mode)));
 }
 function live(mine){return mine===run && dlg && dlg.open;}
+// Each verify and each check of K9's list claims the account; an answer to an older claim changes nothing, so a late
+// answer cannot overwrite a newer verify (R7 after R6c, finding 3). "Zistiť stav" runs once per account at a time.
+const claims=new Map(),settling=new Map();
+function claim(id){const token={};claims.set(id,token);return token;}
+function current(id,token){return claims.get(id)===token;}
 
 // K9 answers carry an error code in the body; the shared request() keeps it only for 404, so K9 has its own call.
 async function k9(data){
@@ -94,23 +99,30 @@ async function loadAccounts(mine){
 // in a rotate the broker would refuse, says that its state is not known and offers "Zistiť stav" to ask K9 again.
 // Only an answer of K9 that the account no longer verifies unlocks the row (R7 R6c1 round 2, finding 1).
 async function settle(id,host,mine,why){
-  const answer=await k9({action:'list'});
-  if(!live(mine))return;
-  const read=Array.isArray(answer.body?.accounts);
-  if(read){s.k9=true;s.accountsRead=true;s.accounts=answer.body.accounts;}
-  const row=(s.accounts || []).find(item=>item.account_id===id);
-  const open=!read || row?.state==='verifying';
+  const token=claim(id);settling.set(id,token);
+  let answer;
+  try{answer=await k9({action:'list'});}finally{if(settling.get(id)===token)settling.delete(id);}
+  if(!live(mine) || !current(id,token))return;
+  const list=Array.isArray(answer.body?.accounts) ? answer.body.accounts : null;
+  const row=list?.find(item=>item?.account_id===id);
+  // Only a list that names this account in a known state is K9's word on it. An empty list, a list without the
+  // account or with a state the wizard does not know keeps the row locked (R7 after R6c, finding 1).
+  const known=Boolean(row) && typeof row.state==='string' && Object.hasOwn(k9States,row.state);
+  if(known){s.k9=true;s.accountsRead=true;s.accounts=list;}
+  const open=!known || row?.state==='verifying';
   if(open)update(id,{state:'verifying',unsure:true});
   keyFormRedraw(host);
-  if(!open && row?.state==='ready' && !why){
+  // K9 lists the account as ready: it is connected, also when the answer to verify or status did not arrive
+  // (R7 after R6c, finding 2). The earlier words are no longer true, so they are not shown.
+  if(known && row?.state==='ready'){
     s.connected=true;
     document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
     status(host,'Účet je pripojený.',false);return;
   }
-  const words=!read ? 'Stav overenia sa nepodarilo zistiť. Kým sa nepotvrdí, kľúč sa nedá zadať znova. Skús „Zistiť stav“.' :
+  const words=!known ? 'Stav overenia sa nepodarilo zistiť. Kým sa nepotvrdí, kľúč sa nedá zadať znova. Skús „Zistiť stav“.' :
     open ? 'Spojenie sa ešte overuje. Skús „Zistiť stav“ o chvíľu.' : null;
   const text=[why,words].filter(Boolean).join(' ');
-  status(host,text || (k9States[row?.state] || 'Stav neznámy')+'.',Boolean(why) || !read);
+  status(host,text || (k9States[row?.state] || 'Stav neznámy')+'.',Boolean(why) || !known);
 }
 // The consent has one source: the K9 catalogue (action consent_text). Store and rotate send its version, language and
 // the SHA-256 of the text on the screen; K9 compares them with its current entry. An empty text is a valid version
@@ -425,17 +437,18 @@ function keyFormRedraw(host){host.replaceChildren();keyForm(host);}
 async function verify(id,generation,host,mine,model){
   const data={action:'verify',account_id:id,expected_generation:generation,request_id:crypto.randomUUID()};
   if(model)data.model=model;
+  const token=claim(id);
   const start=await k9(data);
-  if(!live(mine))return;
+  if(!live(mine) || !current(id,token))return;
   // The row was shown as verifying from the click; K9's own list says what it is now.
   if(start.uncertain){await settle(id,host,mine,'Odpoveď na overenie neprišla.');return;}
   if(start.error!=null || start.status){await settle(id,host,mine,start.error || 'Overenie sa nepodarilo spustiť.');return;}
   let answer=start.body,wait=2000;
   for(let round=0;answer?.state==='verifying' && round<30;round++){
     await new Promise(r=>setTimeout(r,wait));
-    if(!live(mine))return;
+    if(!live(mine) || !current(id,token))return;
     const next=await k9({action:'status',account_id:id});
-    if(!live(mine))return;
+    if(!live(mine) || !current(id,token))return;
     // A sealed or unreachable vault (423, 424) or any other refusal ends the wait with words, not a silent loop.
     if(next.status || next.error!=null){await settle(id,host,mine,next.error || 'Stav overenia sa nepodarilo zistiť. Skús to o chvíľu.');return;}
     if(next.body)answer=next.body;
@@ -471,11 +484,13 @@ function accountRow(list,item){
   if(vaultDown)add(line,'span','Keď bude trezor znova dostupný, over spojenie. Ak overenie zlyhá, zadaj kľúč znova.').className='nx-wizard-reason';
   if(item.state==='verifying' && item.unsure){
     add(line,'span','Stav overenia nie je istý, odpoveď zatiaľ neprišla.').className='nx-wizard-reason';
-    btn(line,'Zistiť stav',()=>{
+    const ask=btn(line,'Zistiť stav',()=>{
+      if(settling.has(item.account_id) || ask.disabled)return;ask.disabled=true;
       const host=line.closest('.nx-wizard-way'),mine=run;
       status(host,'Zisťujem stav…',false);
       void settle(item.account_id,host,mine,null);
     },'verify-settle');
+    if(settling.has(item.account_id))ask.disabled=true;
   }
   if(item.state!=='verifying'){
     // A method with a list of models verifies the model the owner chooses here; the provider may bill the call.
