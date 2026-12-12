@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 SOURCE = Path(__file__).resolve().parent
 USER = "redimo-nexus-brana"
 # Bundle id = first 8 hex of sha256 over the sorted lines "<file> <sha256>" of FILES (test_grokbot_install checks it).
-# B1 changed the gateway files, so this release installs them into a new directory; R5's f46f452c stays untouched.
-BUNDLE = "6723a7d6"
+# 2001161 changed the gateway files, so this release installs them into a new directory; 6723a7d6 stays untouched.
+BUNDLE = "b9dbf00a"
 APP = Path("/opt/nexus-grokbot") / BUNDLE
 CONF = Path("/etc/redimo-nexus-brana-boti/brana.env")
 WHEELS = "94c0de56f01c8cf0372452ce979f94b59910fb45f134c007f62b89b7abbfa5e6"
@@ -27,8 +27,11 @@ UNITS = (
     ("gateway", "redimo-nexus-brana-boti.service", "c12c003448f44037f4fd7f2baf2a9e699ce5eb9857e9a63707c95ae47da5c417"),
 )
 # Units of the previous release (R5, bundle f46f452c): replaced by this release's units like any managed update.
-PREVIOUS = {"most": ("291f5ce51079826b0534bbd7de0abb090e0922c4e907325c90065fa83339dfba",),
-            "gateway": ("97adc28ae61647a0a1a3a428334b94fb550316b55f9aa4c34a63edbdcbd1713b",)}
+# Units of bundle 6723a7d6 (B1, R6a3e..R6c2): replaced the same way by this release (2001161).
+PREVIOUS = {"most": ("291f5ce51079826b0534bbd7de0abb090e0922c4e907325c90065fa83339dfba",
+                     "16c36c023c0c144887f61bf02925e714174dad41d0b2decc48e1d9dad1cab753"),
+            "gateway": ("97adc28ae61647a0a1a3a428334b94fb550316b55f9aa4c34a63edbdcbd1713b",
+                        "15d1d3f842ec927ac7b14e0a6db051e3b1076b768a712d7dca87289012493c10")}
 # B1 "Grok v Nexuse": the launcher runs from the active release (/opt/redimo-nexus/current) under its own account.
 B1_USER = "nexus-grok-nexus"
 B1_UNIT = "redimo-nexus-grok-nexus.service"
@@ -40,6 +43,11 @@ FILES = {n: "grokbot-k7-"+n for n in ("brana_boti.py","most.py","texty.py","uloz
 FILES["console-socket.py"] = "grokbot-console-socket.py"
 CONFIG = b"# Instance-owned. Set the public HTTPS origin of this installation after configuring its reverse proxy.\nNEXUS_BRANA_URL=\nNEXUS_MOST_ULOZISKO=nexus\nNEXUS_BRANA_RESOURCE_POVINNY=1\n"
 CONVERT = "grokbot-prevod-povoleny"
+# Owner of this installation (2001161): the same record bind-risk-owner.sh binds the console to (root 0700 directory).
+OWNER_DIR = Path("/var/lib/redimo-nexus-setup")
+OWNER_FILE = OWNER_DIR / "owner"
+OWNER_KEY = "NEXUS_BRANA_VLASTNIK_UID"
+UID_LIST = re.compile(r"[0-9]+(?:,[0-9]+)*")
 MANUAL = "/opt/redimo-nexus-brana-boti"
 STEP_KEPT = ("Brána botov nainštalovaná pred týmto vydaním beží ďalej bez zmeny. Prevod na bránu vydania je samostatný "
              "krok správcu: po kontrole vytvorí /etc/redimo-nexus-brana-boti/"+CONVERT+" a zopakuje prípravu poskytovateľov.")
@@ -92,7 +100,23 @@ def settings(b):
         need(k not in config or config[k] == v, "Neštandardná lokálna trasa vyžaduje kontrolu vlastníka.")
     need(not config.get("NEXUS_BRANA_KONZOLA_UID"), "Pevné UID konzoly vyžaduje overenie vlastníka.")
     need(config.get("NEXUS_BRANA_BEZ_ADRESY","") in ("","0","1"), "Neštandardná konfigurácia potrebuje kontrolu vlastníka a zostala zachovaná.")
+    need(OWNER_KEY not in config or UID_LIST.fullmatch(config[OWNER_KEY]), "Neštandardná konfigurácia potrebuje kontrolu vlastníka a zostala zachovaná.")
     return config
+
+def with_owner(b, uid):
+    """brana.env with the owner's uid in NEXUS_BRANA_VLASTNIK_UID: missing -> "0,<uid>" (never without 0, as in
+    brana.env.priklad); present without the uid -> the uid is appended, nothing is removed; present with it -> unchanged."""
+    settings(b)
+    lines = b.decode("utf-8").splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        name, sep, val = line.rstrip("\n").partition("=")
+        if sep and name == OWNER_KEY:
+            if str(uid) in val.split(","):
+                return b
+            lines[i] = "%s=%s,%d\n" % (OWNER_KEY, val, uid)
+            return "".join(lines).encode("utf-8")
+    text = "".join(lines)
+    return (text + ("" if not text or text.endswith("\n") else "\n") + "%s=0,%d\n" % (OWNER_KEY, uid)).encode("utf-8")
 
 def configuration(b):
     return origin(settings(b).get("NEXUS_BRANA_URL",""))
@@ -112,13 +136,15 @@ def checked(path, directory=False):
 def present(path):
     return path.exists() or path.is_symlink()
 
-def put(path, data, mode=0o644):
+def put(path, data, mode=0o644, owner=None):
     with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as t:
         temp=Path(t.name)
         try:
             t.write(data)
             t.flush()
             os.chmod(temp,mode)
+            if owner is not None:
+                os.chown(temp,*owner)
             os.fsync(t.fileno())
         except BaseException:
             temp.unlink(missing_ok=True)
@@ -182,6 +208,26 @@ class Linux:
         need(0<p.pw_uid<1000 and grp.getgrgid(p.pw_gid).gr_name==USER and p.pw_shell in ("/usr/sbin/nologin","/bin/false"),
              "Nekompatibilný miestny účet brány.")
         pwd.getpwnam("nexus-console")
+    def owner_uid(self):
+        """uid of the owner bound to the console (bind-risk-owner.sh): the setup record, checked like a root file,
+        and its principal unix:<uid>:<name> in risk_console_binding. No binding -> InstallError (never skipped silently)."""
+        import pwd
+        d=OWNER_DIR.lstat()
+        need(stat.S_ISDIR(d.st_mode) and not d.st_uid and not d.st_mode & 0o077,"Záznam vlastníka inštalácie nie je dôveryhodný.")
+        f=OWNER_FILE.lstat()
+        need(stat.S_ISREG(f.st_mode) and not f.st_uid and not f.st_mode & 0o022 and 0<f.st_size<=64,"Záznam vlastníka inštalácie nie je dôveryhodný.")
+        name=OWNER_FILE.read_text("ascii").strip()
+        need(re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,31}",name) is not None,"Záznam vlastníka inštalácie nie je dôveryhodný.")
+        uid=pwd.getpwnam(name).pw_uid
+        need(uid>0,"Vlastník inštalácie nemôže byť root.")
+        key="unix:%d:%s"%(uid,name)
+        out=subprocess.run(["/usr/bin/mariadb","--no-defaults","--protocol=socket","--socket=/run/mysqld/mysqld.sock","--user=root",
+                            "--batch","--skip-column-names","nexus","-e",
+                            "SELECT COUNT(*) FROM risk_console_binding WHERE BINARY principal=BINARY '%s'"%key],
+                           stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=30,
+                           env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C","HOME":"/nonexistent"})
+        need(out.returncode==0 and out.stdout.strip()=="1","Vlastník inštalácie nie je viazaný na konzolu Nexusu. Brána zostala bez zmeny.")
+        return uid
     def b1_account(self):
         """The B1 launcher's system account (no home, no shell). True when it was created now."""
         import grp, pwd
@@ -296,6 +342,8 @@ def install(root,source,ops,validate=checked):
         validate(app/"venv",True)
         validate(app/"venv/pyvenv.cfg")
         ops.imports(app,installed=True)
+    # owner bound to the console, before anything changes (2001161); no binding stops the preparation here
+    uid=ops.owner_uid()
     ops.account(bool(known))
     # The gateway opens b1.sock only for an existing launcher account (read at its start): a new account restarts it.
     if ops.b1_account():
@@ -312,6 +360,15 @@ def install(root,source,ops,validate=checked):
     if not oldconf:
         conf.parent.mkdir(mode=0o750,exist_ok=True)
         put(conf,CONFIG,0o600)
+    # 2001161: the owner's uid in NEXUS_BRANA_VLASTNIK_UID (redirect_nastav accepts only that uid from the console).
+    # Atomic, same mode, owner and group, other lines untouched; the gateway restarts in this step to read it.
+    before=conf.read_bytes()
+    after=with_owner(before,uid)
+    if after!=before:
+        st=conf.stat()
+        put(conf,after,stat.S_IMODE(st.st_mode),(st.st_uid,st.st_gid))
+        changed["gateway"]=True
+        print("GrokBot: vlastník brány doplnený do %s (uid %d)."%(OWNER_KEY,uid))
     pending=conf.parent/"grokbot-activate.pending"
     if present(pending):
         validate(pending)

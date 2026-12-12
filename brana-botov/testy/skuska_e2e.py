@@ -23,7 +23,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 BALIK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
-REDIRECT = "https://www.cursor.com/agents/mcp/oauth/callback"   # predvolena povolena adresa; skuska na nu nikdy nejde
+REDIRECT = "https://www.cursor.com/agents/mcp/oauth/callback"   # povolena cez NEXUS_BRANA_REDIRECT; skuska na nu nikdy nejde
 ODSTRANENE = ("ekosystem_katalog", "memory_search", "memory_write", "db_query", "idrac_stav", "serena_tools", "serena_call",
               "agenthub_tools", "agenthub_call")
 OCAKAVANE = {"brana_navod", "hub_inbox", "hub_thread", "hub_send", "hub_reply", "hub_ack", "hub_agents", "hub_projects",
@@ -310,7 +310,8 @@ def skusky(tmp):
     env_most = prostredie(NEXUS_MOST_PORT=p_most, NEXUS_MOST_SQLITE=os.path.join(tmp, "most.sqlite"), NEXUS_MOST_TOKEN_SUBOR=token_subor,
                           NEXUS_MOST_DALSIA_KONTROLA_S=600)
     env_brana = dict(NEXUS_BRANA_PORT=p_brana, NEXUS_BRANA_URL=base, NEXUS_BRANA_MOST=most_url, NEXUS_BRANA_ZLE_LIMIT=200,
-                     NEXUS_BRANA_STAV=stavd, NEXUS_BRANA_VLASTNIK_SOCK=sock, NEXUS_BRANA_MOST_TOKEN_SUBOR=token_subor)
+                     NEXUS_BRANA_STAV=stavd, NEXUS_BRANA_VLASTNIK_SOCK=sock, NEXUS_BRANA_MOST_TOKEN_SUBOR=token_subor,
+                     NEXUS_BRANA_REDIRECT=REDIRECT)
     db_brany = os.path.join(stavd, "brana.sqlite")
 
     def dotaz(sql, par=()):

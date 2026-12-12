@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS cakajuce_odvolania (pripojenie TEXT PRIMARY KEY, gene
 CREATE TABLE IF NOT EXISTS b1_pripojenia (pripojenie TEXT PRIMARY KEY, identita_id TEXT NOT NULL, zalozene REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS b1_granty (pripojenie TEXT PRIMARY KEY, generacia INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE,
   vydane REAL NOT NULL);
+-- adresy navratu OAuth nastavene sprievodcom vlastnika (2001161); cast env je len v prostredi procesu
+CREATE TABLE IF NOT EXISTS redirect_sprievodca (adresa TEXT PRIMARY KEY, zalozene REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, udalost TEXT NOT NULL,
   pripojenie TEXT, zaznam TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_pripojenie ON audit (pripojenie, id);

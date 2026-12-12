@@ -2,7 +2,9 @@
 """Isolated install state transitions. OS service operations are injected, never run on the host."""
 from contextlib import closing
 from pathlib import Path
+import os
 import sqlite3
+import stat
 import sys
 import tempfile
 import unittest
@@ -13,8 +15,10 @@ sys.path.insert(0,str(ROOT/"foundation"))
 import install_grokbot as g
 import grokbot_bridge_probe as probe
 
+OWN=b"NEXUS_BRANA_VLASTNIK_UID=0,1000\n"
 class Services:
     def __init__(self):
+        self.owner=1000
         self.active=set()
         self.changes=[]
         self.dependencies_count=0
@@ -25,6 +29,9 @@ class Services:
     def run(self,*args,ok=True):
         return SimpleNamespace(returncode=0 if args[-1] in self.active else 3)
     def account(self,*args): pass
+    def owner_uid(self):
+        if self.owner is None: raise g.InstallError("owner not bound")
+        return self.owner
     def dependencies(self,stage,source):
         self.dependencies_count+=1
         (stage/"venv").mkdir()
@@ -56,9 +63,9 @@ class Install(unittest.TestCase):
     def test_clean_repeat_and_instance_binding_preservation(self):
         self.assertEqual(self.install(),"customer_https_origin_required")
         self.assertEqual(self.ops.active,{g.UNITS[0][1]})
-        self.assertEqual(self.conf.read_bytes(),g.CONFIG)
+        self.assertEqual(self.conf.read_bytes(),g.CONFIG+OWN)
         self.assertFalse(self.db.exists())
-        self.conf.write_bytes(g.CONFIG.replace(b"NEXUS_BRANA_URL=\n",b"NEXUS_BRANA_URL=https://qa.example.test\n"))
+        self.conf.write_bytes(g.CONFIG.replace(b"NEXUS_BRANA_URL=\n",b"NEXUS_BRANA_URL=https://qa.example.test\n")+OWN)
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("create table bindings(conn text primary key, generation text)")
             db.executemany("insert into bindings values(?,?)",[("qa-a","generation-a"),("qa-b","generation-b")])
@@ -94,7 +101,7 @@ class Install(unittest.TestCase):
         (self.conf.parent/g.CONVERT).write_bytes(b"")
         self.assertEqual(self.install(),"local_gateway_active")
         self.assertTrue(all(self.ops.changes[-1].values()))
-        self.assertEqual(self.conf.read_bytes(),old)
+        self.assertEqual(self.conf.read_bytes(),old+OWN)
         self.assertEqual(self.db.read_bytes(),b"previous-instance-binding-fixture")
         unit=self.root/"etc/systemd/system"/g.UNITS[0][1];unit.write_bytes(b"# owned by someone else\n")
         with self.assertRaises(g.InstallError): self.install()
@@ -143,7 +150,7 @@ class Install(unittest.TestCase):
             self.assertEqual((self.root/"etc/systemd/system"/name).read_bytes(),(g.SOURCE/("grokbot-"+key+".unit")).read_bytes())
         self.assertTrue(all(self.ops.changes[-1].values()))
         self.assertTrue((self.root/"etc/systemd/system"/g.B1_UNIT).exists())
-        self.assertEqual(self.conf.read_bytes(),conf)
+        self.assertEqual(self.conf.read_bytes(),conf+OWN)
     def test_internal_gateway_only_with_explicit_setting(self):
         self.conf.parent.mkdir()
         self.conf.write_bytes(g.CONFIG+b"NEXUS_BRANA_BEZ_ADRESY=1\n")
@@ -178,11 +185,11 @@ class Install(unittest.TestCase):
         with self.assertRaises(g.InstallError): g.configuration(g.CONFIG+b"NEXUS_BRANA_MOST=https://other.example.test\n")
         self.assertEqual(g.origin("https://QA.example.test:443/"),"https://qa.example.test")
     def test_payload_and_prepare_entry(self):
-        # B1 (kolo 2): the gateway files of this release, installed into bundle 6723a7d6 (not R5's f46f452c)
-        pins={"brana_boti.py":"48c66a5895432e156c95f3269fd2b985f196ec1b7604d858ac60aea6a394f5f0",
+        # 2001161: the gateway files of this release, installed into a new bundle (6723a7d6 and R5's f46f452c stay)
+        pins={"brana_boti.py":"77f266eaa1eb18450600c12b94ca12d195a91dab4a91eff4b97bbe3c39965143",
               "most.py":"c48d3f42f4614df597e89f0d0677df80a67fc1b3f586e11dfe1443dd4350c196",
-              "texty.py":"86a5228920fb952e7ab02d16114249556ef939fcdbe18d36909bb7954cece239",
-              "ulozisko_brany.py":"80cfded43a37bb1835c03913a6a2ca280f46bdbe1f3127401515aa833ab5ee9e",
+              "texty.py":"c63e4f152cc71472c46fcafa4ca121e0bb4cb21660eca858f251ba694574553b",
+              "ulozisko_brany.py":"3ac9081418ace179773a1ea144f2f7340ece213b1eb5d9d13bc7a487eee0fbca",
               "console-socket.py":"c90d7cf9f82c695488f2671f916810693d10c0420f1ee8b9016fc2bf17c1510c"}
         for k,v in pins.items(): self.assertEqual(g.digest((g.SOURCE/g.FILES[k]).read_bytes()),v)
         lines="".join("%s %s\n"%(k,pins[k]) for k in sorted(g.FILES))
@@ -197,6 +204,66 @@ class Install(unittest.TestCase):
         self.assertIn('/usr/bin/python3 -IB "$target/install_grokbot.py"',sh)
         self.assertIn('bash "$target/provider-preparation.sh" "$provider_command"',(g.SOURCE/"setup-ubuntu.sh").read_text("utf-8"))
         self.assertEqual(set(probe.UNITS),{probe.BRIDGE,probe.GATEWAY})
+
+    def test_owner_uid_in_gateway_configuration(self):
+        # 2001161: "0" -> "0,<uid>", other lines and their order kept, same mode; the gateway restarts in the same step
+        self.conf.parent.mkdir()
+        base=g.CONFIG.replace(b"NEXUS_BRANA_URL=\n",b"NEXUS_BRANA_URL=https://qa.example.test\n")+b"# owner note\n"
+        self.conf.write_bytes(base+b"NEXUS_BRANA_VLASTNIK_UID=0\nNEXUS_BRANA_LIMIT=30\n");os.chmod(self.conf,0o640)
+        self.assertEqual(self.install(),"local_gateway_active")
+        self.assertEqual(self.conf.read_bytes(),base+b"NEXUS_BRANA_VLASTNIK_UID=0,1000\nNEXUS_BRANA_LIMIT=30\n")
+        self.assertEqual(stat.S_IMODE(self.conf.stat().st_mode),0o640)
+        self.assertTrue(self.ops.changes[-1]["gateway"])
+        before=self.conf.read_bytes()
+        self.assertEqual(self.install(),"local_gateway_active")   # uid present: no change, no restart
+        self.assertEqual((self.conf.read_bytes(),self.ops.changes[-1]["gateway"]),(before,False))
+        self.conf.write_bytes(base+b"NEXUS_BRANA_VLASTNIK_UID=5,0\n")   # another value: only the owner's uid is added
+        self.install()
+        self.assertEqual(self.conf.read_bytes(),base+b"NEXUS_BRANA_VLASTNIK_UID=5,0,1000\n")
+        self.conf.write_bytes(base+b"NEXUS_BRANA_VLASTNIK_UID=root\n")   # not a uid list: kept for the owner's check
+        with self.assertRaises(g.InstallError): self.install()
+        self.assertEqual(self.conf.read_bytes(),base+b"NEXUS_BRANA_VLASTNIK_UID=root\n")
+    def test_owner_binding_missing_changes_nothing(self):
+        # no console binding of the installation owner: preparation fails before any change (setup records "failed")
+        self.ops.owner=None
+        with self.assertRaises(g.InstallError): self.install()
+        self.assertFalse(self.conf.exists())
+        self.assertEqual((self.ops.changes,self.ops.dependencies_count),([],0))
+        self.assertEqual(sorted(p.name for p in (self.root/"etc/systemd/system").iterdir()),[])
+    def test_with_owner_text(self):
+        c=g.CONFIG
+        self.assertEqual(g.with_owner(c.rstrip(b"\n"),7),c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\n")
+        self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\n")
+        self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=70\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=70,7\n")
+
+@unittest.skipUnless(os.geteuid()==0,"root: real owner record checks")
+class Owner(unittest.TestCase):
+    """The real owner_uid(): root 0700 directory, root file without group/other write, uid>0, console binding."""
+    def setUp(self):
+        td=tempfile.TemporaryDirectory();self.addCleanup(td.cleanup)
+        self.d=Path(td.name)/"setup";self.d.mkdir(mode=0o700);os.chmod(self.d,0o700)
+        self.f=self.d/"owner";self.f.write_text("nobody\n");os.chmod(self.f,0o600)
+        self.calls=[]
+    def uid(self,count="1"):
+        def run(args,**kw):
+            self.calls.append(args)
+            return SimpleNamespace(returncode=0,stdout=count+"\n")
+        ops=g.Linux()
+        with patch.object(g,"OWNER_DIR",self.d),patch.object(g,"OWNER_FILE",self.f),patch.object(g.subprocess,"run",run):
+            return ops.owner_uid()
+    def test_bound_owner(self):
+        self.assertEqual(self.uid(),65534)
+        self.assertIn("BINARY principal=BINARY 'unix:65534:nobody'",self.calls[-1][-1])
+    def test_refusals(self):
+        with self.assertRaises(g.InstallError): self.uid("0")   # not bound to the console
+        os.chmod(self.f,0o620)
+        with self.assertRaises(g.InstallError): self.uid()     # group-writable record
+        os.chmod(self.f,0o600);os.chmod(self.d,0o750)
+        with self.assertRaises(g.InstallError): self.uid()     # readable directory
+        os.chmod(self.d,0o700);self.f.write_text("root\n")
+        with self.assertRaises(g.InstallError): self.uid()     # root is never the owner
+        self.f.write_text("x';--\n")
+        with self.assertRaises(g.InstallError): self.uid()     # not an account name
 
 if __name__=="__main__": unittest.main(verbosity=2)
 

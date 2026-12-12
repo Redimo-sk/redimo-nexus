@@ -30,7 +30,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 BRANA = ROOT / "brana-botov"
 PUBLIC = "https://bots.k7.test"
-REDIRECT = "https://www.cursor.com/agents/mcp/oauth/callback"
+REDIRECT = "https://bot.k7.test/oauth/callback"   # 2001161: no default; the owner sets it (sprievodca) before the first bot
 START_S = float(os.environ.get("K7_START_S", "90"))
 OPEN = build_opener(ProxyHandler({}))
 RESULTS = []
@@ -158,6 +158,25 @@ def check(owner, bridge, gw, work, dump):
        and headers.get("X-Content-Type-Options") == "nosniff")
     level = listing["levels"][0]["level_id"]
 
+    # ---- 2001161: return addresses (env ∪ sprievodca), set by the owner through the console identity (za_uid) ----
+    stav = control(cli, {"op": "redirect_stav", "za_uid": 65534}, user="nobody")
+    ok("k1", "redirect_stav: ziadna predvolena adresa, revizia", stav.get("ok") is True and stav["redirect"] == []
+       and re.fullmatch(r"[0-9a-f]{16}", stav["revizia"]))
+    answer = control(cli, {"op": "zaloz", "za_uid": 65534, "poziadavka": str(uuid.uuid4()), "meno": "nova-0", "typ": "grok-bot",
+                           "uroven_id": level, "verejny_klient": True}, user="nobody")
+    status, listing, _ = api(owner, "/bot-connect", headers=auth)
+    ok("k2", "Grok Bot bez adresy navratu -> bot_redirect_missing, bot v jadre nevznikne",
+       answer == {"ok": False, "chyba": "bot_redirect_missing"} and listing["bots"] == [])
+    answer = control(cli, {"op": "redirect_nastav", "za_uid": 4242, "redirect": [REDIRECT], "revizia": stav["revizia"]},
+                     user="nobody")
+    ok("k3", "konzola za inu osobu -> nepovolene-uid", answer == {"ok": False, "chyba": "nepovolene-uid"})
+    answer = control(cli, {"op": "redirect_nastav", "redirect": [REDIRECT], "revizia": stav["revizia"]})
+    ok("k4", "priamy socket (spravca) -> nepovolene-uid", answer == {"ok": False, "chyba": "nepovolene-uid"})
+    answer = control(cli, {"op": "redirect_nastav", "za_uid": 65534, "redirect": [REDIRECT], "revizia": stav["revizia"]},
+                     user="nobody")
+    ok("k5", "vlastnik cez konzolu nastavi adresu: skuska pred zapisom ok, plati hned",
+       answer.get("ok") is True and answer["redirect"] == [{"adresa": REDIRECT, "zdroj": "sprievodca"}] and answer["skuska"] == "ok")
+
     # ---- create ----
     rid = str(uuid.uuid4())
     create = {"action": "create", "request_id": rid, "type": "grok-bot", "name": "nova-1", "level_id": level}
@@ -204,7 +223,7 @@ def check(owner, bridge, gw, work, dump):
     ok("s5", "konzola za ineho ako viazaneho vlastnika -> jadro odmietne (nepovolene-uid)",
        answer == {"ok": False, "chyba": "nepovolene-uid"})
     answer = control(cli, {"op": "pripoj", "za_uid": 65534, "uroven": "K7-skuska", "identita": "iris"}, user="nobody")
-    ok("s6", "konzola smie len stav, zaloz, odvolaj, obnov", answer == {"ok": False, "chyba": "neznama-operacia"})
+    ok("s6", "konzola smie len stav, zaloz, odvolaj, obnov a adresy navratu", answer == {"ok": False, "chyba": "neznama-operacia"})
     for principal, label in (({"uid": 65534}, "bez cez"), ({"uid": 0, "cez": "konzola"}, "UID 0")):
         status, body, _ = api(bridge, "/api/bots/create", {"principal": principal, "request_id": str(uuid.uuid4()),
                               "name": "x3", "type": "mcp", "level_id": level}, internal)
@@ -212,6 +231,28 @@ def check(owner, bridge, gw, work, dump):
            status == 403 and body.get("code") == "nepovolene_uid")
     status, _, _ = api(bridge, "/api/bots/create", {"principal": {"uid": 65534, "cez": "konzola"}}, {})
     ok("m2", "most: zalozenie bez tokenu mosta -> 401", status == 401)
+
+    # ---- 2001161: exact match at /register and /authorize, PKCE S256 at /token ----
+    host = {"Host": urlparse(PUBLIC).netloc}
+    base = local(address, gw)[:-len("/mcp")]
+    r = httpx.post(base + "/register", headers=host, timeout=20, json={"redirect_uris": [REDIRECT + "x"], "client_name": "x",
+                   "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none"})
+    ok("k6", "/register s adresou o znak inou -> 400 invalid_redirect_uri", r.status_code == 400
+       and r.json().get("error") == "invalid_redirect_uri")
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    params = {"response_type": "code", "client_id": public_client, "redirect_uri": REDIRECT + "x", "scope": "mcp",
+              "code_challenge": challenge, "code_challenge_method": "S256", "state": "s0", "resource": address}
+    r = httpx.get(base + "/authorize", headers=host, follow_redirects=False, timeout=20, params=params)
+    ok("k7", "/authorize s adresou o znak inou -> 400 bez presmerovania (SDK: invalid_request)",
+       r.status_code == 400 and "location" not in r.headers)
+    r = httpx.get(base + "/authorize", headers=host, follow_redirects=False, timeout=20, params=dict(params, redirect_uri=REDIRECT))
+    q = parse_qs(urlparse(r.headers.get("location", "")).query)
+    ok("k8", "/authorize s presnou adresou: 302, kod a state raz", r.status_code == 302
+       and r.headers["location"].startswith(REDIRECT + "?") and len(q.get("code", [])) == 1 and q.get("state") == ["s0"])
+    r = httpx.post(base + "/token", headers=host, timeout=20, data={"grant_type": "authorization_code", "code": q["code"][0],
+                   "redirect_uri": REDIRECT, "client_id": public_client, "code_verifier": verifier + "x", "resource": address})
+    ok("k9", "/token so zlym verifierom -> 400 invalid_grant", r.status_code == 400 and r.json().get("error") == "invalid_grant")
 
     # ---- OAuth and MCP with the issued address; message from the owner and the bot's reply ----
     token = oauth_token(httpx, address, gw)
@@ -291,7 +332,7 @@ def scan(codes, work, dump, socket_path):
     for path in (work / "gwstate").iterdir():
         places[path] = path.read_bytes()
     out = subprocess.run([dump, "--no-defaults", "-uroot", "--socket=" + socket_path, "--skip-dump-date",
-                          "--routines", "nexus"], capture_output=True, timeout=120, check=True).stdout
+                          "--single-transaction", "--routines", "nexus"], capture_output=True, timeout=120, check=True).stdout
     places["mariadb-dump"] = out
     found = [str(name) for name, data in places.items() for c in codes if c.encode() in data]
     ok("t1", "jednorazove adresy nie su v logoch, stave brany ani v dumpe DB (%d miest, %d kodov)" % (len(places), len(codes)),
@@ -332,7 +373,7 @@ def run(db_socket, dump):
                    NEXUS_MOST_MARIADB_SOCKET=db_socket, NEXUS_MOST_TOKEN_SUBOR=str(work / "bridge/most.token"),
                    NEXUS_BRANA_URL=PUBLIC, NEXUS_BRANA_PORT=str(gw_port), NEXUS_BRANA_MOST=bridge,
                    NEXUS_BRANA_MOST_TOKEN_SUBOR=str(work / "bridge/most.token"),
-                   NEXUS_BRANA_VLASTNIK_SOCK=str(work / "gw/control.sock"), NEXUS_BRANA_VLASTNIK_UID="0",
+                   NEXUS_BRANA_VLASTNIK_SOCK=str(work / "gw/control.sock"), NEXUS_BRANA_VLASTNIK_UID="0,65534",
                    NEXUS_BRANA_KONZOLA_UID="65534", NEXUS_BRANA_STAV=str(work / "gwstate"))
         logs = work / "logs"
         children = [
