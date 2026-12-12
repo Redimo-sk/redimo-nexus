@@ -1082,6 +1082,73 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  if(process.argv.includes('--codex-steps')){
+    const assert=require('node:assert/strict');
+    try{
+      const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
+      const cx=slots.find(p=>p.provider_key==='codex');
+      cx.access=catalogue.providers.codex;cx.application=cx.access.application;
+      cx.access.methods.forEach(m=>{m.app_installed=m.id==='chatgpt_device';});
+      for(const available of [false,true]){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
+        try{
+          let logins=0;
+          const id='00000000-0000-4000-8000-000000000001';
+          const initial={provider:'codex',mode:'subscription',ready:false,native_status:'unverified',
+            login_state:'personal_profile_required',profile_endpoint:'/codex-profile'};
+          await page.route('**/provider',route=>{
+            const body=route.request().postDataJSON();
+            if(body.provider!=='codex' || !['login','status'].includes(body.action))return route.fallback();
+            if(body.access_method!=='chatgpt_device' || body.mode!=='subscription'){
+              errors.push('wrong Codex method');return route.abort();
+            }
+            if(body.action==='status')return route.fulfill({json:logins ? {...initial,login_state:'idle',connection_id:id} : initial});
+            if(++logins===1)return route.fulfill({json:{...initial,connection_id:id}});
+            if(!available)return route.fulfill({status:502,json:{error:'provider_unavailable'}});
+            return route.fulfill({json:{...initial,connection_id:id,url:'https://auth.openai.com/codex/device',
+              code:'TEST-ONLY',seconds:600,login_state:'pending'}});
+          });
+          await start(page);await choose(page,'codex');
+          await page.locator('.nx-wizard-ways input[value="login"]').check();
+          const panel=page.locator('.nx-wizard-login');
+          const login=panel.getByRole('button',{name:'Prihlásiť cez ChatGPT',exact:true});
+          const state=panel.locator('[data-login-state]');
+          const challenge=panel.locator('[data-challenge]');
+          await login.waitFor({timeout:10000});
+          assert.match(await state.innerText(),/Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne\. Druhým kliknutím sa zobrazí kód na potvrdenie\./);
+          assert.equal(logins,0);
+          await login.click();
+          await state.filter({hasText:'Profil je pripravený, prihlásenie sa ešte nezačalo.'}).waitFor({timeout:10000});
+          assert.match(await state.innerText(),/Klikni ešte raz na Prihlásiť cez ChatGPT\. Zobrazí sa kód, ktorý potvrdíš na stránke poskytovateľa\./);
+          assert.equal(logins,1);assert.equal(await challenge.count(),0);
+          // A focus change re-reads status only. The selected profile is now idle.
+          await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+          await panel.locator('[data-login-state="idle"]').filter({hasText:'Profil je pripravený'}).waitFor({timeout:10000});
+          assert.equal(logins,1);assert.equal(await challenge.count(),0);
+          await login.click();
+          if(available){
+            await challenge.waitFor({timeout:10000});
+            assert.equal(await login.count(),0);
+            assert.equal(await challenge.locator('a').getAttribute('href'),'https://auth.openai.com/codex/device');
+          }else{
+            await panel.getByText(/Nevieme, či sa prihlásenie do Codexu začalo.*Najprv obnov stav, aby sa nespustil druhý pokus\./).waitFor({timeout:10000});
+            assert.equal(await challenge.count(),0);
+            assert.doesNotMatch(await panel.innerText(),/dostupný limit/);
+          }
+          assert.equal(logins,2);assert.equal(errors.length,0);assert.ok(!(await panel.innerText()).includes(id));
+          assert.equal(posts.some(p=>p.path==='/codex-profile'),false);
+          // All three sentences are in every console catalogue (the console translates by the Slovak text).
+          for(const lang of ['en','cs','de','pl','hu','fr','es','it','ru','zh','ar']){
+            const dict=JSON.parse(await fs.readFile(path.join(assets,'console-'+lang+'.json'),'utf8'));
+            for(const re of [/^Codex ešte nemá v Nexuse pripravený tvoj profil\./,/^Profil je pripravený, prihlásenie sa ešte nezačalo\./,/^Nevieme, či sa prihlásenie do Codexu začalo/])
+              assert.equal(Object.keys(dict).filter(k=>re.test(k) && dict[k]).length,1,'catalogue '+lang);
+          }
+          console.log('PASS Codex steps',browser.version(),available?'challenge':'HTTP 502',logins,'explicit login requests');
+        }finally{await ctx.close();}
+      }
+    }finally{await browser.close();}
+    return;
+  }
   if(process.argv.includes('--groq')){
     const assert=require('node:assert/strict');
     const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));

@@ -72,6 +72,8 @@ function showOnboarding(parent,chat,providerKey) {
       if(code==='agent_connection_changed') throw Object.assign(Error('Pripojenie agenta sa zmenilo. Pôvodný pokus nemožno opakovať cez iný účet.'),{reviewId});
     }
     if(response.status===403)throw await ownerAccessError(response);
+    if(response.status===502 && data.action==='login' && data.provider==='codex' && data.access_method==='chatgpt_device')
+      throw Error('Nevieme, či sa prihlásenie do Codexu začalo, lebo Nexus nedostal odpoveď. Najprv obnov stav, aby sa nespustil druhý pokus. Karta ukáže, ako to dopadlo.');
     if (!response.ok) throw Error(response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
       'Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.');
     return response.json();
@@ -101,6 +103,15 @@ function showOnboarding(parent,chat,providerKey) {
   function loginState(session) {
     return session.ready ? 'ready' : (session.login_state || 'idle');
   }
+  function codexStep(selected,session,state) {
+    if(selected.provider!=='codex' || selected.access_method!=='chatgpt_device' || session.holder_verified)return '';
+    // The first click only selects the personal profile (the answer carries its connection_id); the second one
+    // starts the device login. Both sentences come from the console catalogue (psychological review 12. 12.).
+    if(session.connection_id && (state==='personal_profile_required' || state==='idle'))
+      return 'Profil je pripravený, prihlásenie sa ešte nezačalo. Klikni ešte raz na Prihlásiť cez ChatGPT. Zobrazí sa kód, ktorý potvrdíš na stránke poskytovateľa.';
+    return state==='personal_profile_required' ?
+      'Codex ešte nemá v Nexuse pripravený tvoj profil. Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne. Druhým kliknutím sa zobrazí kód na potvrdenie.' : '';
+  }
   function watchLogin(rev,selected,initialState,message) {
     stopWatching();
     const events=new AbortController();
@@ -127,7 +138,7 @@ function showOnboarding(parent,chat,providerKey) {
           if(valid())await refresh(session,snapshot);
           return;
         }
-        message.textContent=loginText[initialState];
+        message.textContent=codexStep(selected,session,initialState) || loginText[initialState];
         delay=2500;
       } catch(error) {
         if(valid())message.textContent=error.status===403?error.message:'Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
@@ -482,13 +493,14 @@ function showOnboarding(parent,chat,providerKey) {
     chat.connectionState(session.ready);
     if(!session.ready)taskView=false;
     else if(snapshot.attempts.some(row=>row.provider===name))taskView=true;
-    const message=add(controls,'p',loginText[state]);
+    const step=codexStep(selected,session,state);
+    const message=add(controls,'p',step || loginText[state]);
     message.setAttribute('role','status');
     if(device)message.dataset.loginState=state;
     const actions = document.createElement('div');
     actions.className = 'nx-provider-actions';
     if(name==='kimi' && !session.ready)add(controls,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
-    if(device && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
+    if(device && !step && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
     let continueLogin;
     if (session.ready || session.account_verified || (method.id!=='chatgpt_device' && (device && state==='pending' && !challenge && method.id!=='grok_device'))) {
       action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});

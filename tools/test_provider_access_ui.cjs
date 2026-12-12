@@ -109,7 +109,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await page.waitForFunction(b=>document.querySelector('main')?.dataset.nxBox===b,box);
     };
     const revealContext=()=>showBox('context');
-    let loginState=deviceFlow?'reconnect_required':'idle', outage=false;
+    const profileFlow=deviceFlow && process.argv.includes('--codex-profile');let selection=null;
+    let loginState=deviceFlow?(profileFlow?'personal_profile_required':'reconnect_required'):'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
     const opened=[];
     let denial=null,denySnapshot=false;
@@ -177,6 +178,16 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           if(request.action==='disconnect'){
             assert.equal(loginState,'reconnect_required');loginState='idle';
             return r.fulfill({json:{ready:false,login_state:'idle'}});
+          }
+          // Server contract (onboarding.py, chatgpt_device): without a selection status names the missing
+          // personal profile and the first login only selects it (its answer carries the connection_id).
+          if(profileFlow && !selection){
+            const profile={provider:'codex',mode:'subscription',ready:false,native_status:'unverified',
+              login_state:'personal_profile_required',profile_endpoint:'/codex-profile'};
+            if(request.action==='status')return r.fulfill({json:profile});
+            assert.equal(request.action,'login');counts.login++;
+            selection='aaaaaaaa-bbbb-4ccc-8ddd-000000000001';loginState='idle';
+            return r.fulfill({json:{...profile,connection_id:selection}});
           }
           if(request.action==='login'){
             counts.login++;loginState='pending';
@@ -513,6 +524,29 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await mode.selectOption({label:'Účet ChatGPT'});
       const login=account.getByRole('button',{name:'Prihlásiť cez ChatGPT',exact:true});
       const method=catalogue.codex.methods.find(m=>m.id==='chatgpt_device');
+      if(profileFlow){
+        const A=/Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne\. Druhým kliknutím sa zobrazí kód na potvrdenie\./;
+        const B=/Profil je pripravený, prihlásenie sa ešte nezačalo\. Klikni ešte raz na Prihlásiť cez ChatGPT\./;
+        const profileState=account.locator('[data-login-state="personal_profile_required"]');
+        await profileState.waitFor();
+        assert.match(await profileState.innerText(),A);assert.equal(await login.count(),1);
+        await login.click();
+        await account.getByText(B).waitFor();
+        assert.match(await profileState.innerText(),B);assert.equal(await login.count(),1);
+        assert.equal(await account.getByRole('link',{name:'Otvoriť prihlásenie'}).count(),0);
+        assert.equal(counts.login,1);assert.ok(selection);
+        await login.click();
+        await account.getByRole('link',{name:'Otvoriť prihlásenie'}).waitFor();
+        await account.locator('[data-login-state="pending"]').waitFor();
+        assert.equal(counts.login,2);assert.deepEqual(mutations,['login','login']);
+        for(const lang of ['en','cs','de','pl','hu','fr','es','it','ru','zh','ar']){
+          const dict=JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'));
+          assert.equal(Object.keys(dict).filter(k=>A.test(k) || B.test(k)).length,2,'catalogue '+lang);
+        }
+        assert.deepEqual(errors,[]);
+        console.log('PASS real Chrome '+width+' px: Codex without a personal profile says why before the first click and what to do after it; the second click starts the device login; both sentences in all catalogues.');
+        return;
+      }
       const reconnect=account.locator('[data-login-state="reconnect_required"]');
       await reconnect.waitFor();
       assert.match(await reconnect.innerText(),/odpoj účet.*znova prihlás cez ChatGPT/);
@@ -993,6 +1027,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       for (const [width,height] of [[320,700],[390,480],[390,900],[1440,900]]) {
         await check(browser,width,true,catalogue,false,height);
       }
+      return;
+    }
+    if (process.argv.includes('--codex-profile')) {
+      for(const width of [390,1440])await check(browser,width,true,catalogue,true);
       return;
     }
     if (process.argv.includes('--codex-flow')) {

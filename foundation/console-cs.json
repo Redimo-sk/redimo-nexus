@@ -818,5 +818,8 @@
   "Nexus prijal priveľa požiadaviek. Skús to o chvíľu.": "Nexus přijal příliš mnoho požadavků. Zkus to za chvíli.",
   "Brána botov je dočasne nedostupná.": "Brána botů je dočasně nedostupná.",
   "Pripojenia botov sa nepodarilo spracovať.": "Připojení botů se nepodařilo zpracovat.",
-  "Pracuje sa…": "Pracuje se…"
+  "Pracuje sa…": "Pracuje se…",
+  "Codex ešte nemá v Nexuse pripravený tvoj profil. Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne. Druhým kliknutím sa zobrazí kód na potvrdenie.": "Codex zatím nemá v Nexusu připravený váš profil. První kliknutí na Přihlásit přes ChatGPT ho jen připraví a přihlášení ještě nezačne. Druhým kliknutím se zobrazí kód k potvrzení.",
+  "Profil je pripravený, prihlásenie sa ešte nezačalo. Klikni ešte raz na Prihlásiť cez ChatGPT. Zobrazí sa kód, ktorý potvrdíš na stránke poskytovateľa.": "Profil je připravený, přihlášení ještě nezačalo. Klikněte ještě jednou na Přihlásit přes ChatGPT. Zobrazí se kód, který potvrdíte na stránce poskytovatele.",
+  "Nevieme, či sa prihlásenie do Codexu začalo, lebo Nexus nedostal odpoveď. Najprv obnov stav, aby sa nespustil druhý pokus. Karta ukáže, ako to dopadlo.": "Nevíme, zda přihlášení do Codexu začalo, protože Nexus nedostal odpověď. Nejprve obnovte stav, aby se nespustil druhý pokus. Karta ukáže, jak to dopadlo."
 }
