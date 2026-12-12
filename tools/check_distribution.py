@@ -12,7 +12,7 @@ import zipfile
 
 from check_public import check_text, load_deny
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
-from distribution_archive import distribution_bytes
+from distribution_archive import archive_executables, distribution_bytes
 
 INVENTORY = Path(__file__).with_name("public-foundation-files.txt")
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
@@ -34,7 +34,7 @@ def public_inventory(contents):
     return allowed
 
 
-def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
+def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True, executable=None):
     if isinstance(inventory, Path):
         inventory = inventory.read_text(encoding="ascii")
     allowed = public_inventory(inventory)
@@ -43,7 +43,7 @@ def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
     binary_count = 0
     if isinstance(source, Path):
         with source.open("rb") as stream:
-            return verify_archive(stream, deny, inventory, exact_inventory)
+            return verify_archive(stream, deny, inventory, exact_inventory, executable)
     source.seek(0)
     original = source.read(LIMIT + 1)
     if len(original) > LIMIT:
@@ -55,6 +55,9 @@ def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
                 or sum(entry.file_size for entry in entries) > LIMIT):
             raise ValueError("Unexpected ZIP inventory, size or comment")
         manifest = b""
+        marked = archive_executables(archive)
+        if executable is not None and marked != set(executable):
+            raise ValueError("Executable modes differ from the committed tree")
         for entry in entries:
             name = entry.filename
             if (name not in allowed or name in actual or entry.comment or entry.extra
@@ -82,7 +85,7 @@ def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
         if (not allowed.get("NexusSshAskpass.cpp") or "NexusSshAskpass.cpp" not in files or
                 actual["NexusSshAskpass.exe"].encode("ascii") not in files.get("NexusSshPasswordPrompt.ps1", b"")):
             raise ValueError("Windows SSH dialog lacks matching reviewed source or launcher pin")
-    if original != distribution_bytes(files):
+    if original != distribution_bytes(files, marked):
         raise ValueError("ZIP differs from the reproducible public format")
     expected = {}
     for line in manifest.decode("ascii").splitlines():

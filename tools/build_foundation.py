@@ -34,6 +34,16 @@ def build(revision, deny=()):
             if not item.isfile() or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*", item.name):
                 raise ValueError(f"Unexpected installer entry: {item.name}")
             files[item.name] = archive.extractfile(item).read()
+    # git records exactly two file modes; the release keeps them (instalovat.sh and the other 100755 files stay executable).
+    executable = set()
+    for record in git("ls-tree", "-z", commit + ":foundation").split(b"\0"):
+        if record:
+            meta, name = record.split(b"\t", 1)
+            mode = meta.split()[0]
+            if mode not in (b"100644", b"100755"):
+                raise ValueError(f"Unexpected installer mode: {name.decode()}")
+            if mode == b"100755":
+                executable.add(name.decode())
     manifest = files["SHA256SUMS"].decode("ascii").splitlines()
     actual = {name: hashlib.sha256(data).hexdigest() for name, data in files.items() if name != "SHA256SUMS"}
     expected = {}
@@ -67,12 +77,12 @@ def build(revision, deny=()):
         from build_guide_scene import build as build_scene
         if files["guide-scene-offline.js"] != build_scene(files):
             raise ValueError("Offline scene differs from its Studio assets")
-    result = distribution_bytes(files)
+    result = distribution_bytes(files, executable)
     # Older commits predate the public inventory and can contain a subset of its files.
     # Their own committed SHA256SUMS still has to match every byte.
     inventoried = git("ls-tree", "--name-only", commit, "--", "tools/public-foundation-files.txt")
     inventory = git("show", commit + ":tools/public-foundation-files.txt").decode("ascii") if inventoried else INVENTORY
-    verify_archive(io.BytesIO(result), deny, inventory, exact_inventory=bool(inventoried))
+    verify_archive(io.BytesIO(result), deny, inventory, exact_inventory=bool(inventoried), executable=executable)
     return commit, result
 
 
