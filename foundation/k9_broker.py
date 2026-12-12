@@ -1010,7 +1010,9 @@ class Broker:
                     retry = now + 30
                 if not ready:
                     self.reconciled = False
-                    self.vault.refused = 0
+                    # The renewal is due at once when the vault answers ready again (2000924): an unseal or a vault
+                    # restart without a broker restart no longer waits up to RENEW_EVERY for it.
+                    self.vault.due()
                 else:
                     try:
                         self.vault.renew()

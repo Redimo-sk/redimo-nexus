@@ -341,7 +341,9 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   first `renew-self` of the broker failed there until the node took the HA lock (incident 4.1).
 * Renewal of the broker token: hourly (`RENEW_EVERY`, or a third of the lease). After the vault answers ready the
   first three refused renewals are retried 1 s apart, later ones every 30 s; the count starts again whenever the vault
-  is not ready. Each renewal request writes one journal line, never a value: `k9-broker: vault renew attempt=N ok` or
+  is not ready. Whenever the vault is not ready the broker also marks the renewal due (under the lock of the renewal),
+  so the first renewal after an unseal or a vault restart without a broker restart goes at once (2000924).
+  Each renewal request writes one journal line, never a value: `k9-broker: vault renew attempt=N ok` or
   `k9-broker: vault renew attempt=N refused code=<code>`, where N counts the refusals in a row before it plus one.
 * `Requires=` also means that a client waiting on a K9 socket starts OpenBao with the broker. Whoever stops OpenBao
   for maintenance (the restore below, a change of its data or binary) first stops the K9 sockets and the broker:

@@ -1673,6 +1673,33 @@ class Readiness(unittest.TestCase):
         self.assertEqual(lines, self.refused(1, 2, 3, 1) + ['k9-broker: vault renew attempt=2 ok'])
         self.assertEqual(passes, [40])
 
+    def test_the_renewal_is_due_at_once_after_the_vault_was_not_ready(self):
+        """2000924: a renewal OpenBao accepted sets the next one an hour later; while the vault is not ready (sealed,
+        a standby, no initialized node) housekeeping marks it due, so the first renewal after the vault answers ready
+        again goes at once, right after the reconcile, not up to RENEW_EVERY later."""
+        for status in (503, 429, 473, 501):
+            down = lambda t, s=status: s if 100 <= t < 110 else None  # noqa: E731
+            asked, lines, passes = self.housekeeping(renew_ok_from=0, health=down, until=200)
+            self.assertEqual((asked, passes), ([0, 110], [110]), status)
+            self.assertEqual(lines, ['k9-broker: vault renew attempt=1 ok'] * 2, status)
+        # A vault that stays ready is renewed only when the renewal is due.
+        asked, _, passes = self.housekeeping(renew_ok_from=0, until=200)
+        self.assertEqual((asked, passes), ([0], []))
+        # due() takes the lock of renew (a renewal in another thread ends first) and renews nothing itself.
+        vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)
+        vault.next_renewal, vault.refused = 3600.0, 2
+        with mock.patch.object(k9_vault.vault, 'call') as call:
+            with vault.lock:
+                marker = threading.Thread(target=vault.due)
+                marker.start()
+                marker.join(0.2)
+                self.assertTrue(marker.is_alive())
+                self.assertEqual((vault.next_renewal, vault.refused), (3600.0, 2))
+            marker.join(5)
+        self.assertFalse(marker.is_alive())
+        self.assertEqual((vault.next_renewal, vault.refused), (0.0, 0))
+        call.assert_not_called()
+
     def test_renewal_answer_without_lease_is_refused(self):
         vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)
         journal = io.StringIO()
