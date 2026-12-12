@@ -369,7 +369,7 @@ function showOnboarding(parent,chat,providerKey) {
       !panel.closest('[hidden]') && (!panel.closest('dialog') || panel.closest('dialog').open);
     stopWatching=()=>{stopped=true;};
     const valid=id=>typeof id==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
-    const message='Stav profilu sa nepodarilo overiť. Obnov zoznam pripojení.';
+    const message='Stav profilu sa nepodarilo overiť. Stlač Obnoviť zoznam profilov.';
     async function send(data){
       if(!live())throw Error();
       const res=await fetch('/antigravity-profile',{method:'POST',cache:'no-store',
@@ -407,7 +407,7 @@ function showOnboarding(parent,chat,providerKey) {
           typeof result.workspace_id!=='string' || !/^[a-f0-9]{32}$/.test(result.workspace_id))throw Error();
       const modal=source.closest('dialog.nx-wizard');
       if(!await chat.openAntigravityTerminal(source,result.workspace_id)){
-        if(live())accountStatus.textContent='Súkromné okno sa neotvorilo. Obnov stav profilu a skús to znova.';
+        if(live())accountStatus.textContent='Súkromné okno sa neotvorilo. Stlač Overiť stav profilu a skús to znova.';
         return;
       }
       if(live() && modal?.open)window.nxAgentWizard.close();
@@ -419,13 +419,13 @@ function showOnboarding(parent,chat,providerKey) {
       node.setAttribute('role','group');node.setAttribute('aria-label',name);
       add(node,'strong',name);
       if(row.enrollment==='withdrawn' && !row.cleanup_pending){
-        add(node,'p','Profil je odpojený.');return;
+        add(node,'p','Profil je odpojený. Okná sú zatvorené a miestne prihlásenie je odstránené.');return;
       }
       const signed=row.connected===true && row.native_status==='signed_in_profile_unverified'
         && row.external_account_verified===false && row.account_verified===false;
-      const state=add(node,'p',row.cleanup_pending?'Odpojené. Čistenie osobného profilu ešte nie je dokončené.':
-        signed?'Prihlásené v tomto profile, účet neoverený':row.native_status==='signed_out'?
-          'Odhlásené v tomto profile.':'Prihlásenie zatiaľ nie je potvrdené.');
+      const state=add(node,'p',row.cleanup_pending?'Odpojené, ale čistenie ešte nie je dokončené. Stlač Dokončiť odpojenie.':
+        signed?'Prihlásené v tomto profile. Účet Google je neoverený.':row.native_status==='signed_out'?
+          'Odhlásené v tomto profile.':'Prihlásenie zatiaľ nie je potvrdené. Stlač Otvoriť prihlásenie, dokonči ho v súkromnom termináli a potom stlač Overiť stav profilu.');
       state.setAttribute('role','status');
       if(!row.cleanup_pending){
         const open=button(node,signed?'Otvoriť odhlásenie':'Otvoriť prihlásenie',()=>
@@ -441,7 +441,9 @@ function showOnboarding(parent,chat,providerKey) {
       const remove=button(node,row.cleanup_pending?'Dokončiť odpojenie':'Odpojiť profil',()=>{
         remove.hidden=true;
         const ask=add(node,'div');
-        add(ask,'p','Zavrieť okná a odstrániť miestne prihlásenie len pre '+name+'?');
+        // Separate text nodes so the console catalogue translates the fixed parts; the name stays as it is.
+        const question=add(ask,'p');question.append('Zavrieť okná a odstrániť miestne prihlásenie len pre ');
+        add(question,'bdi',name).dataset.userContent='';question.append('? ','Tvoj účet Google sa nemení.');
         button(ask,'Zrušiť',()=>{ask.remove();remove.hidden=false;remove.focus();}).focus();
         button(ask,'Potvrdiť odpojenie',()=>task(async()=>{
           const result=await send({action:'withdraw',generation:ref,confirm:true});
@@ -457,14 +459,14 @@ function showOnboarding(parent,chat,providerKey) {
       if(!Array.isArray(rows) || rows.some(r=>!valid(r?.generation) || !valid(r?.connection_id)) ||
           ['generation','connection_id'].some(k=>new Set(rows.map(r=>r[k])).size!==rows.length))throw Error();
       for(const row of rows)if(row.enrollment==='enrolled')paint(add(profiles,'div'),row);
-      if(!profiles.childElementCount)add(profiles,'p','Zatiaľ nemáš osobný profil Antigravity.');
+      if(!profiles.childElementCount)add(profiles,'p','Zatiaľ nemáš osobný profil Antigravity. Stlač Pripojiť nový profil Google.');
       return rows;
     }
     button(box,'Obnoviť zoznam profilov',()=>task(list));
     const create=button(box,'Pripojiť nový profil Google',()=>task(async()=>{
       accountStatus.textContent='Overujem pripravenosť súkromného terminálu.';
       if(!await send({action:'readiness'})){
-        if(live())accountStatus.textContent='Osobný terminál Antigravity zatiaľ nie je pripravený.';
+        if(live())accountStatus.textContent='Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.';
         return;
       }
       accountStatus.textContent='';

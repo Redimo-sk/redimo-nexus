@@ -8,7 +8,7 @@ const assets=path.resolve(process.env.NEXUS_SRC||path.join(__dirname,'../foundat
 const read=name=>fs.readFile(path.join(assets,name));
 const owner='https://nexus.invalid',term=owner+':8444';
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2'};
-const signed='Prihlásené v tomto profile, účet neoverený';
+const signed='Prihlásené v tomto profile. Účet Google je neoverený.';
 const button=(node,name)=>node.getByRole('button',{name,exact:true});
 const key=()=>crypto.randomUUID();
 async function run(){
@@ -151,12 +151,12 @@ async function run(){
    assert.equal(probes,0);
    for(const expected of [1,2]){
     await newProfile.click();
-    await dialog.getByText('Osobný terminál Antigravity zatiaľ nie je pripravený.',{exact:true}).waitFor();
+    await dialog.getByText('Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.',{exact:true}).waitFor();
     assert.equal(probes,expected);assert.equal(rows.length,0);assert.equal(launches.length,0);
    }
    await newProfile.click();await returnFromTerminal(0);
    assert.equal(probes,3);
-   await newProfile.click();await dialog.getByText('Stav profilu sa nepodarilo overiť. Obnov zoznam pripojení.',{exact:true}).waitFor();
+   await newProfile.click();await dialog.getByText('Stav profilu sa nepodarilo overiť. Stlač Obnoviť zoznam profilov.',{exact:true}).waitFor();
    assert.equal(mismatch,false);assert.deepEqual(opens,[ids[0]]);assert.equal(entries,1);
    assert.ok(await drawer.evaluate(e=>e.hidden));assert.equal(rows.length,2);
    await button(dialog,'Obnoviť zoznam profilov').click();await button(group(1),'Otvoriť prihlásenie').click();
@@ -164,7 +164,7 @@ async function run(){
    assert.equal(launches[1].request_id,launches[2].request_id);
    const B=structuredClone(rows[1]);await button(group(0),'Odpojiť profil').click();
    assert.equal(withdrawals.length,0);await button(group(0),'Potvrdiť odpojenie').click();
-   await group(0).getByText('Profil je odpojený.',{exact:true}).waitFor();
+   await group(0).getByText('Profil je odpojený. Okná sú zatvorené a miestne prihlásenie je odstránené.',{exact:true}).waitFor();
    await button(dialog,'Obnoviť zoznam profilov').click();await group(0).waitFor({state:'detached'});
    await group(1).getByText(signed,{exact:true}).waitFor();
    const before=await group(1).getByText(signed,{exact:true}).elementHandle();

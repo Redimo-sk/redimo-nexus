@@ -656,7 +656,7 @@ function done(body){
   const p=add(body,'p');
   if(ready.length){p.append('Pripojené účty s kľúčom API pre ');add(p,'bdi',label).dataset.userContent='';p.append(': '+ready.length+'.');}
   else{p.append('Poskytovateľ', ' · ');add(p,'bdi',label).dataset.userContent='';}
-  if(personal)add(body,'p','Prihlásenie je osobné. Stav profilu overíš pri spôsobe pripojenia. Použitie v chate vyžaduje samostatné oprávnenie.');
+  if(personal)add(body,'p','Prihlásenie je osobné a Nexus nevie overiť, ktorý účet Google je prihlásený. Stav profilu overíš v kroku Účet a prihlásenie tlačidlom Overiť stav profilu. Použitie v chate vyžaduje samostatné oprávnenie.');
   else add(body,'p','Do projektu a vlákna agenta zaradíš v Správe manažérov L0+ a v projekte.');
   if(!personal && !inventory()){
     if(!s.connected)document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
