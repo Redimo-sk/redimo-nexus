@@ -24,7 +24,8 @@ Exception (R6a.2, Grok launcher only): a separate socket LOGIN_SOCKET (0660, gro
 service and this registrar) serves the console's Grok device login and sign-in state of the configured holder's
 persistent profile. Before anything is read, the peer must have exactly the uid of CONSOLE_ACCOUNT, resolved once
 at start. One request per connection: one JSON line of at most 512 B within about 2 s, exactly {"op", "connection"}
-with op "login", "stav", "kvota" or Grok-only "kvota_plan"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
+with op "login", "stav", "kvota", "kvota_detail" (2001247) or Grok-only "kvota_plan" (kept one release for older
+consoles, replaced by kvota_detail); anything else ends with {"error": "denied"}. The holder, account and owner_state come
 only from this configuration; the request only has to name the configured connection exactly. The helper
 R6a-CX: a holder object with "provider": "codex" is the Codex profile of the same holder (slot "<name>+codex"); it uses
 the same registrar, starter (bridge_grok_start.py) and helper with the provider in their setup, and the database
@@ -596,6 +597,12 @@ class LoginRefused(Exception):
     """A fixed code for the console; nothing else is ever sent back."""
 
 
+QUOTA_OPS = ('kvota', 'kvota_plan', 'kvota_detail')
+QUOTA_REPLY_LIMIT = 4096  # one console line (2001247)
+DETAIL_INTS = ('prepaidBalance', 'onDemandCap', 'onDemandUsed', 'monthlyLimit', 'used')
+BINDING_KEYS = ('connection', 'generation', 'owner', 'project', 'thread', 'agent', 'mode')
+
+
 def read_request(conn, seconds=LOGIN_READ_SECONDS, limit=LOGIN_REQUEST):
     """One JSON line, at most limit bytes, exactly {"op", "connection"}; any deviation is denied."""
     data, deadline = b'', time.monotonic() + seconds
@@ -615,7 +622,7 @@ def read_request(conn, seconds=LOGIN_READ_SECONDS, limit=LOGIN_REQUEST):
     except (UnicodeError, ValueError):
         raise LoginRefused('denied') from None
     if (rest or not isinstance(request, dict) or set(request) != {'op', 'connection'}
-            or request['op'] not in ('login', 'stav', 'kvota', 'kvota_plan') or not isinstance(request['connection'], str)
+            or request['op'] not in ('login', 'stav', *QUOTA_OPS) or not isinstance(request['connection'], str)
             or not reg.valid_uuid(request['connection'])):
         raise LoginRefused('denied')
     return request['op'], request['connection']
@@ -813,7 +820,100 @@ class HolderLogin:
         return self.quota_reply(event, provider, include_plan=read_plan)
 
     @staticmethod
-    def quota_reply(event, provider='grok', *, include_plan=False):
+    def detail_binding(name, provider, cid):
+        """2001247: the holder slot's current durable binding for exactly this connection, or neplatne_spojenie."""
+        try:
+            login = unix_login(name)
+            item = reg.grok_assignment(login) if provider == 'grok' else reg.grok_assignment(login, provider)
+        except Exception:  # no database, holder_mismatch: no binding, never another connection
+            raise LoginRefused('neplatne_spojenie') from None
+        if (item is None or item.get('connection') != cid or item.get('mode') != 'subscription'
+                or not all(type(item.get(key)) is int and item[key] > 0
+                           for key in ('generation', 'owner', 'project', 'thread', 'agent'))):
+            raise LoginRefused('neplatne_spojenie')
+        return {key: item[key] for key in BINDING_KEYS}
+
+    def quota_detail(self, cid):
+        """2001247 op "kvota_detail": one measurement bound to the holder's current subscription binding.
+
+        The binding is read before and after the measurement: a change or a revocation drops the whole measurement
+        (neplatne_spojenie), a sign-in that began meanwhile too (nepripravene). Only a refused or unreadable Grok
+        detail costs nothing but the detail; the window stays. The console compares binding with its own snapshot."""
+        try:
+            name = self.holder(cid)
+        except LoginRefused as refused:
+            raise LoginRefused('neplatne_spojenie' if str(refused) == 'nepripravene' else str(refused)) from None
+        provider = self.cfg.grok[name].get('provider', 'grok')
+        binding = self.detail_binding(name, provider, cid)
+        with self.lock:
+            attempt = self.attempt.get(name, 0)
+        try:
+            signed_in = self.state(name, cid)['stav'] == 'OVERENE'
+        except LoginRefused:
+            signed_in = False
+        if not signed_in:
+            raise LoginRefused('nepripravene')
+        with self.lock:
+            if name in self.measuring:
+                raise LoginRefused('prebieha')
+            self.measuring.add(name)
+        child = None
+        try:
+            child = self.start(name, 'kvota_detail' if provider == 'grok' else 'kvota', cid)
+            try:
+                event = helper_line(child, QUOTA_SECONDS)
+            except LoginRefused as refused:
+                raise LoginRefused('vyprsalo' if str(refused) == 'vyprsalo' else 'zlyhanie') from None
+        finally:
+            stop(child)
+            with self.lock:
+                self.measuring.discard(name)
+        if self.detail_binding(name, provider, cid) != binding:
+            raise LoginRefused('neplatne_spojenie')
+        with self.lock:
+            if self.attempt.get(name, 0) != attempt:
+                raise LoginRefused('nepripravene')
+        reply = self.quota_reply(event, provider, detail=provider == 'grok')
+        reply.update(binding=binding, profile_generation=attempt)
+        if len(json.dumps(reply)) + 1 > QUOTA_REPLY_LIMIT:
+            reply.pop('detail', None)
+            if len(json.dumps(reply)) + 1 > QUOTA_REPLY_LIMIT:
+                raise LoginRefused('zlyhanie')
+        return reply
+
+    @staticmethod
+    def checked_detail(raw):
+        """2001247: the allowlisted Grok detail, or None when anything in it is unknown or out of range."""
+        from grok_billing import PLAN_NAMES, _registration
+        if not isinstance(raw, dict):
+            return None
+        out = {}
+        for key, value in raw.items():
+            if key == 'plan':
+                good = isinstance(value, str) and value in PLAN_NAMES
+            elif key in ('start_ms', 'end_ms'):
+                good = type(value) is int and 0 < value < 253402300800000
+            elif key == 'cycle':
+                good = value in ('weekly', 'monthly')
+            elif key in DETAIL_INTS:
+                good = type(value) is int and 0 <= value <= 9007199254740991
+            elif key in ('unified', 'on_demand_enabled'):
+                good = type(value) is bool
+            elif key == 'registration':
+                good = (isinstance(value, dict) and set(value) == {'subject', 'email'}
+                        and _registration({'methodId': 'cached_token', 'principalType': 'User',
+                                           'principalId': value['subject'], 'email': value['email']})
+                        == (value['subject'], value['email']))
+                value = dict(value) if good else value
+            else:
+                good = False
+            if not good:
+                return None
+            out[key] = value
+        return out
+
+    @staticmethod
+    def quota_reply(event, provider='grok', *, include_plan=False, detail=False):
         if set(event) == {'error'}:
             raise LoginRefused('vyprsalo' if event['error'] == 'vyprsalo' else 'zlyhanie')
         if provider == 'codex':
@@ -837,11 +937,17 @@ class HolderLogin:
         keys = {'window', 'observed_at_ms', 'end_ms'}
         if include_plan and 'plan' in event:
             keys.add('plan')
+        if detail and 'detail' in event:
+            keys.add('detail')
         if (set(event) != keys or not good_window
                 or type(ms) is not int or not 0 < ms < 253402300800000
                 or not (end is None or (type(end) is int and 0 < end < 253402300800000))):
             raise LoginRefused('zlyhanie')
         reply = {'window': window, 'observed_at_ms': ms, 'end_ms': end}
+        if 'detail' in keys:
+            checked = HolderLogin.checked_detail(event['detail'])
+            if checked is not None:  # a foreign or unknown value drops the detail, never the window
+                reply['detail'] = checked
         if 'plan' in keys:
             from grok_billing import subscription_plan
             plan = subscription_plan({'subscription_tier': event['plan']})
@@ -910,7 +1016,9 @@ class HolderLogin:
                 if peer_uid(conn) != self.console_uid:
                     raise LoginRefused('denied')
                 op, cid = read_request(conn)
-                if op in ('kvota', 'kvota_plan'):
+                if op == 'kvota_detail':
+                    reply = self.quota_detail(cid)
+                elif op in ('kvota', 'kvota_plan'):
                     reply = self.quota(cid, include_plan=op == 'kvota_plan')
                 else:
                     name = self.holder(cid)
@@ -918,11 +1026,11 @@ class HolderLogin:
             except LoginRefused as refused:
                 reply = {'error': str(refused)}
             except (ProviderStartError, RuntimeError, OSError, ValueError, KeyError) as problem:
-                reply = {'error': 'zlyhanie' if op in ('kvota', 'kvota_plan') else 'nedostupne'}
+                reply = {'error': 'zlyhanie' if op in QUOTA_OPS else 'nedostupne'}
                 log('holder_login_unavailable', code=type(problem).__name__)
             # Codes and lengths only: never the link or the code.
             log('holder_login', op=op, holder=name,
-                result=reply.get('stav') or reply.get('error') or ('ok' if op in ('kvota', 'kvota_plan') else None))
+                result=reply.get('stav') or reply.get('error') or ('ok' if op in QUOTA_OPS else None))
             try:
                 conn.sendall((json.dumps(reply) + '\n').encode('ascii'))
             except OSError:
