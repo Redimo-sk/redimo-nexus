@@ -236,18 +236,19 @@ async function k9(data){
     return {status:response.status,body:body && typeof body==='object' && !Array.isArray(body) ? body : {}};
   }finally{clearTimeout(timer);}
 }
-// The K9 account of an agent is the one item of the K9 list whose connection_id equals the agent's connection_id
-// exactly. The target of a change (agent_id, connection_id, generation of the connection) is taken from that item,
-// never from a name or a provider. An item without account_generation still has the account generation in
-// "generation" (the list before contract v4), so it is not used. No item, or more than one, is no account.
+// The K9 account of an agent is the one item of the K9 list whose target.connection_id equals the agent's
+// connection_id exactly (contract v4 with addendum D1). The target of a change (agent_id, connection_id, generation of
+// the connection) is that item's "target" as it is, never a name, a provider or the item's own "generation" (that is
+// the generation of the account). An item with target null or without target, no item, or more than one, is no account.
 function k9Account(who){
   const list=loaded?.k9;
   const connection=typeof who.agent?.connection_id==='string' ? who.agent.connection_id : '';
   if(!connection || !Array.isArray(list?.accounts))return null;
-  const hits=list.accounts.filter(item=>item && typeof item==='object' && item.connection_id===connection);
+  const hits=list.accounts.filter(item=>item && typeof item==='object' && item.target && typeof item.target==='object' &&
+    item.target.connection_id===connection);
   const account=hits.length===1 ? hits[0] : null;
-  return account && Number.isSafeInteger(account.agent_id) && Number.isSafeInteger(account.generation) &&
-    Number.isSafeInteger(account.account_generation) ? account : null;
+  return account && Number.isSafeInteger(account.target.agent_id) && Number.isSafeInteger(account.target.generation) ?
+    account : null;
 }
 // The change is offered only while the K9 list names both operations (point 6) and the account is known.
 function modelChangeable(who){
@@ -334,7 +335,7 @@ async function modelStep(who,kind,model){
   let data;
   if(kind==='preview'){
     draft.choice=model ?? draft.choice;draft.request=null;draft.next=null;
-    data={action:'model_preview',...target(account)};
+    data={action:'model_preview',...target(account.target)};
     if(model)data.model=model;
   }else if(kind==='result')data={action:'result',request_id:draft.request?.id};
   else {
@@ -354,7 +355,7 @@ async function modelStep(who,kind,model){
     // A new preview against the current state; its answer, not the old one, decides what can be approved.
     draft.busy=true;repaint(modelNote);
     let fresh=null;
-    try{fresh=await k9({action:'model_preview',...target(k9Account(who) || account),model:draft.choice});}catch{fresh=null;}
+    try{fresh=await k9({action:'model_preview',...target((k9Account(who) || account).target),model:draft.choice});}catch{fresh=null;}
     if(run!==sequence || !layer || edit!==mine || edit.model!==draft)return;
     draft.busy=false;
     if(fresh?.status===200){adoptPreview(draft,fresh.body,draft.choice);draft.note='Medzitým sa nastavenie zmenilo. Skontroluj nový rozdiel.';draft.error=true;}

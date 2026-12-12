@@ -4,8 +4,8 @@
 // (contract v4, points 5 to 8; card design v3), against a stand-in K9 that holds revisions and request_ids the way
 // the contract says. The stand-in is not the product: what the real broker does is measured by K9 (point 10).
 // Cases on the side of the card:
-//  R0  without the agent's connection_id, with an old K9 list (no account_generation) or without "operations"
-//      nothing is offered and nothing is sent (no POST at all without a connection_id);
+//  R0  without the agent's connection_id, with a K9 list without "target" (before addendum D1), with target null or
+//      without "operations" nothing is offered and nothing is sent (no POST at all without a connection_id);
 //  C1  preview writes nothing, the difference shows only the model, approval sends the target of the K9 list item
 //      found by the exact connection_id, the revision and the model of the preview, and the card reads the account again;
 //  C2  a newer revision saved meanwhile: 409 stale_revision, no second apply, the choice stays, a new preview with a new
@@ -51,7 +51,7 @@ function fixture({connection=true}={}){
 // The stand-in K9: two accounts of the same provider and label; revisions, idempotent request_ids and result as in
 // contract v4 point 5. "hook" changes the state right before an apply (another tab, a revocation); "mode" answers an
 // apply with 403, busy (once), or loses the answer after or before the write.
-function k9Server({oldList=false,operations=true,stale=false}={}){
+function k9Server({oldList=false,nullTarget=false,operations=true,stale=false}={}){
   const s={calls:[],applies:[],writes:0,hook:null,mode:null,changes:new Map(),
     accounts:[{account_id:7,agent_id:41,connection_id:connA,generation:3,account_generation:5,model:'synt-model-1',revision:4},
       {account_id:8,agent_id:42,connection_id:connB,generation:9,account_generation:2,model:'synt-model-1',revision:1}]};
@@ -66,10 +66,18 @@ function k9Server({oldList=false,operations=true,stale=false}={}){
     if(oldList){delete out.account_generation;out.generation=a.account_generation;}
     return out;
   };
+  // An item of "list" as in addendum D1: "generation" is the generation of the account, the connection is in "target".
+  const item=a=>{
+    const out=record(a);
+    if(oldList)return out;
+    delete out.agent_id;delete out.account_generation;out.generation=a.account_generation;
+    out.target=nullTarget ? null : {agent_id:a.agent_id,connection_id:a.connection_id,generation:a.generation};
+    return out;
+  };
   const find=d=>s.accounts.find(a=>a.connection_id===d.connection_id && a.agent_id===d.agent_id && a.generation===d.generation);
   s.handle=d=>{
     s.calls.push(d.action);
-    if(d.action==='list')return [200,{accounts:s.accounts.map(record),...(operations?{operations:['model_preview','model_apply']}:{})}];
+    if(d.action==='list')return [200,{accounts:s.accounts.map(item),...(operations?{operations:['model_preview','model_apply']}:{})}];
     if(d.action==='result'){const hit=s.changes.get(d.request_id);return [200,hit ? hit.response : {state:'unknown'}];}
     if(d.action==='model_preview'){
       const a=find(d);if(!a)return [409,{error:'stale_target'}];
@@ -186,7 +194,12 @@ async function scenario(browser,name,failures,opts,body){
     }],
     ['R0 old list',{k9:{oldList:true}},async(page,k9,check)=>{
       await openCard(page);
-      check(!(await page.getByRole('button',{name:'Navrhnúť zmenu'}).count()),'change offered over a list without account_generation');
+      check(!(await page.getByRole('button',{name:'Navrhnúť zmenu'}).count()),'change offered over a list without target');
+      check(!k9.calls.includes('model_preview'),'preview sent');
+    }],
+    ['R0 target null',{k9:{nullTarget:true}},async(page,k9,check)=>{
+      await openCard(page);
+      check(!(await page.getByRole('button',{name:'Navrhnúť zmenu'}).count()),'change offered with target null');
       check(!k9.calls.includes('model_preview'),'preview sent');
     }],
     ['R0 no operations',{k9:{operations:false}},async(page,k9,check)=>{
@@ -315,5 +328,5 @@ async function scenario(browser,name,failures,opts,body){
     }
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} agent card change checks`);process.exitCode=1;}
-  else console.log(`PASS Buzz part 3 agent card: R0 (no connection_id, old list, no operations), C1, C2, C3, C5, lost answer after and before the write, busy, 403, selectable, model_stale; ${steps.length} runs`);
+  else console.log(`PASS Buzz part 3 agent card: R0 (no connection_id, list without target, target null, no operations), C1, C2, C3, C5, lost answer after and before the write, busy, 403, selectable, model_stale; ${steps.length} runs`);
 })().catch(err=>{console.error(err);process.exitCode=1;});
