@@ -42,24 +42,25 @@ def _digest(dev,ino,size,ctime):
         return hashlib.file_digest(f,'sha256').hexdigest()
 
 
-def _device():
-    info=DEVICE.lstat()
+def _device(device=None):
+    device = DEVICE if device is None else Path(device)
+    info=device.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode&0o022 or info.st_size!=36:
         raise ValueError()
-    value=DEVICE.read_text('ascii')
+    value=device.read_text('ascii')
     if not re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}',value):
         raise ValueError()
     return value
 
 
-def available():
+def available(*, device=None):
     try:
         for directory in reversed(BINARY.parents):
             m=directory.lstat()
             if not stat.S_ISDIR(m.st_mode) or m.st_uid or m.st_mode&0o022:return False
         m=BINARY.lstat()
         return (stat.S_ISREG(m.st_mode) and not m.st_uid and not m.st_mode&0o022
-                and m.st_size==SIZE and os.access(BINARY,os.X_OK) and bool(_device())
+                and m.st_size==SIZE and os.access(BINARY,os.X_OK) and bool(_device() if device is None else _device(device))
                 and _digest(m.st_dev,m.st_ino,m.st_size,m.st_ctime_ns)==DIGEST)
     except (OSError,ValueError):
         return False
@@ -79,8 +80,8 @@ def _stop(process):
 
 
 class Account:
-    def __init__(self, *, runtime_root=None):
-        if not available():
+    def __init__(self, *, runtime_root=None, device=None):
+        if not (available() if device is None else available(device=device)):
             raise ProviderError('Overená aplikácia Kimi Code nie je dostupná.')
         runtime=RUNTIME if runtime_root is None else Path(runtime_root)
         if runtime_root is not None and (not runtime.is_absolute() or runtime.resolve(strict=True)!=runtime
@@ -89,7 +90,9 @@ class Account:
         m=runtime.lstat()
         if not stat.S_ISDIR(m.st_mode) or m.st_uid!=os.getuid() or m.st_mode&0o022:
             raise ProviderError('Skontroluj vlastníka a práva dočasného priestoru Kimi Code.')
-        fs=subprocess.check_output(['/usr/bin/findmnt','-n','-o','FSTYPE','-T',str(runtime)],
+        fs_command = (['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '-T'] if device is None
+                      else ['/usr/bin/stat', '-f', '-c', '%T', '--'])
+        fs=subprocess.check_output([*fs_command, str(runtime)],
                                    env={'PATH':'/usr/bin:/bin'},timeout=4)
         if fs.strip()!=b'tmpfs':
             raise ProviderError('Kimi Code vyžaduje súkromný dočasný priestor v pamäti.')
@@ -97,7 +100,7 @@ class Account:
         self.home=Path(self.tmp.name)
         self.work=self.home/'work';self.work.mkdir(mode=0o700)
         self.profile=self.home/'plan.md';self.profile.write_text(PROFILE)
-        (self.home/'device_id').write_text(_device())
+        (self.home/'device_id').write_text(_device() if device is None else _device(device))
         (self.home/'config.toml').write_text(BASE_CONFIG)
         self.process=None
         self.timer=None
