@@ -58,12 +58,36 @@ def check_regional_endpoints():
     endpoints = {
         'qwen_cloud_intl_standard': 'https://maas.qwencloudapi.com/compatible-mode/v1',
         'qwen_cloud_cn_standard': 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1',
+        'qwen_qianwen_cn_standard': 'https://maas.qianwenaiapi.com/compatible-mode/v1',
         'qwen_cloud_intl_token': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
     }
     assert app.CLOUD_ENDPOINTS == endpoints
     for method, endpoint in endpoints.items():
         command = app._command('qwen4-max', method=method)
         assert command[command.index('--openai-base-url') + 1] == endpoint
+
+
+def check_saved_issuer_binding():
+    beijing, qianwen = 'qwen_cloud_cn_standard', 'qwen_qianwen_cn_standard'
+    fixture_key, model = 'sk-syntheticfixture', 'qwen4-max'
+    with patch.object(app, 'available', return_value=True), \
+            patch.object(app, '_run', side_effect=AssertionError('Stale credential was reused')) as run:
+        # R6d stored only the method. 43ee942 could have paired the old ID with the other host.
+        unpinned = (fixture_key, model, beijing)
+        wrong_issuer = (*unpinned, app.CLOUD_ENDPOINTS[qianwen])
+        for stale in (unpinned, wrong_issuer):
+            with patch.object(app, '_session', stale):
+                for method in (beijing, qianwen):
+                    assert not app.ready(method)
+                    must_fail(app.plan, BRIEF, method)
+        bound = (*unpinned, app.CLOUD_ENDPOINTS[beijing])
+        with patch.object(app, '_session', bound):
+            assert app.ready(beijing) and not app.ready(qianwen)
+            must_fail(app.plan, BRIEF, qianwen)
+            with patch.dict(app.CLOUD_ENDPOINTS, {beijing: app.CLOUD_ENDPOINTS[qianwen]}):
+                assert not app.ready(beijing)
+                must_fail(app.plan, BRIEF, beijing)
+        run.assert_not_called()
 
 
 def check_beijing_token_unavailable():
@@ -84,6 +108,7 @@ def check_beijing_token_unavailable():
 
 def main():
     check_regional_endpoints()
+    check_saved_issuer_binding()
     check_beijing_token_unavailable()
     assert os.geteuid()!=0 and not os.getenv('QWEN_CODE_TEST_ENDPOINT')
     assert app.available() and not app.ready()
@@ -91,6 +116,7 @@ def main():
     domains = {
         'qwen_cloud_intl_standard': 'maas.qwencloudapi.com',
         'qwen_cloud_cn_standard': 'cn-beijing.maas.qwencloudapi.com',
+        'qwen_qianwen_cn_standard': 'maas.qianwenaiapi.com',
         'qwen_cloud_intl_token': 'token-plan.maas.qwencloudapi.com',
     }
     assert app.CLOUD_ENDPOINTS == {m: f'https://{host}/compatible-mode/v1' for m,host in domains.items()}
@@ -152,8 +178,8 @@ def main():
             app.disconnect();must_fail(app.plan,BRIEF)
         finally:
             server.shutdown()
-    print('PASS Qwen 0.29.2: 3 regional billing routes, 3 probes + 3 public plans, no cross-route dispatch, '
-          '3 denials without fallback, empty tools, bad probe, disconnect, Beijing Token Plan unavailable.')
+    print('PASS Qwen 0.29.2: 4 explicit routes, four regional probes and plans, no cross-route dispatch, '
+          'no fallback on denial, stale issuer binding refused, empty tools, disconnect, China Token Plan unavailable.')
 
 
 if __name__=='__main__':

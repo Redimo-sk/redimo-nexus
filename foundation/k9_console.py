@@ -15,7 +15,7 @@ STATUS = {'invalid_request': 400, 'unsupported_method': 400, 'consent_required':
           'vault_unavailable': 424}
 
 
-def handle(body, socket_path=None, actor=None):
+def handle(body, socket_path=None, actor=None, *, timeout=60):
     """body: the parsed JSON object of the request; actor: the owner principal that nexus.py guard_owner set
     for this request (AUDIT_ACTOR). Returns (http_status, answer)."""
     try:
@@ -26,7 +26,7 @@ def handle(body, socket_path=None, actor=None):
                 return 403, {}
             body['actor'] = actor
         try:
-            answer = wire.rpc(socket_path or wire.RUN / 'console.sock', body, timeout=60,
+            answer = wire.rpc(socket_path or wire.RUN / 'console.sock', body, timeout=timeout,
                               expect_uid=wire.uid_of(wire.BROKER))
         except wire.Refused as exc:
             answer = {'error': exc.code}
