@@ -165,10 +165,11 @@ def run(api_first,remove_api,real=None):
         with b.db.transaction() as c:
             assert b.connect(c,'grok','xai_vault_api',account,1) is None
         cid=publish_target(account,b)
-        # Contract K3 v4 point 7 step 4: an unpinned account without a confirmed model needs expected_model; the
-        # method has no model list, so its effective model is the unknown model ''.
-        assert b.verify(dict(action='verify',account_id=account,expected_generation=1,request_id=uid(),
-                             expected_model=''))['state']=='verifying'
+        # Contract K3 v4 point 7 steps 2 and 4: an unpinned account without a confirmed model needs expected_model;
+        # its effective model is the default item of the method's list (2001375), the model the card shows.
+        card_model=next(m['id'] for m in b.methods['xai_vault_api']['models'] if m.get('default') is True)
+        assert card_model and b.verify(dict(action='verify',account_id=account,expected_generation=1,
+                                            request_id=uid(),expected_model=card_model))['state']=='verifying'
         end=time.monotonic()+30
         while True:
             state=b.status(dict(action='status',account_id=account))

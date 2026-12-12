@@ -4,6 +4,7 @@
 """K9 unit tests without OpenBao or MariaDB: method selection, vault policies, adapter channel, validation.
 
   python3 -m unittest tools/test_k9_unit.py      (also runs under pytest)"""
+import ast
 import contextlib
 import datetime
 import errno
@@ -12,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import sys
@@ -2060,28 +2062,108 @@ def k3_adapter(method):
     return module
 
 
-# The rule each adapter applies to the model it gets (foundation/k9-adapter-<method>.py).
+def k3_adapter_file(method):
+    return wire.HERE / ('k9-adapter-%s.py' % method)
+
+
+def k3_source_literal(path, pick):
+    """The one literal of an adapter source that pick(node) returns, read with ast: nothing of the adapter runs."""
+    found = [value for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))) for value in (pick(node),)
+             if value is not None]
+    if len(found) != 1:
+        raise AssertionError('%s: %d model rules found, expected one' % (path.name, len(found)))
+    return found[0]
+
+
+def k3_fullmatch_of_model(node):
+    """re.fullmatch(<literal>, model): the pattern an adapter applies inline to the model it gets."""
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'fullmatch'
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == 're' and len(node.args) == 2
+            and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+            and isinstance(node.args[1], ast.Name) and node.args[1].id == 'model'):
+        return node.args[0].value
+    return None
+
+
+def k3_assigned(name):
+    """NAME = <literal> or NAME = re.compile(<literal>) in an adapter source: the literal."""
+    def pick(node):
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == name):
+            return None
+        value = node.value
+        if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == 'compile'
+                and len(value.args) == 1):
+            value = value.args[0]
+        return ast.literal_eval(value)
+    return pick
+
+
+def k3_imported(method, accepts):
+    module = k3_adapter(method)
+    return lambda model: accepts(module, model)
+
+
+def k3_pattern(pattern):
+    return lambda model: re.fullmatch(pattern, model) is not None
+
+
+def k3_member(values):
+    values = frozenset(values)
+    return lambda model: model in values
+
+
+# The rule each adapter applies to the model it gets (foundation/k9-adapter-<method>.py): a loader that reads this
+# release's adapter without running a worker and returns the predicate. Imported where the adapter acts only under
+# __main__ and its module names the rule; read with ast where the rule is inline or the import needs the installed
+# tree (Kimi; the Meta wrapper runs on import, its rule is the set of meta_api_native.py that meta_k9_adapter.py
+# checks).
 K3_ADAPTER_RULES = {
-    'groq_vault_api': lambda module, model: model in module.MODELS,
-    'mistral_vault_api': lambda module, model: module.MODEL.fullmatch(model) is not None,
+    'groq_vault_api': lambda: k3_imported('groq_vault_api', lambda module, model: model in module.MODELS),
+    'mistral_vault_api': lambda: k3_imported('mistral_vault_api',
+                                             lambda module, model: module.MODEL.fullmatch(model) is not None),
+    'xai_vault_api': lambda: k3_imported('xai_vault_api',
+                                         lambda module, model: module.MODEL.fullmatch(model) is not None),
+    'gemini_vault_api': lambda: k3_imported(
+        'gemini_vault_api', lambda module, model: not model or module.MODEL.fullmatch(model) is not None),
+    'deepseek_vault_api': lambda: k3_imported('deepseek_vault_api', lambda module, model: model in ('', module.MODEL)),
+    'cerebras_vault_api': lambda: k3_pattern(k3_source_literal(k3_adapter_file('cerebras_vault_api'),
+                                                                k3_fullmatch_of_model)),
+    'qwen_vault_api': lambda: k3_pattern(k3_source_literal(k3_adapter_file('qwen_vault_api'), k3_fullmatch_of_model)),
+    'kimi_vault_api': lambda: k3_pattern(k3_source_literal(k3_adapter_file('kimi_vault_api'), k3_assigned('_MODEL'))),
+    'meta_vault_api': lambda: k3_member(k3_source_literal(wire.HERE / 'meta_api_native.py',
+                                                          k3_assigned('STANDARD_TEXT_MODELS'))),
 }
 
 
-def k3_release_problems(doc, rules=K3_ADAPTER_RULES):
-    """What the release test of the model lists finds in a k9-methods.json document (contract K3 point 6)."""
+def k3_shipped_adapters():
+    """The methods whose adapter this release ships (foundation/k9-adapter-<method>.py)."""
+    return sorted(path.name[len('k9-adapter-'):-len('.py')] for path in wire.HERE.glob('k9-adapter-*.py'))
+
+
+def k3_release_problems(doc, rules=K3_ADAPTER_RULES, shipped=None):
+    """What the release test of the model lists finds in a k9-methods.json document (contract K3 point 6, 2001375).
+    A broken list fails wherever it is. Every adapter the release ships needs a rule; it must accept each listed id,
+    and a method whose adapter refuses the empty model needs a list with a default item, because an account without
+    a pinned model sends E = '' (point 7 step 2) and its check would fail. The list of a method whose adapter the
+    release does not ship is not checked here: the broker closes that method (unsupported_method)."""
+    shipped = k3_shipped_adapters() if shipped is None else shipped
     problems = []
     for method, descriptor in sorted(doc['methods'].items()):
         state, models, _ = wire.model_list(descriptor)
-        if state == 'missing':
-            continue
-        if state != 'valid':
+        models = models if state == 'valid' else []
+        if state not in ('valid', 'missing'):
             problems.append('%s: the model list is broken' % method)
+        elif method not in shipped:
+            continue
         elif method not in rules:
             problems.append('%s: no adapter rule to check the list against' % method)
         else:
-            module = k3_adapter(method)
+            accepts = rules[method]()
+            if not accepts('') and not any(entry.get('default') is True for entry in models):
+                problems.append('%s: the adapter refuses the empty model and the method has no default model' % method)
             problems += ['%s: the adapter refuses %s' % (method, entry['id']) for entry in models
-                         if not rules[method](module, entry['id'])]
+                         if not accepts(entry['id'])]
     return problems
 
 
@@ -2140,9 +2222,14 @@ class K3ModelLists(unittest.TestCase):
 
 
 class K3ShippedModelLists(unittest.TestCase):
-    """Contract K3 point 6, release test: every model list of foundation/k9-methods.json keeps every rule and the
-    adapter of its method accepts each listed id. A broken list, a list without an adapter rule or an id the adapter
-    refuses fails the release."""
+    """Contract K3 point 6, release test (2001375): every model list of foundation/k9-methods.json keeps every rule,
+    the adapter of its method accepts each listed id, and a method whose adapter refuses the empty model has a
+    default item. A broken list, a shipped adapter without a rule, an id the adapter refuses or a refused empty model
+    without a default fails the release."""
+
+    DEFAULTS = {'groq_vault_api': K3_GPT, 'mistral_vault_api': 'mistral-large-4-0', 'xai_vault_api': 'grok-4.7',
+                'cerebras_vault_api': 'gpt-oss-120b', 'qwen_vault_api': 'qwen3.7-plus',
+                'meta_vault_api': 'muse-spark-1.3', 'kimi_vault_api': 'kimi-k3.1-pro'}
 
     @staticmethod
     def shipped():
@@ -2151,24 +2238,51 @@ class K3ShippedModelLists(unittest.TestCase):
     def test_the_shipped_lists(self):
         doc = self.shipped()
         self.assertEqual(k3_release_problems(doc), [])
-        self.assertEqual(sorted(m for m, d in doc['methods'].items() if 'models' in d),
-                         ['groq_vault_api', 'mistral_vault_api'])
+        self.assertEqual(sorted(m for m, d in doc['methods'].items() if 'models' in d), sorted(self.DEFAULTS))
         table = wire.load_methods(wire.CATALOGUE, wire.DESCRIPTORS)
         self.assertEqual([entry['id'] for entry in table['groq_vault_api']['models']], [K3_GPT, K3_LLAMA])
-        self.assertEqual(k9_broker.default_id(table['groq_vault_api']), K3_GPT)
-        self.assertEqual(k9_broker.default_id(table['mistral_vault_api']), 'mistral-large-4-0')
+        self.assertEqual({m: k9_broker.default_id(table[m]) for m in self.DEFAULTS}, self.DEFAULTS)
+        unchecked = sorted(set(self.DEFAULTS) - set(k3_shipped_adapters()))
+        if unchecked:
+            sys.stderr.write('K3ShippedModelLists: not checked, this release ships no adapter for %s\n'
+                             % ', '.join(unchecked))
+
+    def test_the_rules_see_what_the_adapters_do(self):
+        """Each shipped adapter has a rule. A model with a space is refused everywhere; the empty model is refused
+        by every shipped adapter except DeepSeek and Gemini, which choose a model themselves."""
+        shipped = k3_shipped_adapters()
+        self.assertEqual(sorted(set(shipped) - set(K3_ADAPTER_RULES)), [])
+        empty = {}
+        for method in shipped:
+            accepts = K3_ADAPTER_RULES[method]()
+            self.assertFalse(accepts('not a model'), method)
+            empty[method] = accepts('')
+        self.assertEqual(sorted(m for m, ok in empty.items() if ok),
+                         [m for m in ('deepseek_vault_api', 'gemini_vault_api') if m in shipped])
 
     def test_the_release_test_fails_on_each_problem(self):
         broken = self.shipped()
         groq = broken['methods']['groq_vault_api']['models']
         groq.append(dict(groq[0]))
         self.assertEqual(k3_release_problems(broken), ['groq_vault_api: the model list is broken'])
-        unchecked = self.shipped()
-        unchecked['methods']['qwen_vault_api']['models'] = [k3_item('qwen-max')]
-        self.assertEqual(k3_release_problems(unchecked), ['qwen_vault_api: no adapter rule to check the list against'])
+        unruled = {m: rule for m, rule in K3_ADAPTER_RULES.items() if m != 'qwen_vault_api'}
+        self.assertEqual(k3_release_problems(self.shipped(), unruled),
+                         ['qwen_vault_api: no adapter rule to check the list against'])
         refused = self.shipped()
         refused['methods']['groq_vault_api']['models'].append(k3_item('gpt-unknown'))
         self.assertEqual(k3_release_problems(refused), ['groq_vault_api: the adapter refuses gpt-unknown'])
+        undefaulted = self.shipped()
+        del undefaulted['methods']['kimi_vault_api']['models'][0]['default']
+        del undefaulted['methods']['meta_vault_api']['models']
+        self.assertEqual(k3_release_problems(undefaulted),
+                         ['kimi_vault_api: the adapter refuses the empty model and the method has no default model',
+                          'meta_vault_api: the adapter refuses the empty model and the method has no default model'])
+        free = self.shipped()
+        free['methods']['openai_vault_api']['models'] = [k3_item('no-adapter-here')]
+        self.assertEqual(k3_release_problems(free), [])
+        self.assertEqual(k3_release_problems(free, shipped=[]), [])
+        free['methods']['openai_vault_api']['models'].append(k3_item('no-adapter-here'))
+        self.assertEqual(k3_release_problems(free, shipped=[]), ['openai_vault_api: the model list is broken'])
 
 
 class K3ModelRules(unittest.TestCase):

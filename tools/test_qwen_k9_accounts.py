@@ -24,7 +24,9 @@ import k9_integration_qa as qa
 
 METHOD = 'qwen_vault_api'
 HOST = 'ap-southeast-1.maas.qwencloudapi.com'
-MODEL = 'qwen-plus'
+# The default item of the shipped list of the method (contract K3 v4 point 6, 2001375): a model outside a valid
+# list is model_unsupported.
+MODEL = 'qwen3.7-plus'
 PROBE = 'Reply with the single word OK.'
 
 
@@ -200,7 +202,8 @@ def run(bao):
                 if line.split()[-1] == source.name]
     assert expected == [hashlib.sha256(source.read_bytes()).hexdigest()]
     spec = json.loads((qa.SOURCE/'k9-methods.json').read_text())['methods'][METHOD]
-    assert spec == {'provider': 'qwen', 'env': 'OPENAI_API_KEY'}
+    assert (spec['provider'], spec['env']) == ('qwen', 'OPENAI_API_KEY')
+    assert [item['id'] for item in spec['models'] if item.get('default') is True] == [MODEL]
     qa.prepare_tree()
     installed = qa.ADAPTERS / METHOD
     shutil.copyfile(source, installed)

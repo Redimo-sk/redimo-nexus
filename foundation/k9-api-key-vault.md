@@ -191,8 +191,11 @@ one `"default": true`, nothing else (`k9_protocol.model_list`). Without the fiel
 release 5 (`catalog.state` `missing`). A list that breaks a rule is `invalid`: `store`, `rotate`, `verify`, `work`
 and `model_apply` of that method answer 400 `unsupported_method` before the vault, a worker or a row; `list`,
 `status`, `model_preview` and `remove` still answer. The release unit test (`test_k9_unit.py`,
-`K3ShippedModelLists`) fails on a broken shipped list and on an id the method's adapter rule does not accept. The
-broker reads the file at start: a new list is a new release and a broker restart.
+`K3ShippedModelLists`) fails on a broken shipped list, on a shipped adapter without a model rule, on an id the
+method's adapter rule does not accept, and on a method whose adapter refuses the empty model without a default
+item (its account without a pinned model would send '' and fail the check; 2001375). A list of a method whose
+adapter the release does not ship is not checked: the broker closes that method. The broker reads the file at
+start: a new list is a new release and a broker restart.
 
 Effective model E (`effective`): the pinned `model` of the account, else the default item of a valid list, else ''
 (origin `adapter`: the adapter decides). Served model S (`served`): '' from the caller takes E; a pinned or default E
