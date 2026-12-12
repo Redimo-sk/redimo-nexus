@@ -1,0 +1,8 @@
+[Unit]
+Description=Redimo Nexus Slovak dictation workers
+
+[Slice]
+# P8 R6c (12. 12. 2026): one ceiling for every worker together (MaxConnections=2 of redimo-nexus-speech.socket).
+# 8. 12.: 1704 MiB after the model is loaded, 2147 MiB at the peak of a recognition.
+MemoryMax=3G
+MemorySwapMax=0

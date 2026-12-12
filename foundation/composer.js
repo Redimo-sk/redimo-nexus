@@ -1265,7 +1265,7 @@ function bindComposerVoice(form,text,mic,feedback,send){
       });
     }else{
       add(feedback,'p',stage==='low_disk'?'Uvoľni na serveri aspoň 3 GiB a stlač mikrofón znova.':
-        'Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.');
+        stage==='low_memory'?'Server má teraz málo voľnej pamäte na prepis. Skús mikrofón o chvíľu znova alebo požiadaj správcu o viac pamäte.':'Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.');
       const guide=add(feedback,'a','Otvoriť návod na diktovanie');guide.href='/START-VM.html#diktovanie-a-prilohy-v-prvom-rozhovore';guide.target='_blank';guide.rel='noopener';
     }
   }
@@ -1329,6 +1329,8 @@ function bindComposerVoice(form,text,mic,feedback,send){
           if(abort.signal.aborted)throw new DOMException('Too slow','AbortError');
           const response=await fetch('/transcribe',{method:'POST',headers:{'X-Nexus-Key':token,'Content-Type':'audio/wav'},body:wav,signal:abort.signal});
           if(response.status===429){finish('Prepis práve spracúva inú nahrávku. Skús to o chvíľu.');return;}
+          if(response.status===503 && (await response.json().catch(()=>({}))).error==='dictation_low_memory'){
+            finish('Server má teraz málo voľnej pamäte na prepis. Skús mikrofón o chvíľu znova alebo požiadaj správcu o viac pamäte.');return;}
           if(!response.ok)throw new Error('Transcription failed');
           const result=await response.json();
           insert(result.text);finish(result.text.trim()?'':'Nepodarilo sa rozpoznať reč.');

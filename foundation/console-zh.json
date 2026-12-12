@@ -519,6 +519,7 @@
   "Schvaľujem stiahnutie a prípravu prepisu": "批准下载并准备转写组件",
   "Prípravu sa nepodarilo spustiť. Stlač mikrofón na opätovné overenie.": "无法开始准备。点击麦克风重新检查。",
   "Uvoľni na serveri aspoň 3 GiB a stlač mikrofón znova.": "请在服务器上释放至少 3 GiB 空间，然后再次点击麦克风。",
+  "Server má teraz málo voľnej pamäte na prepis. Skús mikrofón o chvíľu znova alebo požiadaj správcu o viac pamäte.": "服务器当前可用内存不足，无法转写。请稍后再试麦克风，或请管理员增加内存。",
   "Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.": "请管理员检查本地模块或按指南安装。",
   "Otvoriť návod na diktovanie": "打开听写指南",
   "Kalendár sa nepodarilo načítať.": "无法加载日历。",

@@ -8,13 +8,14 @@ Type=exec
 ExecStart=/bin/sh /opt/redimo-nexus/current/nexus-speech-worker
 StandardInput=socket
 StandardOutput=socket
-StandardError=null
+StandardError=journal
 DynamicUser=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
 PrivateNetwork=yes
-RestrictAddressFamilies=AF_UNIX
+# The worker uses only the connection systemd hands over; it opens no socket of any kind.
+RestrictAddressFamilies=none
 IPAddressDeny=any
 PrivateDevices=yes
 PrivateTmp=yes
@@ -33,11 +34,20 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# The worker adds its own seccomp filter (no socket, connect or send) before it loads the model.
+SystemCallFilter=seccomp
+SystemCallErrorNumber=EPERM
 InaccessiblePaths=-/run/redimo-nexus -/var/lib/mysql -/run/mysqld -/var/lib/private -/etc/redimo-nexus
 Environment=HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1
+# 0: the model stays loaded (owner's request of 8. 12.); seconds > 0 end an idle worker and free its memory.
+Environment=NEXUS_SPEECH_IDLE_SECONDS=0
 UMask=0077
 LimitCORE=0
-MemoryMax=3G
+# All workers together stay under the memory ceiling of redimo-nexus-speech.slice; under pressure the kernel ends
+# a worker before the database or the console.
+Slice=redimo-nexus-speech.slice
+OOMScoreAdjust=500
 MemorySwapMax=0
 TasksMax=32
 KillMode=control-group

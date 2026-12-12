@@ -519,6 +519,7 @@
   "Schvaľujem stiahnutie a prípravu prepisu": "Разрешить загрузку и подготовку распознавания",
   "Prípravu sa nepodarilo spustiť. Stlač mikrofón na opätovné overenie.": "Не удалось начать подготовку. Нажмите микрофон, чтобы повторить проверку.",
   "Uvoľni na serveri aspoň 3 GiB a stlač mikrofón znova.": "Освободите на сервере не менее 3 ГиБ и нажмите микрофон ещё раз.",
+  "Server má teraz málo voľnej pamäte na prepis. Skús mikrofón o chvíľu znova alebo požiadaj správcu o viac pamäte.": "Сейчас на сервере мало свободной памяти для расшифровки. Попробуйте микрофон чуть позже или попросите администратора добавить память.",
   "Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.": "Попросите администратора проверить локальный модуль или установить его по инструкции.",
   "Otvoriť návod na diktovanie": "Открыть руководство по диктовке",
   "Kalendár sa nepodarilo načítať.": "Не удалось загрузить календарь.",

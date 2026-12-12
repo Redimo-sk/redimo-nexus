@@ -93,8 +93,8 @@ def wait_for(check, limit=30):
 class FakeSystemd:
     """Accept=yes: every connection gets its own worker whose input and output are that connection."""
 
-    def __init__(self, path, command):
-        self.path, self.command, self.workers = path, command, []
+    def __init__(self, path, command, env=None):
+        self.path, self.command, self.env, self.workers = path, command, env, []
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(str(path)); self.listener.listen(4)
         threading.Thread(target=self.serve, daemon=True).start()
@@ -107,7 +107,8 @@ class FakeSystemd:
                 return
             with connection:
                 self.workers.append(subprocess.Popen(self.command, stdin=connection.fileno(),
-                                                     stdout=connection.fileno(), stderr=subprocess.DEVNULL))
+                                                     stdout=connection.fileno(), stderr=subprocess.DEVNULL,
+                                                     env=self.env))
 
     def close(self):
         self.listener.close()
@@ -129,9 +130,17 @@ def unit(name):
 # The unit files: the worker never shares the console's account, groups or capabilities and has no network.
 service, sock = unit("redimo-nexus-speech-worker.service"), unit("redimo-nexus-speech.socket")
 for key, value in (("DynamicUser", "yes"), ("CapabilityBoundingSet", ""), ("AmbientCapabilities", ""),
-                   ("NoNewPrivileges", "yes"), ("PrivateNetwork", "yes"), ("RestrictAddressFamilies", "AF_UNIX"),
-                   ("StandardInput", "socket"), ("StandardOutput", "socket"), ("UMask", "0077")):
-    assert service.get(key) == [value], (key, service.get(key))
+                   ("NoNewPrivileges", "yes"), ("PrivateNetwork", "yes"), ("RestrictAddressFamilies", "none"),
+                   ("StandardInput", "socket"), ("StandardOutput", "socket"), ("StandardError", "journal"),
+                   ("UMask", "0077"), ("Slice", "redimo-nexus-speech.slice"),
+                   ("SystemCallFilter", "@system-service"), ("SystemCallArchitectures", "native"),
+                   ("ProtectHome", "yes"), ("PrivateTmp", "yes"), ("ProtectKernelTunables", "yes"),
+                   ("ProtectKernelModules", "yes"), ("ProtectKernelLogs", "yes"), ("ProtectControlGroups", "yes"),
+                   ("RestrictNamespaces", "yes"), ("LockPersonality", "yes")):
+    assert value in service.get(key, []), (key, service.get(key))
+assert service["Environment"][-1] == "NEXUS_SPEECH_IDLE_SECONDS=0", "the model stays loaded (owner, 8. 12.)"
+slice_ = unit("redimo-nexus-speech.slice")
+assert slice_.get("MemoryMax") == ["3G"] and slice_.get("MemorySwapMax") == ["0"] and "MemoryMax" not in service
 for key in ("User", "Group", "SupplementaryGroups"):
     assert key not in service, key
 assert service["ExecStart"] == ["/bin/sh /opt/redimo-nexus/current/nexus-speech-worker"]
@@ -148,6 +157,7 @@ assert nexus_upgrade.INSTALLED_AS["redimo-nexus-speech-worker.service"] == "etc/
 setup = (F / "setup-ubuntu.sh").read_text()
 assert 'install -m 0644 "$target/redimo-nexus-speech.socket" /etc/systemd/system/redimo-nexus-speech.socket' in setup
 assert 'install -m 0644 "$target/redimo-nexus-speech-worker.service" /etc/systemd/system/redimo-nexus-speech@.service' in setup
+assert 'install -m 0644 "$target/redimo-nexus-speech.slice" /etc/systemd/system/redimo-nexus-speech.slice' in setup
 assert "redimo-nexus-speech.socket redimo-nexus.service" in setup
 assert "    dictation = Dictation()\n" in (F / "nexus.py").read_text()
 assert Dictation().socket == SOCKET and Dictation(Path("/x"), Path("/y")).socket is None
@@ -206,5 +216,80 @@ with tempfile.TemporaryDirectory() as work:
     assert lacking.status()["state"] == "unavailable" and lacking.process is None
     assert len(systemd.workers) == 3
     systemd.close()
+
+    # From inside the worker no socket can be opened or connected, also not by native code (seccomp), while the
+    # recognition itself keeps working (above). A listening stand-in for owner.sock is open to everyone.
+    owner = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    owner.bind(str(work / "owner.sock")); owner.listen(1); os.chmod(work / "owner.sock", 0o666)
+    probe = NL.join([
+        "import ctypes,errno,socket,sys",
+        "sys.path.insert(0," + json.dumps(str(F)) + ")",
+        "import speech_worker,struct",
+        "pre=socket.socket(socket.AF_UNIX)",
+        "speech_worker.disable_network()",
+        "libc=ctypes.CDLL(None,use_errno=True)",
+        "addr=struct.pack('H108s',socket.AF_UNIX,sys.argv[1].encode())",
+        "print('native_connect', libc.connect(pre.fileno(),addr,len(addr)), ctypes.get_errno()==errno.EPERM)",
+        "try:",
+        "    s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);print('connected')",
+        "except PermissionError:",
+        "    print('refused')",
+        "fd=libc.socket(1,1,0)",
+        "print('native', fd, ctypes.get_errno()==errno.EPERM)",
+        ""])
+    seen = subprocess.run([sys.executable, "-I", "-c", probe, str(work / "owner.sock")], capture_output=True,
+                          text=True, timeout=30)
+    assert seen.stdout.split() == ["native_connect", "-1", "True", "refused", "native", "-1", "True"], (
+        seen.stdout, seen.stderr[-400:])
+    owner.close()
+
+    # Too little free memory: the model is not loaded, the state says why, nothing is killed.
+    def meminfo(mib):
+        path = work / ("meminfo-%d" % mib)
+        path.write_text("MemTotal:  8000000 kB" + NL + "MemAvailable: %d kB" % (mib * 1024) + NL)
+        return str(path)
+    env = dict(os.environ, NEXUS_SPEECH_MEMINFO=meminfo(1500))
+    tight = FakeSystemd(work / "tight.sock", command, env)
+    loads = count(model, "loads")
+    short = Dictation(runtime, model, socket_path=work / "tight.sock")
+    short.status()
+    assert wait_for(lambda: short.status()["state"] != "checking")
+    assert short.status()["state"] == "unavailable" and short.preparation() == "low_memory"
+    assert count(model, "loads") == loads and short.process is None
+    tight.close()
+    # Room to load (3000 MiB) but not for a recognition (600 MiB later): refused, worker and model kept.
+    room = work / "room"
+    room.write_text(open(meminfo(3000)).read())
+    env = dict(os.environ, NEXUS_SPEECH_MEMINFO=str(room))
+    roomy = FakeSystemd(work / "room.sock", command, env)
+    later = Dictation(runtime, model, socket_path=work / "room.sock")
+    later.status()
+    assert wait_for(lambda: later.status()["state"] != "checking") and later.status()["state"] == "ready"
+    room.write_text(open(meminfo(600)).read())
+    calls = count(model, "calls")
+    with later.busy:
+        refused(lambda: later.worker("decode", wav()), transcription.LowMemory)
+        assert later.process is not None and later.process.poll() is None
+    assert count(model, "calls") == calls
+    room.write_text(open(meminfo(3000)).read())
+    with later.busy:
+        assert later.worker("decode", wav())["text"] == "Pošli to Codexovi."
+    assert len(roomy.workers) == 1
+    later.stop(); roomy.close()
+
+    # Optional idle release (NEXUS_SPEECH_IDLE_SECONDS > 0): the worker ends and frees the model; the next
+    # recording opens a new connection and loads it again.
+    env = dict(os.environ, NEXUS_SPEECH_IDLE_SECONDS="1")
+    idle = FakeSystemd(work / "idle.sock", command, env)
+    resting = Dictation(runtime, model, socket_path=work / "idle.sock")
+    resting.status()
+    assert wait_for(lambda: resting.status()["state"] != "checking") and resting.status()["state"] == "ready"
+    loads = count(model, "loads")
+    assert idle.workers[0].wait(timeout=10) == 0
+    with resting.busy:
+        assert resting.worker("decode", wav())["text"] == "Pošli to Codexovi."
+    assert len(idle.workers) == 2 and count(model, "loads") == loads + 1
+    resting.stop(); idle.close()
 print(json.dumps({"PASS": "dictation worker through its own socket unit: one connection per worker, model kept, "
-                  "no fallback child, minimal-rights unit text"}, ensure_ascii=False))
+                  "no fallback child, no socket from the worker, low memory refused, optional idle release, "
+                  "minimal-rights unit text"}, ensure_ascii=False))
