@@ -132,12 +132,18 @@ is never a grant. Tables `k9_grant` and `k9_grant_event` (`k9-wallet-grant.sql`)
   optional `expires_in_days` 1-366 (default 90). It admits the selection like `work` (active binding, ready account,
   current readiness row) and records the grant with a `granted` event. `conflict` for another credential generation
   and for not exactly one active binding of the account (shared or unclear wallet); `unsupported_method` for any
-  method but `deepseek_vault_api`. Every valid grant of the account is revoked and replaced: the one of the same
-  connection and stale ones of a connection the account is no longer bound to (after a reassignment). The same
+  method but `deepseek_vault_api`. Every valid grant of the account or on the connection is revoked and replaced:
+  the one of the same connection, stale ones of a connection the account is no longer bound to (after a
+  reassignment) and stale ones of an account bound to this connection before (a replaced key). The same
   `request_id` again answers its recorded grant, another connection, generation or actor with it is `conflict`.
   Answer `{"grant_id", "connection_id", "expires_at", "revoked"}`.
 * `wallet_revoke` (route `/api-key-account`; actor added): `connection_id`. Revokes every unrevoked grant of the
   connection, each with a `revoked` event; needs no current binding. Answer `{"revoked": n}`.
+* `wallet_status` (route `/api-key-account`; actor added): `connection_id`. The card's view of the grant: answer
+  `{"grant": {"grant_id", "connection_id", "expires_at", "revoked": false} | null, "effective": bool}`, the newest
+  valid grant on the connection and whether it is in effect for this owner now (the check of `wallet_check`). A
+  grant that is not in effect (rotation, reassignment, replaced key, another owner) shows `effective: false`; the
+  owner grants again or revokes. Nothing is written, no provider is asked and no wallet value is read.
 * `wallet_check` and `wallet_revision` are console-socket actions of `k9_wallet` only, not in
   `k9_console.ACTIONS`. `wallet_check` answers `{"allowed": true}` only for an admitted selection with exactly one
   valid grant of this owner: not revoked, not expired, the same connection, readiness generation and credential
