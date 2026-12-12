@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """One K9 call with one leased Cerebras API key, selected model and verified SDK."""
+import http.client
 import json
 import os
 from pathlib import Path
@@ -9,15 +10,49 @@ import re
 import stat
 import sys
 
+HOST = "api.cerebras.ai"  # origin of cerebras_sdk.ENDPOINT; alive needs no SDK
+CONNECTION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
 
 def error(code):
     return {"error": code}
 
 
+def alive(key):
+    """K9 alive (decision A of 2001367): GET the documented model list of the SDK's own origin, without the SDK. Proves the key and the service,
+    spends no tokens and returns nothing of the list."""
+    conn = http.client.HTTPSConnection(HOST, timeout=15)
+    try:
+        conn.request("GET", "/v1/models", headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+        reply = conn.getresponse()
+        status = reply.status
+        raw = reply.read(1048577) if status == 200 else b""
+    except TimeoutError:
+        return error("provider_timeout")
+    except (OSError, http.client.HTTPException):
+        return error("provider_unreachable")
+    finally:
+        conn.close()
+    if status in (401, 403):
+        return error("provider_rejected_key")
+    if status != 200:
+        return error("provider_unreachable" if status >= 500 else "provider_failed")
+    try:
+        data = json.loads(raw) if len(raw) <= 1048576 else None
+        if not isinstance(data, dict) or not isinstance(data["data"], list):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return error("provider_invalid_output")
+    return {"text": "OK"}
+
+
 def invoke(action, model, key):
-    if action not in ("probe", "work"):
+    if action not in ("probe", "work", "alive"):
         return error("provider_failed")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/._-]{0,119}", model):
+    if action == "alive":
+        if model != "":
+            return error("model_unavailable")
+    elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/._-]{0,119}", model):
         return error("model_unavailable")
     if not re.fullmatch(r"[!-~]{12,512}", key):
         return error("provider_rejected_key")
@@ -32,6 +67,10 @@ def invoke(action, model, key):
     if not isinstance(req, dict) or set(req) != {"model", "prompt", "connection_id"} or req["model"] != model:
         return error("provider_failed")
     prompt, connection = req["prompt"], req["connection_id"]
+    if action == "alive":
+        if prompt != "" or not isinstance(connection, str) or not CONNECTION.fullmatch(connection):
+            return error("provider_failed")
+        return alive(key)
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 600000:
         return error("provider_failed")
 

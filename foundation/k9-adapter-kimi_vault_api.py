@@ -3,6 +3,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """The K9 worker invokes this fixed entry point after redeeming an account-bound lease."""
 import grp
+import http.client
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import sys
+import urllib.parse
 
 sys.path.insert(0, '/opt/redimo-nexus/current')
 import kimi_native as native
@@ -24,7 +26,7 @@ _MODEL = re.compile(r'(?:kimi-|moonshot-|k[23])[a-zA-Z0-9._-]{0,90}')
 
 def main():
     key = os.environ.pop('NEXUS_KIMI_KEY', None)
-    if len(sys.argv) != 3 or sys.argv[1] not in ('work', 'probe'):
+    if len(sys.argv) != 3 or sys.argv[1] not in ('work', 'probe', 'alive'):
         raise ValueError()
     job = Path(os.environ['NEXUS_K9_REQUEST_FILE'])
     if job.parent != BASE or not job.name.startswith('request-') or job.resolve(strict=True) != job:
@@ -37,6 +39,10 @@ def main():
         data = json.load(stream)
     if set(data) != {'model', 'prompt', 'connection_id'} or data['model'] != sys.argv[2]:
         raise ValueError()
+    if sys.argv[1] == 'alive':
+        if data['model'] != '' or data['prompt'] != '' or not UUID.fullmatch(data['connection_id']):
+            raise ValueError()
+        return check_alive(key)
     if sys.argv[1] == 'probe':
         if data['connection_id'] != '' or data['prompt'] != 'Reply with the single word OK.':
             raise ValueError()
@@ -53,6 +59,41 @@ def main():
     if sys.argv[1] == 'probe' and answer.strip() != 'OK':
         raise ProviderFailure('provider_invalid_output')
     return answer
+
+
+def check_alive(key):
+    """K9 alive (decision A of 2001367): GET the documented model list of the ACP turn's own origin with the same key, outside the CLI. Proves the key and the service,
+    spends no tokens and returns nothing of the list."""
+    if not isinstance(key, str) or not re.fullmatch(r"sk-[a-zA-Z0-9_-]{12,500}", key):
+        raise ProviderFailure("provider_rejected_key")
+    origin = urllib.parse.urlsplit(native.API)
+    if (origin.scheme != "https" or not origin.hostname or origin.port is not None or origin.query
+            or origin.fragment or origin.username):
+        raise ProviderFailure("provider_failed")
+    conn = http.client.HTTPSConnection(origin.hostname, timeout=15)
+    try:
+        conn.request("GET", origin.path.rstrip("/") + "/models",
+                     headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+        reply = conn.getresponse()
+        status = reply.status
+        raw = reply.read(1048577) if status == 200 else b""
+    except TimeoutError:
+        raise ProviderFailure("provider_timeout") from None
+    except (OSError, http.client.HTTPException):
+        raise ProviderFailure("provider_unreachable") from None
+    finally:
+        conn.close()
+    if status in (401, 403):
+        raise ProviderFailure("provider_rejected_key")
+    if status != 200:
+        raise ProviderFailure("provider_unreachable" if status >= 500 else "provider_failed")
+    try:
+        data = json.loads(raw) if len(raw) <= 1048576 else None
+        if not isinstance(data, dict) or not isinstance(data["data"], list):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ProviderFailure("provider_invalid_output") from None
+    return "OK"
 
 
 def worker_turn(model, prompt, key, *, runtime_root, device, timeout):

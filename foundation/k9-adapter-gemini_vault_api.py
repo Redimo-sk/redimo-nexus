@@ -43,6 +43,16 @@ def run_with_usage(action, model, key, req, send=exchange):
         raise Failure("provider_rejected_key")
     if not isinstance(req, dict) or req.get("model") != model or (model and not MODEL.fullmatch(model)):
         raise Failure("model_unavailable")
+    if action == "alive":
+        # K9 alive (decision A of 2001367): the documented model list, one entry, no tokens, nothing returned.
+        cid = req.get("connection_id")
+        if (model or req.get("prompt") != "" or not isinstance(cid, str)
+                or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", cid)):
+            raise Failure("provider_failed")
+        result = send("GET", PREFIX + "?pageSize=1", key, None)
+        if not isinstance(result, dict) or not isinstance(result.get("models"), list):
+            raise Failure("provider_invalid_output")
+        return "OK", None
     if action == "probe":
         # The K9 probe can carry an internal prompt. It is never transmitted.
         if req.get("connection_id") != "":

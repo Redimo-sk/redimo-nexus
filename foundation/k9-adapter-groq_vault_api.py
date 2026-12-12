@@ -12,6 +12,7 @@ import sys
 
 HOST = "api.groq.com"
 ROUTE = "/openai/v1/chat/completions"
+MODELS_ROUTE = "/openai/v1/models"  # alive: documented model list
 GPT_OSS = "openai/gpt-oss-120b"
 MODELS = (GPT_OSS, "llama-3.3-70b-versatile")
 WORKDIR = Path("/run/redimo-nexus-k9/work-groq")
@@ -39,6 +40,12 @@ def read_request(path, action, model):
     if not isinstance(req, dict) or set(req) != {"prompt", "model", "connection_id"} or req["model"] != model:
         raise Refused("provider_failed")
     prompt, conn = req["prompt"], req["connection_id"]
+    if action == "alive":
+        # Key and service liveness only: no prompt, no model, no tokens.
+        if prompt != "" or not isinstance(conn, str) or not re.fullmatch(
+                r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", conn):
+            raise Refused("provider_failed")
+        return ""
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 600000:
         raise Refused("provider_failed")
     if action == "probe":
@@ -102,18 +109,49 @@ def call(action, model, prompt, key):
         raise Refused("provider_invalid_output") from None
 
 
+def alive(key):
+    """K9 alive (decision A of 2001367): GET the documented model list. Proves the key and the service,
+    spends no tokens and returns nothing of the list."""
+    connection = http.client.HTTPSConnection(HOST, timeout=15)
+    try:
+        connection.request("GET", MODELS_ROUTE, headers={"Authorization": "Bearer " + key,
+                                                         "Accept": "application/json"})
+        response = connection.getresponse()
+        status = response.status
+        raw = response.read(MAX_RESPONSE + 1) if status == 200 else b""
+    except TimeoutError:
+        raise Refused("provider_timeout") from None
+    except (OSError, http.client.HTTPException):
+        raise Refused("provider_unreachable") from None
+    finally:
+        connection.close()
+    if status in (401, 403):
+        raise Refused("provider_rejected_key")
+    if status != 200:
+        raise Refused("provider_unreachable" if status >= 500 else "provider_failed")
+    if len(raw) > MAX_RESPONSE:
+        raise Refused("provider_invalid_output")
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or not isinstance(data["data"], list):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Refused("provider_invalid_output") from None
+    return json.dumps({"text": "OK"})
+
+
 def main():
     try:
-        if len(sys.argv) != 3 or sys.argv[1] not in ("probe", "work"):
+        if len(sys.argv) != 3 or sys.argv[1] not in ("probe", "work", "alive"):
             raise Refused("provider_failed")
         action, model = sys.argv[1:]
-        if model not in MODELS:
+        if model not in (("",) if action == "alive" else MODELS):
             raise Refused("model_unavailable")
         key = os.environ.pop("GROQ_API_KEY", "")
         if not re.fullmatch(r"gsk_[A-Za-z0-9]{12,256}", key):
             raise Refused("provider_rejected_key")
         prompt = read_request(Path(os.environ["NEXUS_K9_REQUEST_FILE"]), action, model)
-        print(call(action, model, prompt, key))
+        print(alive(key) if action == "alive" else call(action, model, prompt, key))
         return 0
     except Refused as e:
         print(json.dumps({"error": e.args[0]}))
