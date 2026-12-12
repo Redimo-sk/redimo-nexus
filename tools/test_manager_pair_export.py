@@ -98,12 +98,14 @@ def verified_scenario(outcome,sql,socket,thread,mid,other,task,project,cid,agent
     sql(scope,"nobody","denied")
     assert count(f"manager_pair_effect WHERE message_id IN ({mid},{other})")==0
     check_client=["runuser","-u","nobody","--",sys.executable,"-B",__file__,"--client",socket,str(thread),cid,str(mid),str(other)]
+    effects_before=count("manager_pair_effect")
     sql("CALL team_pilot_set('codex',0)")
     subprocess.run([*check_client,"disabled"],check=True)
     sql("CALL team_pilot_set('codex',1)")
     subprocess.run([*check_client,outcome],check=True)
-    # 2001373: the refused direct branch left no effect of either kind.
+    # 2001373: the refused direct branch left no effect of either kind, under any message.
     assert count(f"manager_pair_effect WHERE message_id IN ({mid},{other})")==0 and count("manager_message_effect")==0
+    assert count("manager_pair_effect")==effects_before
     assignment=own(f"SELECT assignment_id FROM owner_codex_k1_pilot WHERE message={mid} AND connection_id='{cid}'")
     own(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval,task_assignment_id) VALUES({mid},'{cid}',REPEAT('a',64),{assignment})")
     if outcome=="sent":
