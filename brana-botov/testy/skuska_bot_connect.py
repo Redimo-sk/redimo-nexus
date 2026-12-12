@@ -244,8 +244,17 @@ def check(owner, bridge, gw, work, dump):
     params = {"response_type": "code", "client_id": public_client, "redirect_uri": REDIRECT + "x", "scope": "mcp",
               "code_challenge": challenge, "code_challenge_method": "S256", "state": "s0", "resource": address}
     r = httpx.get(base + "/authorize", headers=host, follow_redirects=False, timeout=20, params=params)
-    ok("k7", "/authorize s adresou o znak inou -> 400 bez presmerovania (SDK: invalid_request)",
-       r.status_code == 400 and "location" not in r.headers)
+    ok("k7", "/authorize s adresou o znak inou -> 400 invalid_request bez presmerovania",
+       r.status_code == 400 and "location" not in r.headers and r.json().get("error") == "invalid_request")
+    upper = REDIRECT.replace("bot.k7.test", "BOT.k7.test")
+    r = httpx.post(base + "/register", headers=host, timeout=20, json={"redirect_uris": [upper], "client_name": "x",
+                   "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none"})
+    ok("k6b", "/register s adresou, ktoru SDK znormalizuje na povolenu (velke pismena) -> 400 invalid_redirect_uri",
+       r.status_code == 400 and r.json().get("error") == "invalid_redirect_uri")
+    for variant in (upper, REDIRECT.replace("bot.k7.test", "bot.k7.test:443")):
+        r = httpx.get(base + "/authorize", headers=host, follow_redirects=False, timeout=20, params=dict(params, redirect_uri=variant))
+        ok("k7b", "/authorize s adresou, ktoru SDK znormalizuje na povolenu -> 400 invalid_request",
+           r.status_code == 400 and "location" not in r.headers and r.json().get("error") == "invalid_request")
     r = httpx.get(base + "/authorize", headers=host, follow_redirects=False, timeout=20, params=dict(params, redirect_uri=REDIRECT))
     q = parse_qs(urlparse(r.headers.get("location", "")).query)
     ok("k8", "/authorize s presnou adresou: 302, kod a state raz", r.status_code == 302
@@ -253,6 +262,18 @@ def check(owner, bridge, gw, work, dump):
     r = httpx.post(base + "/token", headers=host, timeout=20, data={"grant_type": "authorization_code", "code": q["code"][0],
                    "redirect_uri": REDIRECT, "client_id": public_client, "code_verifier": verifier + "x", "resource": address})
     ok("k9", "/token so zlym verifierom -> 400 invalid_grant", r.status_code == 400 and r.json().get("error") == "invalid_grant")
+    # odobratie adresy zneplatni aj vydany, este nevymeneny kod
+    r = httpx.get(base + "/authorize", headers=host, follow_redirects=False, timeout=20, params=dict(params, redirect_uri=REDIRECT, state="s1"))
+    code1 = parse_qs(urlparse(r.headers.get("location", "")).query).get("code", [""])[0]
+    stav = control(cli, {"op": "redirect_stav", "za_uid": 65534}, user="nobody")
+    zmena = control(cli, {"op": "redirect_nastav", "za_uid": 65534, "redirect": [], "revizia": stav["revizia"]}, user="nobody")
+    r = httpx.post(base + "/token", headers=host, timeout=20, data={"grant_type": "authorization_code", "code": code1,
+                   "redirect_uri": REDIRECT, "client_id": public_client, "code_verifier": verifier, "resource": address})
+    ok("k10", "kod vydany pred odobratim adresy sa po odobrati nevymeni (spravny verifier) -> 400 invalid_grant",
+       bool(code1) and zmena.get("ok") is True and r.status_code == 400 and r.json().get("error") == "invalid_grant")
+    stav = control(cli, {"op": "redirect_stav", "za_uid": 65534}, user="nobody")
+    zmena = control(cli, {"op": "redirect_nastav", "za_uid": 65534, "redirect": [REDIRECT], "revizia": stav["revizia"]}, user="nobody")
+    ok("k11", "adresa sa vrati (dalsie body s nou pocitaju)", zmena.get("ok") is True)
 
     # ---- OAuth and MCP with the issued address; message from the owner and the bot's reply ----
     token = oauth_token(httpx, address, gw)

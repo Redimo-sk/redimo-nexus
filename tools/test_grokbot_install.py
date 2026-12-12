@@ -186,7 +186,7 @@ class Install(unittest.TestCase):
         self.assertEqual(g.origin("https://QA.example.test:443/"),"https://qa.example.test")
     def test_payload_and_prepare_entry(self):
         # 2001161: the gateway files of this release, installed into a new bundle (6723a7d6 and R5's f46f452c stay)
-        pins={"brana_boti.py":"77f266eaa1eb18450600c12b94ca12d195a91dab4a91eff4b97bbe3c39965143",
+        pins={"brana_boti.py":"cb782a40f3423f64d2bd37077368a56fa5cf031e37d861c203351e537696db8c",
               "most.py":"c48d3f42f4614df597e89f0d0677df80a67fc1b3f586e11dfe1443dd4350c196",
               "texty.py":"c63e4f152cc71472c46fcafa4ca121e0bb4cb21660eca858f251ba694574553b",
               "ulozisko_brany.py":"3ac9081418ace179773a1ea144f2f7340ece213b1eb5d9d13bc7a487eee0fbca",
@@ -235,6 +235,42 @@ class Install(unittest.TestCase):
         self.assertEqual(g.with_owner(c.rstrip(b"\n"),7),c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\n")
         self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\n")
         self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=70\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=70,7\n")
+        # numeric membership with the gateway's parser; CRLF kept; empty value -> 0 and the owner
+        self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=0 , 7\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=0 , 7\n")
+        with self.assertRaises(g.InstallError): g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID= 0,7\n",7)   # outer spaces: kept for the owner
+        self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=0\r\nNEXUS_BRANA_LIMIT=30\r\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\r\nNEXUS_BRANA_LIMIT=30\r\n")
+        self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\r\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\r\n")
+        self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=0,7\n")
+        self.assertEqual(g.with_owner(c+b"NEXUS_BRANA_VLASTNIK_UID=07\n",7),c+b"NEXUS_BRANA_VLASTNIK_UID=07\n")
+    def test_with_owner_uid_parser_matches_gateway(self):
+        src=(Path(__file__).resolve().parents[1]/"brana-botov/brana_boti.py").read_text("utf-8")
+        start=src.index("def uid_zoznam(text):");end=src.index("\n\n\n",start)
+        ns={};exec(src[start:end],ns)
+        for x in ("","0","0,1000"," 0 , 1000 ","0,,1000","\t7","root","1-2","0x10","\u0661","2147483648","-1","1 0"):
+            try: a=ns["uid_zoznam"](x)
+            except ValueError: a="err"
+            try: b=g.uid_zoznam(x)
+            except ValueError: b="err"
+            self.assertEqual(a,b,x)
+    def test_clean_install_single_write_with_owner(self):
+        writes=[]
+        orig=g.put
+        def spy(path,data,mode=0o644,owner=None):
+            if Path(path)==self.conf: writes.append((data,mode))
+            return orig(path,data,mode,owner)
+        with patch.object(g,"put",spy):
+            self.install()   # clean install: no public origin yet (customer_https_origin_required)
+        self.assertEqual(writes,[(g.CONFIG+OWN,0o640)])
+        self.assertEqual(stat.S_IMODE(self.conf.stat().st_mode),0o640)
+    def test_owner_looser_mode_tightened_to_0640(self):
+        self.conf.parent.mkdir()
+        base=g.CONFIG.replace(b"NEXUS_BRANA_URL=\n",b"NEXUS_BRANA_URL=https://qa.example.test\n")
+        self.conf.write_bytes(base+OWN);os.chmod(self.conf,0o644)
+        self.install()
+        self.assertEqual((self.conf.read_bytes(),stat.S_IMODE(self.conf.stat().st_mode)),(base+OWN,0o640))
+        self.conf.write_bytes(base+OWN);os.chmod(self.conf,0o600)   # stricter than 0640: kept
+        self.install()
+        self.assertEqual(stat.S_IMODE(self.conf.stat().st_mode),0o600)
 
 @unittest.skipUnless(os.geteuid()==0,"root: real owner record checks")
 class Owner(unittest.TestCase):
@@ -264,6 +300,12 @@ class Owner(unittest.TestCase):
         with self.assertRaises(g.InstallError): self.uid()     # root is never the owner
         self.f.write_text("x';--\n")
         with self.assertRaises(g.InstallError): self.uid()     # not an account name
+        self.f.write_text("noaccount-xyz\n")
+        with self.assertRaises(g.InstallError): self.uid()     # unknown account: InstallError, not KeyError
+        self.f.write_text("nobody\n");os.chmod(self.d,0o701)
+        with self.assertRaises(g.InstallError): self.uid()     # directory mode must be exactly 0700
+        os.chmod(self.d,0o700);self.f.unlink()
+        with self.assertRaises(g.InstallError): self.uid()     # missing record: InstallError, not OSError
 
 if __name__=="__main__": unittest.main(verbosity=2)
 

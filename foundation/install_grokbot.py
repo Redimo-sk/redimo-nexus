@@ -18,7 +18,7 @@ SOURCE = Path(__file__).resolve().parent
 USER = "redimo-nexus-brana"
 # Bundle id = first 8 hex of sha256 over the sorted lines "<file> <sha256>" of FILES (test_grokbot_install checks it).
 # 2001161 changed the gateway files, so this release installs them into a new directory; 6723a7d6 stays untouched.
-BUNDLE = "b9dbf00a"
+BUNDLE = "0200ceb4"
 APP = Path("/opt/nexus-grokbot") / BUNDLE
 CONF = Path("/etc/redimo-nexus-brana-boti/brana.env")
 WHEELS = "94c0de56f01c8cf0372452ce979f94b59910fb45f134c007f62b89b7abbfa5e6"
@@ -41,6 +41,7 @@ B1_SOURCE = "grokbot-grok-nexus.unit"
 B1_HOLDER = Path("/etc/redimo-nexus/bridge-launcher.json")
 FILES = {n: "grokbot-k7-"+n for n in ("brana_boti.py","most.py","texty.py","ulozisko_brany.py")}
 FILES["console-socket.py"] = "grokbot-console-socket.py"
+CONF_MODE = 0o640   # brana.env: root 0640 (contract 2001161); an existing looser mode is tightened
 CONFIG = b"# Instance-owned. Set the public HTTPS origin of this installation after configuring its reverse proxy.\nNEXUS_BRANA_URL=\nNEXUS_MOST_ULOZISKO=nexus\nNEXUS_BRANA_RESOURCE_POVINNY=1\n"
 CONVERT = "grokbot-prevod-povoleny"
 # Owner of this installation (2001161): the same record bind-risk-owner.sh binds the console to (root 0700 directory).
@@ -100,20 +101,41 @@ def settings(b):
         need(k not in config or config[k] == v, "Neštandardná lokálna trasa vyžaduje kontrolu vlastníka.")
     need(not config.get("NEXUS_BRANA_KONZOLA_UID"), "Pevné UID konzoly vyžaduje overenie vlastníka.")
     need(config.get("NEXUS_BRANA_BEZ_ADRESY","") in ("","0","1"), "Neštandardná konfigurácia potrebuje kontrolu vlastníka a zostala zachovaná.")
-    need(OWNER_KEY not in config or UID_LIST.fullmatch(config[OWNER_KEY]), "Neštandardná konfigurácia potrebuje kontrolu vlastníka a zostala zachovaná.")
+    if OWNER_KEY in config:
+        try:
+            uid_zoznam(config[OWNER_KEY])
+        except ValueError:
+            need(False, "Neštandardná konfigurácia potrebuje kontrolu vlastníka a zostala zachovaná.")
     return config
 
+def uid_zoznam(text):
+    """NEXUS_BRANA_VLASTNIK_UID -> set of uids, the same function as in brana_boti.py (equality test): numbers separated by
+    commas; surrounding spaces and tabs of an item and empty items are ignored; anything else raises ValueError."""
+    out = set()
+    for x in text.split(","):
+        x = x.strip(" \t")
+        if not x:
+            continue
+        if not (x.isascii() and x.isdigit()) or int(x) > 2147483647:
+            raise ValueError("uid")
+        out.add(int(x))
+    return out
+
 def with_owner(b, uid):
-    """brana.env with the owner's uid in NEXUS_BRANA_VLASTNIK_UID: missing -> "0,<uid>" (never without 0, as in
-    brana.env.priklad); present without the uid -> the uid is appended, nothing is removed; present with it -> unchanged."""
+    """brana.env with the owner's uid in NEXUS_BRANA_VLASTNIK_UID: missing or empty -> "0,<uid>" (never without 0, as in
+    brana.env.priklad); present without the uid -> the uid is appended, nothing is removed; present with it -> unchanged.
+    Membership is numeric (the gateway's parser); the line keeps its own line ending."""
     settings(b)
     lines = b.decode("utf-8").splitlines(keepends=True)
     for i, line in enumerate(lines):
-        name, sep, val = line.rstrip("\n").partition("=")
+        body = line.rstrip("\r\n")
+        end = line[len(body):] or "\n"
+        name, sep, val = body.partition("=")
         if sep and name == OWNER_KEY:
-            if str(uid) in val.split(","):
+            have = uid_zoznam(val)
+            if uid in have:
                 return b
-            lines[i] = "%s=%s,%d\n" % (OWNER_KEY, val, uid)
+            lines[i] = "%s=%s%s" % (OWNER_KEY, "%s,%d" % (val, uid) if have else "0,%d" % uid, end)
             return "".join(lines).encode("utf-8")
     text = "".join(lines)
     return (text + ("" if not text or text.endswith("\n") else "\n") + "%s=0,%d\n" % (OWNER_KEY, uid)).encode("utf-8")
@@ -212,13 +234,22 @@ class Linux:
         """uid of the owner bound to the console (bind-risk-owner.sh): the setup record, checked like a root file,
         and its principal unix:<uid>:<name> in risk_console_binding. No binding -> InstallError (never skipped silently)."""
         import pwd
-        d=OWNER_DIR.lstat()
-        need(stat.S_ISDIR(d.st_mode) and not d.st_uid and not d.st_mode & 0o077,"Záznam vlastníka inštalácie nie je dôveryhodný.")
-        f=OWNER_FILE.lstat()
+        try:
+            d=OWNER_DIR.lstat()
+            f=OWNER_FILE.lstat()
+        except OSError:
+            raise InstallError("Záznam vlastníka inštalácie chýba. Brána zostala bez zmeny.") from None
+        need(stat.S_ISDIR(d.st_mode) and not d.st_uid and stat.S_IMODE(d.st_mode)==0o700,"Záznam vlastníka inštalácie nie je dôveryhodný.")
         need(stat.S_ISREG(f.st_mode) and not f.st_uid and not f.st_mode & 0o022 and 0<f.st_size<=64,"Záznam vlastníka inštalácie nie je dôveryhodný.")
-        name=OWNER_FILE.read_text("ascii").strip()
+        try:
+            name=OWNER_FILE.read_text("ascii").strip()
+        except (OSError,UnicodeDecodeError):
+            raise InstallError("Záznam vlastníka inštalácie nie je dôveryhodný.") from None
         need(re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,31}",name) is not None,"Záznam vlastníka inštalácie nie je dôveryhodný.")
-        uid=pwd.getpwnam(name).pw_uid
+        try:
+            uid=pwd.getpwnam(name).pw_uid
+        except KeyError:
+            raise InstallError("Účet vlastníka inštalácie neexistuje. Brána zostala bez zmeny.") from None
         need(uid>0,"Vlastník inštalácie nemôže byť root.")
         key="unix:%d:%s"%(uid,name)
         out=subprocess.run(["/usr/bin/mariadb","--no-defaults","--protocol=socket","--socket=/run/mysqld/mysqld.sock","--user=root",
@@ -358,15 +389,23 @@ def install(root,source,ops,validate=checked):
             ops.dependencies(stage,source)
             stage.rename(app)
     if not oldconf:
+        # new configuration in one write, already with the owner's uid (root 0640, contract 2001161)
         conf.parent.mkdir(mode=0o750,exist_ok=True)
-        put(conf,CONFIG,0o600)
+        put(conf,with_owner(CONFIG,uid),CONF_MODE)
+        changed["gateway"]=True
     # 2001161: the owner's uid in NEXUS_BRANA_VLASTNIK_UID (redirect_nastav accepts only that uid from the console).
-    # Atomic, same mode, owner and group, other lines untouched; the gateway restarts in this step to read it.
+    # Existing file: atomic, same owner and group, other lines untouched; the mode is kept unless it is looser than
+    # 0640 (then 0640, recorded in the setup log); the gateway restarts in this step when the content changed.
     before=conf.read_bytes()
     after=with_owner(before,uid)
+    st=conf.stat()
+    mode=stat.S_IMODE(st.st_mode)
+    newmode=mode if not mode & ~CONF_MODE else CONF_MODE
+    if after!=before or newmode!=mode:
+        put(conf,after,newmode,(st.st_uid,st.st_gid))
+    if newmode!=mode:
+        print("GrokBot: režim konfigurácie brány sprísnený z %04o na %04o."%(mode,newmode))
     if after!=before:
-        st=conf.stat()
-        put(conf,after,stat.S_IMODE(st.st_mode),(st.st_uid,st.st_gid))
         changed["gateway"]=True
         print("GrokBot: vlastník brány doplnený do %s (uid %d)."%(OWNER_KEY,uid))
     pending=conf.parent/"grokbot-activate.pending"

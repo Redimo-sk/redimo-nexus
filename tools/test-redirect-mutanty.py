@@ -17,30 +17,50 @@ REDIRECT = [PY, "-B", "brana-botov/testy/skuska_redirect.py"]
 INSTALL = ["python3", "-B", "-m", "unittest", "tools/test_grokbot_install.py", "-k", "owner", "-k", "clean", "-k", "with_owner"]
 PREINST = ["bash", "tools/test-preinstalacia-brany.sh"]
 MUTANTY = [
-    ("bez poistky vlastnika (ina osoba cez konzolu)", BB, 'if subjekt.get("uid") not in VLASTNIK_UID_VYSLOVNE or not subjekt.get("uid"):', "if False:", REDIRECT),
-    ("predvolene uid plati ako vlastnik", BB, "    if not VLASTNIK_UID_VYSLOVNE:\n        return zle(\"vlastnik-nenastaveny\")", "    pass", REDIRECT),
-    ("priamy socket smie menit", BB, '    if subjekt.get("cez") != "konzola":\n        return zle("nepovolene-uid")', "    pass", REDIRECT),
-    ("odmietnutie jadra sa ignoruje", BB, '    if not d["allowed"]:\n        return zle("cudzia-uroven"', '    if False:\n        return zle("cudzia-uroven"', REDIRECT),
-    ("zastarana revizia sa zapise", BB, "if redirect_revizia(redirect_zoznam(stare)) != rev:", "if False:", REDIRECT),
-    ("skuska pred zapisom sa vynecha", BB, "if a not in stare and not redirect_skuska(a, povolene):", "if False:", REDIRECT),
-    ("adresa v oboch zdrojoch ako sprievodca", BB, 'z.setdefault(a, "sprievodca")', 'z[a] = "sprievodca"', REDIRECT),
-    ("duplicita sa prijme", BB, "if redirect_chyba(a) or a in nove[:i]:", "if redirect_chyba(a):", REDIRECT),
-    ("nekanonicka adresa sa prijme", BB, 'if str(_URL.validate_python(a)) != a:\n            return "nekanonicka"', "_URL.validate_python(a)", REDIRECT),
-    ("bot zvonku bez adresy prejde", BB, 'and not redirect_povolene()):\n            return zle("bot_redirect_missing")', 'and False):\n            return zle("bot_redirect_missing")', REDIRECT),
-    ("audit s celymi adresami", BB, 'pocet=len(nove),', 'pocet=len(nove), adresy=nove,', REDIRECT),
-    ("prazdne spojenie brany sa audituje", BB, '                if prvy == b"":\n                    return', "                pass", REDIRECT),
-    ("prazdne spojenie bez auditu pre kazde uid", BB, "            if uid == os.getuid():", "            if True:", REDIRECT),
-    ("env bez kontroly pri starte", BB, "if len(REDIRECT_ENV) > REDIRECT_MAX or any(redirect_chyba(x) for x in REDIRECT_ENV):", "if False:", REDIRECT),
-    ("instalator zapise uid bez 0", IG, '"%s=0,%d\\n" % (OWNER_KEY, uid)', '"%s=%d\\n" % (OWNER_KEY, uid)', INSTALL),
-    ("instalator nahradi hodnotu namiesto doplnenia", IG, 'lines[i] = "%s=%s,%d\\n" % (OWNER_KEY, val, uid)', 'lines[i] = "%s=0,%d\\n" % (OWNER_KEY, uid)', INSTALL),
-    ("instalator bez vazby vlastnika pokracuje", IG, "    uid=ops.owner_uid()\n", "    uid=1000\n", INSTALL),
-    ("navrat nevrati brana.env", VM, '    cp -a "$ENVF.pred-$C" "$ENVF"\n', "", PREINST),
+    ("bez poistky vlastnika (ina osoba cez konzolu)", BB, "if type(za_uid) is not int or za_uid <= 0 or za_uid not in VLASTNIK_UID_VYSLOVNE:", "if za_uid not in VLASTNIK_UID_VYSLOVNE:", REDIRECT, "Z3"),
+    ("predvolene uid plati ako vlastnik", BB, "    if not VLASTNIK_UID_VYSLOVNE:\n        return zle(\"vlastnik-nenastaveny\")", "    pass", REDIRECT, "A4"),
+    ("priamy socket smie menit", BB, '    if subjekt.get("cez") != "konzola":\n        return zle("nepovolene-uid")', "    pass", REDIRECT, "A1"),
+    ("odmietnutie jadra sa ignoruje", BB, '    if not d["allowed"]:\n        return zle("cudzia-uroven"', '    if False:\n        return zle("cudzia-uroven"', REDIRECT, "A6"),
+    ("stara revizia az po skuske", BB, "    if redirect_revizia(redirect_zoznam(stare), stare) != rev:\n        return zle(\"zmena-medzitym\")\n    povolene", "    povolene", REDIRECT, "V9b"),
+    ("revizia sa v transakcii neoveri", BB, "        if redirect_revizia(redirect_zoznam(stare), stare) != rev:\n            UL.audit_v", "        if False:\n            UL.audit_v", REDIRECT, "V9d"),
+    ("skuska pred zapisom sa vynecha", BB, "if a not in stare and not await redirect_skuska(a, povolene):", "if False:", REDIRECT, "V9 "),
+    ("skuska porovna dotaz po rozlozeni", BB, 'if p.query != o.query + ("&" if o.query else "") + urlencode([("code", kod), ("state", state)]):', "if False:", REDIRECT, "V11"),
+    ("audit neuspechu bez odtlackov", BB, ',\n                                      stary_sha=hash_z(stare), novy_sha=hash_z(nove)))', '))', REDIRECT, "V9c"),
+    ("adresa v oboch zdrojoch ako sprievodca", BB, 'z.setdefault(a, "sprievodca")', 'z[a] = "sprievodca"', REDIRECT, "U2"),
+    ("duplicita sa prijme", BB, "if redirect_chyba(a) or a in nove[:i]:", "if redirect_chyba(a):", REDIRECT, "V4"),
+    ("nekanonicka adresa sa prijme", BB, 'if str(_URL.validate_python(a)) != a:\n            return "nekanonicka"', "_URL.validate_python(a)", REDIRECT, "V5"),
+    # navrh pri duplicite: ekvivalentny mutant (duplicita platnej adresy je kanonicka, navrh je None aj bez podmienky)
+    ("bot zvonku bez adresy prejde", BB, 'and not redirect_povolene()):\n            return zle("bot_redirect_missing")', 'and False):\n            return zle("bot_redirect_missing")', REDIRECT, "P3"),
+    ("verejny klient bez adresy v transakcii", BB, '    if not povolene:\n        # v tej istej zapisovej transakcii', '    if False:\n        # v tej istej zapisovej transakcii', REDIRECT, "P6"),
+    ("audit s celymi adresami", BB, 'pocet=len(nove),', 'pocet=len(nove), adresy=nove,', REDIRECT, "D2"),
+    ("prazdne spojenie brany sa audituje", BB, '            if prvy == b"":\n                return', "            pass", REDIRECT, "S1"),
+    ("prazdne spojenie bez auditu pre kazde uid", BB, "        if uid is not None and uid == os.getuid():", "        if uid is not None:", REDIRECT, "S4"),
+    ("prvy bajt poziadavky sa strati", BB, "riadok = prvy + (await", "riadok = (await", REDIRECT, "S7"),
+    ("env bez kontroly pri starte", BB, "if (len(_REDIRECT_POLOZKY) > REDIRECT_MAX or len(set(_REDIRECT_POLOZKY)) != len(_REDIRECT_POLOZKY)\n        or any(redirect_chyba(x) for x in _REDIRECT_POLOZKY)):", "if False:", REDIRECT, "E1"),
+    ("env sa oreze a deduplikuje", BB, '_REDIRECT_POLOZKY = _REDIRECT_SUROVE.split(",") if _REDIRECT_SUROVE else []', '_REDIRECT_POLOZKY = sorted({x.strip() for x in _REDIRECT_SUROVE.split(",") if x.strip()})', REDIRECT, "E4"),
+    ("presna zhoda /authorize sa vynecha", BB, '        if hodnoty and hodnoty[0] not in povolene:\n            return "redirect_presna_zhoda"', "        pass", REDIRECT, "R2"),
+    ("duplicitna redirect_uri sa prijme", BB, '        if len(hodnoty) > 1:\n            return "redirect_duplicitny"', "        pass", REDIRECT, "R4"),
+    ("presna zhoda /register sa vynecha", BB, 'if isinstance(uri, list) and any(not isinstance(u, str) or u not in povolene for u in uri):', "if False:", REDIRECT, "R8"),
+    ("uid vlastnika aj z nie-ASCII cislic", BB, "        if not (x.isascii() and x.isdigit()) or int(x) > 2147483647:\n            raise ValueError(\"uid\")\n        vys.add", "        vys.add", REDIRECT, "Z2"),
+    ("instalator zapise uid bez 0", IG, '"0,%d" % uid', '"%d" % uid', INSTALL, "test_with_owner_text"),
+    ("instalator nahradi hodnotu namiesto doplnenia", IG, '"%s,%d" % (val, uid) if have else', '"0,%d" % uid if have else', INSTALL, "test_with_owner_text"),
+    ("instalator porovna uid textovo", IG, "            have = uid_zoznam(val)\n            if uid in have:", "            have = uid_zoznam(val)\n            if str(uid) in val.split(\",\"):", INSTALL, "test_with_owner_text"),
+    ("instalator strati CRLF", IG, '        end = line[len(body):] or "\\n"', '        end = "\\n"', INSTALL, "test_with_owner_text"),
+    ("instalator zapise novu konfiguraciu dvakrat", IG, "put(conf,with_owner(CONFIG,uid),CONF_MODE)", "put(conf,CONFIG,CONF_MODE)", INSTALL, "test_clean_install_single_write_with_owner"),
+    ("volnejsi rezim konfiguracie sa ponecha", IG, "newmode=mode if not mode & ~CONF_MODE else CONF_MODE", "newmode=mode", INSTALL, "test_owner_looser_mode_tightened_to_0640"),
+    ("instalator bez vazby vlastnika pokracuje", IG, "    uid=ops.owner_uid()\n", "    uid=1000\n", INSTALL, "test_owner_binding_missing_changes_nothing"),
+    ("navrat nevrati brana.env", VM, '    kopia "$Z/brana.env" "$ENVF" || bad "obnova brana.env zlyhala"\n', "", PREINST, "návrat po inštalácii"),
+    ("zaloha sa neoveri pred instalaciou", VM, '    [ "$fail" = 0 ] || { echo "záloha zlyhala, inštalátor sa nespustil, nič sa nezmenilo"; koniec; }\n', "", PREINST, "zlyhaná záloha"),
+    ("chyba startu pri navrate sa ignoruje", VM, '    $SYSTEMCTL start $U_MOST $U_BRANA || bad "štart mosta a brány zlyhal"', '    $SYSTEMCTL start $U_MOST $U_BRANA || true', PREINST, "zlyhaný štart"),
+    ("kontrola zapise log", VM, 'if [ "$REZIM" != kontrola ]; then\n    LOGDIR', 'if true; then\n    LOGDIR', PREINST, "kontrola: PASS"),
+    ("bez zamku", VM, '    exec 9>"$LOGDIR/.zamok" && flock -n 9 || { echo "beží iný beh opätovnej inštalácie"; exit 2; }\n', "", PREINST, "súbežný beh"),
+    ("odobrate uid sa prijme", VM, '[ "$chyba_uid" = 0 ] && ', "", PREINST, "odobral uid"),
 ]
 
 
 def main():
     zle = 0
-    for i, (nazov, subor, stare, nove, prikaz) in enumerate(MUTANTY, 1):
+    for i, (nazov, subor, stare, nove, prikaz, bod) in enumerate(MUTANTY, 1):
         with tempfile.TemporaryDirectory(prefix="mutant-") as t:
             Path(t).chmod(0o755)   # skuska_redirect spusta klienta pod inym uid zo stromu kopie
             kopia = Path(t) / "s"
@@ -53,9 +73,11 @@ def main():
                 continue
             f.write_text(text.replace(stare, nove), "utf-8")
             r = subprocess.run(prikaz, cwd=kopia, capture_output=True, text=True, timeout=600)
-            zachytene = r.returncode != 0
             vystup = (r.stdout + r.stderr).splitlines()
-            dovod = [l for l in vystup if l.startswith(("ZLE", "FAIL", "AssertionError"))][:2] or vystup[-3:]
+            # zachyteny len vtedy, ked zlyha prave jeho bod (nie hocijaky nenulovy navratovy kod)
+            zlyhane = [l for l in vystup if l.startswith(("ZLE ", "FAIL:", "ERROR:")) and bod in l]
+            zachytene = r.returncode != 0 and bool(zlyhane)
+            dovod = zlyhane[:1] or [l for l in vystup if l.startswith(("ZLE", "FAIL", "ERROR", "Traceback"))][:2] or vystup[-3:]
             print("%s M%d %s -> %s %s" % ("OK  " if zachytene else "ZLE ", i, nazov, "zachyteny" if zachytene else "NEZACHYTENY", dovod), flush=True)
             zle += not zachytene
     print("MUTANTY %d/%d zachytene" % (len(MUTANTY) - zle, len(MUTANTY)))

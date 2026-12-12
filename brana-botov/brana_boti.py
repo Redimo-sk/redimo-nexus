@@ -15,7 +15,7 @@ porovna s odvolaniami. Pocuva len 127.0.0.1 (verejny tunel/proxy -> localhost). 
 import asyncio, base64, contextvars, hashlib, ipaddress, json, logging, os, re, secrets, socket, struct, sys, time, uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
-from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse
 
 os.umask(0o077)   # vsetky subory a adresare brany su sukromne nezavisle od umask sluzby
 
@@ -65,7 +65,26 @@ HUB_URL = os.environ.get("NEXUS_BRANA_MOST", "http://127.0.0.1:8770").rstrip("/"
 LIMIT_ZA_MIN = _cele("NEXUS_BRANA_LIMIT", 240, 1, 100000)
 STAV = os.environ.get("NEXUS_BRANA_STAV", "/var/lib/redimo-nexus-brana-boti").rstrip("/")
 VLASTNIK_SOCK = os.environ.get("NEXUS_BRANA_VLASTNIK_SOCK", "/run/redimo-nexus-brana-boti/vlastnik.sock")
-VLASTNIK_UID_VYSLOVNE = {int(x) for x in os.environ.get("NEXUS_BRANA_VLASTNIK_UID", "").replace(" ", "").split(",") if x}
+
+
+def uid_zoznam(text):
+    """NEXUS_BRANA_VLASTNIK_UID -> mnozina UID. Cisla oddelene ciarkou; okrajove medzery a tabulatory polozky a prazdne
+    polozky sa ignoruju; iny tvar = ValueError. Rovnaku funkciu ma install_grokbot.py (skuska zhody)."""
+    vys = set()
+    for x in text.split(","):
+        x = x.strip(" \t")
+        if not x:
+            continue
+        if not (x.isascii() and x.isdigit()) or int(x) > 2147483647:
+            raise ValueError("uid")
+        vys.add(int(x))
+    return vys
+
+
+try:
+    VLASTNIK_UID_VYSLOVNE = uid_zoznam(os.environ.get("NEXUS_BRANA_VLASTNIK_UID", ""))
+except ValueError:
+    sys.exit("NEXUS_BRANA_VLASTNIK_UID: len cisla UID oddelene ciarkou.")
 VLASTNIK_UID = VLASTNIK_UID_VYSLOVNE or {os.getuid(), 0}
 # V rezime jadra Nexusu o identitach rozhoduje len jadro (zoznam povoleni a odvolania); NEXUS_BRANA_IDENTITY sa nepouziva.
 JADRO_NEXUS = os.environ.get("NEXUS_MOST_ULOZISKO") == "nexus"
@@ -149,10 +168,26 @@ def redirect_chyba(a):
     return None
 
 
-REDIRECT_ENV = sorted({x.strip() for x in os.environ.get("NEXUS_BRANA_REDIRECT", "").split(",") if x.strip()})
-if len(REDIRECT_ENV) > REDIRECT_MAX or any(redirect_chyba(x) for x in REDIRECT_ENV):
-    sys.exit("NEXUS_BRANA_REDIRECT: najviac 5 adries, kazda absolutna https:// v presnom tvare, bez fragmentu, "
-             "prihlasovacich udajov a hviezdicky.")
+_REDIRECT_SUROVE = os.environ.get("NEXUS_BRANA_REDIRECT", "")
+_REDIRECT_POLOZKY = _REDIRECT_SUROVE.split(",") if _REDIRECT_SUROVE else []
+# povodne polozky sa kontroluju presne tak, ako su (medzera, prazdna polozka aj duplicita = chyba), az potom zoznam
+if (len(_REDIRECT_POLOZKY) > REDIRECT_MAX or len(set(_REDIRECT_POLOZKY)) != len(_REDIRECT_POLOZKY)
+        or any(redirect_chyba(x) for x in _REDIRECT_POLOZKY)):
+    sys.exit("NEXUS_BRANA_REDIRECT: najviac 5 roznych adries oddelenych ciarkou bez medzier, kazda absolutna https:// "
+             "v presnom tvare, bez fragmentu, prihlasovacich udajov a hviezdicky.")
+REDIRECT_ENV = sorted(_REDIRECT_POLOZKY)
+
+
+def redirect_navrh(a):
+    """Navrh kanonickeho tvaru pre sprievodcu (doplnok Konzoly): presne ten isty vypocet ako kontrola (AnyUrl). Vrati
+    navrh, len ak sa lisi od zadanej adresy a sam prejde redirect_chyba; inak None. Nic neuklada ani neprepisuje."""
+    if not isinstance(a, str) or len(a) > 2048:
+        return None
+    try:
+        n = str(_URL.validate_python(a))
+    except Exception:
+        return None
+    return n if n != a and redirect_chyba(n) is None else None
 RESOURCE_POVINNY = os.environ.get("NEXUS_BRANA_RESOURCE_POVINNY", "0") == "1"
 # ako casto brana znova oznamuje jadru odvolania, ktore jadro este nepotvrdilo (N1)
 ODVOLANIA_KOLO_S = max(1, int(os.environ.get("NEXUS_BRANA_ODVOLANIA_S", "30")))
@@ -668,11 +703,12 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
                 or any(isinstance(v, str) and len(v) > DCR_MAX_POLE and k not in ("client_secret",) for k, v in data.items())):
             self.audit("oauth-registracia", False, kod="metadata_privelke")
             raise RegistrationError(error="invalid_client_metadata", error_description="client metadata too large")
-        povolene = redirect_povolene()
-        if redirect_mimo(uri, povolene):
-            self.audit("oauth-registracia", False, kod="redirect_nenastaveny" if not povolene else "redirect_mimo_zoznamu")
-            raise RegistrationError(error="invalid_redirect_uri", error_description="redirect_uri not allowed")
         with UL.transakcia() as db:
+            povolene = redirect_povolene(db)
+            if redirect_mimo(uri, povolene):
+                UL.audit_v(db, "oauth-registracia", self._audit_z("oauth-registracia", False, kod="redirect_nenastaveny" if not povolene
+                                                                  else "redirect_mimo_zoznamu"), (PRIPOJENIE.get() or {}).get("id"))
+                raise Odmietnutie(RegistrationError(error="invalid_redirect_uri", error_description="redirect_uri not allowed"))
             r = self._akt(db, ("nove",))
             if not r:
                 UL.audit_v(db, "oauth-registracia", self._audit_z("oauth-registracia", False, kod="pripojenie_nie_je_nove"), (PRIPOJENIE.get() or {}).get("id"))
@@ -718,6 +754,8 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
                 or d["generacia"] != r["generacia"]:
             return None
         x = json.loads(d["data"])
+        if x["redirect_uri"] not in redirect_povolene():
+            return None
         return AuthorizationCode(code=authorization_code, scopes=x["scopes"], expires_at=d["exp"], client_id=d["client_id"],
                                  code_challenge=x["code_challenge"], redirect_uri=x["redirect_uri"],
                                  redirect_uri_provided_explicitly=x["explicit"], resource=ZDROJ)
@@ -749,7 +787,8 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
             h = _sha(authorization_code.code)
             d = db.execute("SELECT * FROM kody WHERE hash = ?", (h,)).fetchone()
             if not r or not d or d["pripojenie"] != r["id"] or d["client_id"] != client.client_id or d["exp"] < time.time() \
-                    or d["generacia"] != r["generacia"] or not povolena(r["identita"]) or r["zdroj_hash"] != _sha(akt.get("kanon") or ""):
+                    or d["generacia"] != r["generacia"] or not povolena(r["identita"]) or r["zdroj_hash"] != _sha(akt.get("kanon") or "") \
+                    or json.loads(d["data"])["redirect_uri"] not in redirect_povolene(db):
                 UL.audit_v(db, "oauth-token", self._audit_z("oauth-token", False, kod="vymena_neplati", klient=client.client_id), akt.get("id"))
                 raise Odmietnutie(TokenError(error="invalid_grant", error_description="code or connection no longer valid"))
             db.execute("DELETE FROM kody WHERE hash = ?", (h,))
@@ -974,9 +1013,11 @@ def redirect_zoznam(sprievodca):
     return [{"adresa": a, "zdroj": z[a]} for a in sorted(z)]
 
 
-def redirect_revizia(zoznam):
-    """Revizia = prvych 16 hex zo sha256 zjednoteneho zoznamu so zdrojmi (zmeni ju aj zmena env po restarte)."""
-    return hashlib.sha256(json.dumps(zoznam, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+def redirect_revizia(zoznam, sprievodca):
+    """Revizia = prvych 16 hex zo sha256 zjednoteneho zoznamu so zdrojmi a zoznamu sprievodcu (zmeni ju zmena env po
+    restarte aj zmena sprievodcu, ktoru zjednoteny zoznam neukaze, lebo adresu prekryva env)."""
+    return hashlib.sha256(json.dumps({"zoznam": zoznam, "sprievodca": sorted(sprievodca)}, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
 
 
 def redirect_povolene(db=None):
@@ -996,10 +1037,48 @@ def pkce_s256(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
 
 
-def redirect_skuska(adresa, povolene):
+class _SkuskaPoskytovatel:
+    """Poskytovatel len pre skusku pred zapisom: jeden docasny klient a jeden kod v pamati, nic sa neuklada."""
+
+    def __init__(self, klient, kod):
+        self.klient, self.kod = klient, kod
+
+    async def get_client(self, client_id):
+        return self.klient if client_id == self.klient.client_id else None
+
+    async def load_authorization_code(self, client, code):
+        return self.kod if code == self.kod.code else None
+
+    async def exchange_authorization_code(self, client, code):
+        return OAuthToken(access_token="skuska", token_type="Bearer")
+
+
+async def _skuska_token(poskytovatel, formular):
+    """Ostry TokenHandler SDK (ten isty kod ako /token) nad formularom v pamati; vrati (status, telo JSON)."""
+    from starlette.requests import Request
+    from mcp.server.auth.handlers.token import TokenHandler
+    from mcp.server.auth.middleware.client_auth import ClientAuthenticator
+    telo = urlencode(formular).encode("ascii")
+    vydane = False
+
+    async def prijmi():
+        nonlocal vydane
+        if vydane:
+            return {"type": "http.disconnect"}
+        vydane = True
+        return {"type": "http.request", "body": telo, "more_body": False}
+    scope = {"type": "http", "method": "POST", "path": "/token", "raw_path": b"/token", "query_string": b"",
+             "headers": [(b"content-type", b"application/x-www-form-urlencoded"), (b"content-length", str(len(telo)).encode())]}
+    h = TokenHandler(provider=poskytovatel, client_authenticator=ClientAuthenticator(poskytovatel))
+    odp = await h.handle(Request(scope, prijmi))
+    return odp.status_code, json.loads(odp.body)
+
+
+async def redirect_skuska(adresa, povolene):
     """Skuska pred zapisom (v pamati, bez siete, bez klienta, kodu a tokenu v ulozisku), tie iste funkcie ako ostry tok:
-    register (kontrola dočasneho klienta DCR), authorize (presmerovanie construct_redirect_uri s kodom a state),
-    token (PKCE S256). True = presla. Klienta na adrese neoveruje: brana sa na cudziu adresu nepripaja (SSRF)."""
+    register (kontrola docasneho klienta DCR), authorize (validate_redirect_uri a construct_redirect_uri SDK; povodny
+    dotaz presne zachovany, code a state raz), token (ostry TokenHandler SDK: spravny verifier prejde, zly nie).
+    True = presla. Klienta na adrese neoveruje: brana sa na cudziu adresu nepripaja (SSRF)."""
     try:
         info = OAuthClientInformationFull(client_id="nxc_skuska", redirect_uris=[adresa], grant_types=["authorization_code"],
                                           response_types=["code"], token_endpoint_auth_method="none", scope="mcp")
@@ -1013,14 +1092,20 @@ def redirect_skuska(adresa, povolene):
         p, o = urlparse(cesta), urlparse(adresa)
         if (p.scheme, p.netloc, p.path, p.params) != (o.scheme, o.netloc, o.path, o.params) or p.fragment:
             return False
-        q = parse_qsl(p.query, keep_blank_values=True)
-        if q != parse_qsl(o.query, keep_blank_values=True) + [("code", kod), ("state", state)]:
+        # povodny dotaz musi zostat bajtovo rovnaky (SDK ho rozlozi a znova zakoduje); za nim presne code a state
+        if p.query != o.query + ("&" if o.query else "") + urlencode([("code", kod), ("state", state)]):
             return False
+        q = parse_qsl(p.query, keep_blank_values=True)
         if [k for k, _ in q].count("code") != 1 or [k for k, _ in q].count("state") != 1:
             return False
         verifier = secrets.token_urlsafe(48)
-        challenge = pkce_s256(verifier)
-        return pkce_s256(verifier) == challenge and pkce_s256(verifier + "x") != challenge
+        posk = _SkuskaPoskytovatel(info, AuthorizationCode(
+            code=kod, scopes=["mcp"], expires_at=time.time() + 60, client_id=info.client_id, code_challenge=pkce_s256(verifier),
+            redirect_uri=_URL.validate_python(adresa), redirect_uri_provided_explicitly=True, resource=ZDROJ))
+        zaklad = {"grant_type": "authorization_code", "code": kod, "redirect_uri": adresa, "client_id": info.client_id}
+        dobre = await _skuska_token(posk, dict(zaklad, code_verifier=verifier))
+        zle = await _skuska_token(posk, dict(zaklad, code_verifier=verifier[:-1] + ("A" if verifier[-1] != "A" else "B")))
+        return dobre[0] == 200 and zle == (400, {"error": "invalid_grant", "error_description": "incorrect code_verifier"})
     except Exception:
         return False
 
@@ -1028,8 +1113,12 @@ def redirect_skuska(adresa, povolene):
 def _verejny_klient(db, pid):
     """Vopred urceny verejny klient (bez tajomstva, PKCE povinne) pre pripojenie; vrati client_id. Adresy navratu sa
     berú pri kazdom citani klienta zo zjednoteneho zoznamu (get_client), tu len stav pri zalozeni."""
+    povolene = redirect_povolene(db)
+    if not povolene:
+        # v tej istej zapisovej transakcii: bez adresy sa verejny klient ani pripojenie nezalozi (ROLLBACK)
+        raise ChybaBrany("bot_redirect_missing")
     cid = nove_id("nxc_")
-    data = {"client_id": cid, "client_name": "nexus-verejny-klient", "redirect_uris": sorted(redirect_povolene(db)),
+    data = {"client_id": cid, "client_name": "nexus-verejny-klient", "redirect_uris": sorted(povolene),
             "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none",
             "scope": "mcp", "client_id_issued_at": int(time.time())}
     db.execute("INSERT INTO klienti (client_id, pripojenie, data, ts, verejny) VALUES (?, ?, ?, ?, 1)", (cid, pid, json.dumps(data), time.time()))
@@ -1073,7 +1162,8 @@ async def redirect_nastav(p, subjekt, z, zle):
         return zle("nepovolene-uid")
     if not VLASTNIK_UID_VYSLOVNE:
         return zle("vlastnik-nenastaveny")
-    if subjekt.get("uid") not in VLASTNIK_UID_VYSLOVNE or not subjekt.get("uid"):
+    za_uid = subjekt.get("uid")
+    if type(za_uid) is not int or za_uid <= 0 or za_uid not in VLASTNIK_UID_VYSLOVNE:
         return zle("nepovolene-uid")
     d = await jadro_autorizuj(subjekt, "list")
     if not d["allowed"]:
@@ -1086,20 +1176,28 @@ async def redirect_nastav(p, subjekt, z, zle):
     for i, a in enumerate(nove):
         if redirect_chyba(a) or a in nove[:i]:
             UL.audit("riadenie", dict(z, ok=False, kod="zly-redirect", index=i))
-            return {"ok": False, "chyba": "zly-redirect", "index": i}
+            vys = {"ok": False, "chyba": "zly-redirect", "index": i}
+            navrh = None if a in nove[:i] else redirect_navrh(a)
+            if navrh is not None:
+                vys["navrh"] = navrh   # len v odpovedi, nikdy v audite
+            return vys
     if not isinstance(rev, str) or not REVIZIA_RE.match(rev):
         return zle("zmena-medzitym")
+    hash_z = lambda x: hashlib.sha256(json.dumps(sorted(x)).encode("utf-8")).hexdigest()
     with UL.citaj() as db:
         stare = redirect_sprievodca(db)
+    # stara revizia vrati vzdy zmena-medzitym, este pred skuskou (rovnaky vysledok bez ohladu na novu adresu)
+    if redirect_revizia(redirect_zoznam(stare), stare) != rev:
+        return zle("zmena-medzitym")
     povolene = set(REDIRECT_ENV) | set(nove)
     for i, a in enumerate(nove):
-        if a not in stare and not redirect_skuska(a, povolene):
-            UL.audit("riadenie", dict(z, ok=False, kod="skuska-neprela", index=i, skuska="index:%d" % i))
+        if a not in stare and not await redirect_skuska(a, povolene):
+            UL.audit("riadenie", dict(z, ok=False, kod="skuska-neprela", index=i, skuska="index:%d" % i,
+                                      stary_sha=hash_z(stare), novy_sha=hash_z(nove)))
             return {"ok": False, "chyba": "skuska-neprela", "index": i}
-    hash_z = lambda x: hashlib.sha256(json.dumps(sorted(x)).encode("utf-8")).hexdigest()
     with UL.transakcia() as db:
         stare = redirect_sprievodca(db)
-        if redirect_revizia(redirect_zoznam(stare)) != rev:
+        if redirect_revizia(redirect_zoznam(stare), stare) != rev:
             UL.audit_v(db, "riadenie", dict(z, ok=False, kod="zmena-medzitym"), None)
             return {"ok": False, "chyba": "zmena-medzitym"}
         db.execute("DELETE FROM redirect_sprievodca")
@@ -1109,7 +1207,7 @@ async def redirect_nastav(p, subjekt, z, zle):
         zoznam = redirect_zoznam(sorted(nove))
         UL.audit_v(db, "riadenie", dict(z, ok=True, stary_sha=hash_z(stare), novy_sha=hash_z(nove), pocet=len(nove),
                                         hostitelia=sorted({urlparse(a).hostname for a in nove}), skuska="ok"), None)
-    return {"ok": True, "redirect": zoznam, "revizia": redirect_revizia(zoznam), "skuska": "ok"}
+    return {"ok": True, "redirect": zoznam, "revizia": redirect_revizia(zoznam, nove), "skuska": "ok"}
 
 
 async def riadenie_op(p, subjekt):
@@ -1171,12 +1269,14 @@ async def riadenie_op(p, subjekt):
     try:
         if op == "redirect_stav":
             with UL.citaj() as db:
-                zoznam = redirect_zoznam(redirect_sprievodca(db))
-            return {"ok": True, "redirect": zoznam, "revizia": redirect_revizia(zoznam)}
+                sprievodca = redirect_sprievodca(db)
+            zoznam = redirect_zoznam(sprievodca)
+            return {"ok": True, "redirect": zoznam, "revizia": redirect_revizia(zoznam, sprievodca)}
         if op == "redirect_nastav":
             return await redirect_nastav(p, subjekt, z, zle)
-        # verejny klient (bot grok-bot zvonku) potrebuje aspon jednu adresu navratu; bot B1 ju nepouziva
-        if (op in ("pripoj", "zaloz", "obnov") and p.get("verejny_klient") is True and p.get("typ") != TYP_B1
+        # verejny klient (bot zvonku) potrebuje aspon jednu adresu navratu; bot B1 ju nepouziva. Rychla kontrola pred
+        # jadrom (zaloz: identita v jadre nevznikne); zavazna kontrola je v zapisovej transakcii (_verejny_klient).
+        if (op in ("pripoj", "zaloz") and p.get("verejny_klient") is True and not (op == "zaloz" and p.get("typ") == TYP_B1)
                 and not redirect_povolene()):
             return zle("bot_redirect_missing")
         if op == "zaloz":
@@ -1332,7 +1432,8 @@ async def riadenie_op(p, subjekt):
                             gen_nova, t + platnost, t, json.dumps(dict(subjekt, uroven=d["level"]["name"])), r["id"], _sha(kanon(kod)),
                             t if b1 else None, "nexus-b1" if b1 else None))
                 db.execute("UPDATE pripojenia SET nahradene_cim = ? WHERE id = ?", (pid, r["id"]))
-                cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True and not b1 else None
+                # verejny klient podla poziadavky ALEBO podla obnovovaneho pripojenia (obnova ho neodoberie)
+                cid = _verejny_klient(db, pid) if (p.get("verejny_klient") is True or r["verejny_klient"]) and not b1 else None
                 if cid:
                     db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
                 if b1:
@@ -1395,21 +1496,26 @@ async def vlastnik_spojenie(reader, writer):
             pid = uid = gid = None
         subjekt = {"uid": uid, "gid": gid, "pid": pid}
         konzola = uid is not None and KONZOLA_UID is not None and uid == KONZOLA_UID
+        prvy = b""
+        if uid is not None and uid == os.getuid():
+            # Overenie pocuvania z grokbot-console-socket.py (ExecStartPost brany, uid brany): pripoji sa a bez dat
+            # zavrie. Len taketo prazdne spojenie (EOF pred prvym bajtom) sa zahodi bez auditu a bez odpovede, a to pred
+            # kazdym vetvenim (aj ked je uid brany v zozname vlastnika). Prvy bajt alebo 10 s = bezne spracovanie s auditom.
+            try:
+                prvy = await asyncio.wait_for(reader.read(1), 10)
+            except (asyncio.TimeoutError, OSError):
+                prvy = None
+            if prvy == b"":
+                return
         if uid is None or (uid not in VLASTNIK_UID and not konzola):
-            if uid == os.getuid():
-                # Overenie pocuvania z grokbot-console-socket.py (ExecStartPost brany, uid brany): pripoji sa a bez dat
-                # zavrie. Len taketo prazdne spojenie (EOF pred prvym bajtom) sa zahodi bez auditu a bez odpovede.
-                try:
-                    prvy = await asyncio.wait_for(reader.read(1), 10)
-                except (asyncio.TimeoutError, OSError):
-                    prvy = None
-                if prvy == b"":
-                    return
             UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "nepovolene-uid", "subjekt": subjekt})
             odp = {"ok": False, "chyba": "nepovolene-uid"}
+        elif prvy is None:
+            UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "zla-poziadavka", "subjekt": subjekt})
+            odp = {"ok": False, "chyba": "zla-poziadavka"}
         else:
             try:
-                riadok = await asyncio.wait_for(reader.readline(), 10)
+                riadok = prvy + (await asyncio.wait_for(reader.readline(), 10) if prvy != b"\n" else b"")
                 if len(riadok) > 16384:
                     raise ValueError
                 p = json.loads(riadok.decode("utf-8"))
@@ -1989,6 +2095,43 @@ def formular(hl, telo):
     return dict(pary)
 
 
+def _bez_duplicit(pary):
+    d = {}
+    for k, v in pary:
+        if k in d:
+            raise ValueError("duplicitny kluc")
+        d[k] = v
+    return d
+
+
+def surove_redirect(cesta, metoda, query, hl, telo, povolene):
+    """Presna zhoda POVODNYCH hodnot pred SDK (SDK ich normalizuje cez AnyUrl): redirect_uri z dotazu alebo formulara
+    /authorize a kazda polozka redirect_uris z tela /register musi byt bez upravy v zjednoteni env ∪ sprievodca.
+    None = v poriadku (alebo poziadavku odmietne SDK samo), inak kod pre audit."""
+    if cesta == "/authorize":
+        if metoda == "POST" and hl.get("content-type", "").split(";")[0].strip().lower() == "application/x-www-form-urlencoded":
+            if not telo.isascii():
+                return "redirect_tvar"
+            text = telo.decode("ascii")
+        else:
+            text = query.decode("latin-1")
+        hodnoty = [v for k, v in parse_qsl(text, keep_blank_values=True) if k == "redirect_uri"]
+        if len(hodnoty) > 1:
+            return "redirect_duplicitny"
+        if hodnoty and hodnoty[0] not in povolene:
+            return "redirect_presna_zhoda"
+        return None
+    if cesta == "/register" and metoda == "POST":
+        try:
+            d = json.loads(telo.decode("utf-8"), object_pairs_hook=_bez_duplicit)
+        except ValueError:
+            return "redirect_tvar"
+        uri = d.get("redirect_uris") if isinstance(d, dict) else None
+        if isinstance(uri, list) and any(not isinstance(u, str) or u not in povolene for u in uri):
+            return "redirect_presna_zhoda"
+    return None
+
+
 def adresa_klienta(scope, hl):
     """Priame spojenie; z hlavicky LEN ak priame spojenie je doveryhodna proxy: najpravejsia adresa, ktora nie je proxy."""
     priama = _ip(str((scope.get("client") or ["?"])[0]))
@@ -2241,6 +2384,14 @@ class Straz:
                 klient = f.get("client_id") or _klient_basic(a)
                 if not identita_id:
                     identita_id = OAUTH.identita_obnovovacieho(f.get("refresh_token"), klient)
+        if cesta in ("/authorize", "/register"):
+            kod_r = surove_redirect(cesta, scope.get("method"), scope.get("query_string", b""), hl, telo, redirect_povolene())
+            if kod_r:
+                udalost = "oauth-registracia" if cesta == "/register" else "oauth-autorizacia"
+                UL.audit(udalost, {"udalost": udalost, "ok": False, "kod": kod_r, "ip": ip, "pripojenie": r["id"]}, r["id"])
+                self._zly("pip:%s|%s" % (r["id"], ip), ip, r["id"], kod_r, t)
+                return await self._odpoved(send, 400, {"error": "invalid_redirect_uri" if cesta == "/register" else "invalid_request",
+                                                       "error_description": "redirect_uri not allowed"})
         if identita_id:
             if not self._limit("id:" + identita_id, t):
                 return await self._odpoved(send, 429, {"chyba": "limit"})

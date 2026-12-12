@@ -3,8 +3,10 @@
 """2001161: adresy navratu OAuth (env ∪ sprievodca) a vlastnicke operacie brany. Brana ako modul, jadro nahradene
 (povolenie list zapina/vypina skuska), ulozisko brany skutocne (SQLite). Spustenie ako root: python skuska_redirect.py
 
-Body: zjednotenie a zdroje, revizia, vstupy, zastarana revizia, skuska pred zapisom, autorizacia (variant A s poistkou),
-audit bez celych adries, bot_redirect_missing, prazdne spojenie od uid brany (6 pripadov), kontrola env pri starte."""
+Body: zjednotenie a zdroje, revizia, vstupy, zastarana revizia (pred skuskou aj v transakcii), skuska pred zapisom (presny
+dotaz, TokenHandler SDK), navrh kanonickeho tvaru, presna zhoda povodnych hodnot pred SDK, autorizacia (variant A s poistkou,
+typ uid), jeden parser zoznamu UID (brana = instalator), audit bez celych adries, bot_redirect_missing (aj v transakcii),
+prazdne spojenie od uid brany (aj v zozname vlastnika), kontrola env pri starte (povodne polozky)."""
 import asyncio
 import json
 import os
@@ -49,6 +51,16 @@ def env_kontrola(tmp):
         bod("E2", "neplatna adresa v env zastavi start (%s)" % zla.split("//")[1][:14], rc != 0 and "e.skuska" not in err.lower().replace("nexus_brana", ""), rc)
     rc, err = start(",".join("https://e%d.skuska.test/cb" % i for i in range(5)))
     bod("E3", "env s 5 platnymi adresami brana prijme", rc == 0, err[-300:])
+    for zla in ("https://e.skuska.test/cb, https://f.skuska.test/cb", "https://e.skuska.test/cb,", "https://e.skuska.test/cb,https://e.skuska.test/cb",
+                ",".join("https://e%d.skuska.test/cb" % (i % 5) for i in range(6))):
+        rc, err = start(zla)
+        bod("E4", "env: medzera, prazdna polozka alebo duplicita zastavi start (bez orezania)", rc != 0 and "e.skuska" not in err.replace("NEXUS", ""), rc)
+    rc, err = start("")
+    bod("E5", "prazdne env brana prijme (ziadna predvolena adresa)", rc == 0, err[-300:])
+    for zle_uid in ("root", "0,x", "1 0"):
+        r = subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, %r); import brana_boti" % BALIK],
+                           env=dict(prostredie(tmp, ""), NEXUS_BRANA_VLASTNIK_UID=zle_uid), capture_output=True, text=True, timeout=60)
+        bod("E6", "zly NEXUS_BRANA_VLASTNIK_UID zastavi start (%r)" % zle_uid, r.returncode != 0 and "NEXUS_BRANA_VLASTNIK_UID" in r.stderr, r.returncode)
 
 
 def main():
@@ -109,20 +121,76 @@ def main():
             ("V2", dict(redirect=[W1, "http://x.skuska.test/cb"]), {"ok": False, "chyba": "zly-redirect", "index": 1}),
             ("V3", dict(redirect=["https://x.skuska.test/cb#f"]), {"ok": False, "chyba": "zly-redirect", "index": 0}),
             ("V4", dict(redirect=[W1, W1]), {"ok": False, "chyba": "zly-redirect", "index": 1}),
-            ("V5", dict(redirect=["https://x.skuska.test"]), {"ok": False, "chyba": "zly-redirect", "index": 0}),
+            ("V5", dict(redirect=["https://x.skuska.test"]), {"ok": False, "chyba": "zly-redirect", "index": 0, "navrh": "https://x.skuska.test/"}),
             ("V6", dict(redirect="https://x.skuska.test/cb"), {"ok": False, "chyba": "zla-poziadavka"}),
             ("V7", dict(redirect=[W1], revizia="0" * 16), {"ok": False, "chyba": "zmena-medzitym"}),
             ("V8", dict(redirect=[W1], revizia=None), {"ok": False, "chyba": "zmena-medzitym"})):
         odp = op(dict({"op": "redirect_nastav", "za_uid": VLASTNIK, "revizia": rev}, **p))
         bod(kod, "vstup %s -> %s, ulozisko bez zmeny" % (kod, chyba["chyba"]), odp == chyba and sprievodca() == pred, odp)
     skutocna = B.redirect_skuska
-    B.redirect_skuska = lambda a, povolene: a != "https://zle.skuska.test/cb"
+
+    async def skuska_bez_zle(a, povolene):
+        return a != "https://zle.skuska.test/cb"
+    B.redirect_skuska = skuska_bez_zle
     odp = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1, "https://zle.skuska.test/cb"], "revizia": rev})
+    odp_stara = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1, "https://zle.skuska.test/cb"], "revizia": "0" * 16})
     B.redirect_skuska = skutocna
     bod("V9", "skuska pred zapisom neprejde -> skuska-neprela s indexom, nic sa nezapise",
         odp == {"ok": False, "chyba": "skuska-neprela", "index": 1} and sprievodca() == pred, odp)
+    bod("V9b", "stara revizia s adresou, ktora by skusku nepresla -> zmena-medzitym (revizia pred skuskou)",
+        odp_stara == {"ok": False, "chyba": "zmena-medzitym"} and sprievodca() == pred, odp_stara)
+    a_neuspech = [x for x in audity() if x.get("kod") == "skuska-neprela"][-1:]
+    bod("V9c", "audit neuspesnej skusky nesie stary_sha a novy_sha", a_neuspech and len(a_neuspech[0].get("stary_sha", "")) == 64
+        and len(a_neuspech[0].get("novy_sha", "")) == 64, a_neuspech)
+
+    async def skuska_so_zmenou(a, povolene):
+        # sobezna zmena sprievodcu pocas skusky: transakcia ju musi rozpoznat podla revizie
+        with B.UL.transakcia() as db:
+            db.execute("INSERT INTO redirect_sprievodca (adresa, zalozene) VALUES (?, ?)", ("https://sobezne.skuska.test/cb", time.time()))
+        return True
+    B.redirect_skuska = skuska_so_zmenou
+    odp = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1, "https://nova.skuska.test/cb"], "revizia": rev})
+    B.redirect_skuska = skutocna
+    bod("V9d", "sobezna zmena pocas skusky -> zmena-medzitym, nic z poziadavky sa nezapise",
+        odp == {"ok": False, "chyba": "zmena-medzitym"} and sprievodca() == sorted(pred + ["https://sobezne.skuska.test/cb"]), (odp, sprievodca()))
+    with B.UL.transakcia() as db:
+        db.execute("DELETE FROM redirect_sprievodca WHERE adresa = ?", ("https://sobezne.skuska.test/cb",))
+    sk = lambda a, p: asyncio.run(skutocna(a, p))
     bod("V10", "skuska (tie iste funkcie ako ostry tok): platna adresa s dotazom prejde, adresa mimo zoznamu nie",
-        skutocna(W2, {W2}) and not skutocna(W2, {W1}) and not skutocna(W1 + "?code=x", {W1 + "?code=x"}))
+        sk(W2, {W2}) and not sk(W2, {W1}) and not sk(W1 + "?code=x", {W1 + "?code=x"}), (sk(W2, {W2}), sk(W2, {W1})))
+    zvlastny = "https://w3.skuska.test/cb?a=%2F&b=x+y&c="
+    bod("V11", "skuska: povodny dotaz s kodovanim a prazdnou hodnotou sa musi zachovat presne", sk(zvlastny, {zvlastny})
+        == (B.construct_redirect_uri(zvlastny, code="k", state="s").startswith(zvlastny + "&")), sk(zvlastny, {zvlastny}))
+    st, telo = asyncio.run(B._skuska_token(*skuska_token_vstup(B, "zly")))
+    bod("V12", "ostry TokenHandler SDK v skuske: zly verifier -> 400 invalid_grant", (st, telo.get("error")) == (400, "invalid_grant"), (st, telo))
+    st, telo = asyncio.run(B._skuska_token(*skuska_token_vstup(B, "dobry")))
+    bod("V13", "ostry TokenHandler SDK v skuske: spravny verifier -> 200", st == 200, (st, telo))
+    for kod, zla, navrh in (("N1", "https://W1.skuska.test/oauth/callback", W1), ("N2", "https://w1.skuska.test:443/oauth/callback", W1),
+                            ("N3", "http://w1.skuska.test/cb", None)):
+        odp = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [zla], "revizia": rev})
+        bod(kod, "zly-redirect s navrhom kanonickeho tvaru len ak ho sam prijme (%s)" % zla.split("//")[1][:16],
+            odp == dict({"ok": False, "chyba": "zly-redirect", "index": 0}, **({"navrh": navrh} if navrh else {})), odp)
+    odp = op({"op": "redirect_nastav", "za_uid": VLASTNIK, "redirect": [W1, W1.replace("w1", "W1")], "revizia": rev})
+    bod("N4", "navrh sa nevracia pri duplicite a nikdy nie je v audite", "navrh" not in op({"op": "redirect_nastav", "za_uid": VLASTNIK,
+        "redirect": [W1, W1], "revizia": rev}) and "navrh" not in json.dumps(audity()) and W1.replace("w1", "W1") not in json.dumps(audity()), odp)
+
+    # ---- presna zhoda povodnych hodnot pred SDK (/register, /authorize) ----
+    pov = {W1, W2}
+    for kod, args, cak in (
+            ("R1", ("/authorize", "GET", b"redirect_uri=" + W1.encode(), {}, b""), None),
+            ("R2", ("/authorize", "GET", b"redirect_uri=https%3A%2F%2FW1.skuska.test%2Foauth%2Fcallback", {}, b""), "redirect_presna_zhoda"),
+            ("R3", ("/authorize", "GET", b"redirect_uri=https://w1.skuska.test:443/oauth/callback", {}, b""), "redirect_presna_zhoda"),
+            ("R4", ("/authorize", "GET", b"redirect_uri=%s&redirect_uri=%s" % (W1.encode(), W1.encode()), {}, b""), "redirect_duplicitny"),
+            ("R5", ("/authorize", "POST", b"", {"content-type": "application/x-www-form-urlencoded"},
+                    b"redirect_uri=https://w1.skuska.test/oauth/callback/"), "redirect_presna_zhoda"),
+            ("R6", ("/authorize", "GET", b"client_id=x", {}, b""), None),
+            ("R7", ("/register", "POST", b"", {}, json.dumps({"redirect_uris": [W1]}).encode()), None),
+            ("R8", ("/register", "POST", b"", {}, json.dumps({"redirect_uris": ["https://W1.skuska.test/oauth/callback"]}).encode()),
+             "redirect_presna_zhoda"),
+            ("R9", ("/register", "POST", b"", {}, b'{"redirect_uris": ["%s"], "redirect_uris": ["https://x.test/cb"]}' % W1.encode()),
+             "redirect_tvar")):
+        vys = B.surove_redirect(*args, pov)
+        bod(kod, "presna zhoda pred SDK: %s -> %s" % (args[0], cak), vys == cak, vys)
 
     # ---- autorizacia: len konzola, poistka vlastnika, jadro ----
     priamo = {"uid": 0, "gid": 0, "pid": 1}
@@ -187,13 +255,77 @@ def main():
     posledny = [x for x in audity() if x.get("udalost") == "oauth-registracia"][-1:]
     bod("P5", "/register na prazdnom zozname -> invalid_redirect_uri, audit redirect_nenastaveny",
         reg == "invalid_redirect_uri" and posledny and posledny[0].get("kod") == "redirect_nenastaveny", (reg, posledny))
+    # zavazna kontrola v zapisovej transakcii: verejny klient sa bez adresy nezalozi (ani obnovou, ani mimo rychlej kontroly)
+    with B.UL.transakcia() as db:
+        pocet_pred = db.execute("SELECT COUNT(*) FROM klienti").fetchone()[0] if tabulka(db, "klienti") else None
+    try:
+        with B.UL.transakcia() as db:
+            B._verejny_klient(db, "con_" + "1" * 16)
+        vk = "zalozene"
+    except B.ChybaBrany as e:
+        vk = e.kod
+    with B.UL.citaj() as db:
+        pocet_po = db.execute("SELECT COUNT(*) FROM klienti").fetchone()[0] if tabulka(db, "klienti") else None
+    bod("P6", "verejny klient bez adresy v transakcii -> bot_redirect_missing a ROLLBACK", vk == "bot_redirect_missing"
+        and pocet_pred == pocet_po, (vk, pocet_pred, pocet_po))
     B.REDIRECT_ENV = [ENV]
+
+    # ---- zoznam UID: jeden parser brany aj instalatora ----
+    sys.path.insert(0, os.path.join(os.path.dirname(BALIK), "foundation"))
+    import install_grokbot as G
+    pripady = ["", "0", "0,1000", " 0 , 1000 ", "0,,1000", "1000,0,1000", "\t7", "root", "1-2", "0x10", "١٢", "2147483648", "-1", "1 0"]
+    zhoda = []
+    for x in pripady:
+        vb = vg = None
+        try:
+            vb = B.uid_zoznam(x)
+        except ValueError:
+            vb = "chyba"
+        try:
+            vg = G.uid_zoznam(x)
+        except ValueError:
+            vg = "chyba"
+        zhoda.append(vb == vg)
+    bod("Z1", "uid_zoznam: brana a instalator rovnako pre %d pripadov (aj chybne tvary)" % len(pripady), all(zhoda), list(zip(pripady, zhoda)))
+    bod("Z2", "uid_zoznam: odmietne nie-ASCII cislice, viac ako 2^31-1 a medzeru v cisle",
+        all(_chyba(B.uid_zoznam, x) for x in ("١٢", "2147483648", "1 0", "-1")) and B.uid_zoznam(" 0 , 1000 ") == {0, 1000})
+    for kod, sub, nepov in (("Z3", {"uid": True}, True), ("Z4", {"uid": "4242"}, True), ("Z5", {"uid": 0}, True)):
+        B.VLASTNIK_UID_VYSLOVNE = {0, 1, VLASTNIK}
+        odp = op({"op": "redirect_nastav", "za_uid": sub["uid"], "redirect": [], "revizia": rev}, dict(konzola, uid=sub["uid"]))
+        B.VLASTNIK_UID_VYSLOVNE = vyslovne
+        bod(kod, "uid vlastnika musi byt kladne int (nie bool, text ani 0): %r" % (sub["uid"],), odp == {"ok": False, "chyba": "nepovolene-uid"}, odp)
 
     # ---- prazdne spojenie na riadiacom sockete ----
     asyncio.run(prazdne_spojenie(B, tmp, audity))
     env_kontrola(tmp)
     print("VYSLEDOK %d OK, %d ZLE" % (POCTY["OK"], POCTY["ZLE"]), flush=True)
     sys.exit(1 if POCTY["ZLE"] else 0)
+
+
+def _chyba(f, x):
+    try:
+        f(x)
+    except ValueError:
+        return True
+    return False
+
+
+def tabulka(db, meno):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (meno,)).fetchone() is not None
+
+
+def skuska_token_vstup(B, druh):
+    """Poskytovatel a formular pre _skuska_token (ten isty TokenHandler SDK ako /token)."""
+    import secrets as _s
+    verifier = _s.token_urlsafe(48)
+    info = B.OAuthClientInformationFull(client_id="nxc_skuska", redirect_uris=[W1], token_endpoint_auth_method="none",
+                                        grant_types=["authorization_code"], response_types=["code"])
+    kod = B.AuthorizationCode(code="k" * 40, scopes=["mcp"], expires_at=time.time() + 60, client_id="nxc_skuska",
+                              code_challenge=B.pkce_s256(verifier), redirect_uri=W1, redirect_uri_provided_explicitly=True,
+                              resource=B.ZDROJ)
+    form = {"grant_type": "authorization_code", "code": "k" * 40, "redirect_uri": W1, "client_id": "nxc_skuska",
+            "code_verifier": verifier if druh == "dobry" else verifier + "x"}
+    return B._SkuskaPoskytovatel(info, kod), form
 
 
 def klient(cesta, rezim):
@@ -250,6 +382,18 @@ async def prazdne_spojenie(B, tmp, audity):
                                 user=INY, group=65534, extra_groups=[], check=True, timeout=30)
         await pockaj()
         bod(kod, popis, pocet() == n + rozdiel, (n, pocet()))
+    # uid brany v zozname vlastnika (predvolene pri nenastavenom NEXUS_BRANA_VLASTNIK_UID): prazdne spojenie stale bez auditu
+    stare_vl = B.VLASTNIK_UID
+    B.VLASTNIK_UID = stare_vl | {os.getuid()}
+    vsetky = lambda: len(audity())
+    n = vsetky()
+    await spoj()
+    await pockaj()
+    bod("S6", "uid brany v zozname vlastnika, spojenie bez dat -> ziadny zaznam", vsetky() == n, (n, vsetky()))
+    odp = await spoj(b'{"op":"redirect_stav"}\n', 15)
+    await pockaj()
+    bod("S7", "uid brany v zozname vlastnika s poziadavkou -> spracuje sa (prvy bajt sa nestrati)", b'"ok": true' in odp or b'"ok":true' in odp, odp)
+    B.VLASTNIK_UID = stare_vl
     server.close()
 
 
