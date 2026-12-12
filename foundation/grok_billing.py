@@ -5,10 +5,12 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING
 import json
 import os
+import re
 import select
 import signal
 import subprocess
 import time
+import unicodedata
 
 import grok_native as grok
 
@@ -131,6 +133,20 @@ def billing_details(result, now):
     return out
 
 
+def _registration(info):
+    """Project the personal principal from the pinned CLI's metadata-only auth/info."""
+    if info.get("methodId") != "cached_token" or info.get("principalType") != "User":
+        return None
+    subject, email = info.get("principalId"), info.get("email")
+    if not isinstance(subject, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", subject):
+        return None
+    if (not isinstance(email, str) or not 1 <= len(email) <= 128 or email.count("@") != 1
+            or any(c.isspace() or unicodedata.category(c).startswith("C") or c in '<>"' for c in email)
+            or not all(email.split("@"))):
+        return None
+    return (subject, email)
+
+
 def read(home, *, with_details=False):
     deadline = time.monotonic() + 20
     with subprocess.Popen([str(grok.BINARY), "agent", "--no-leader", "stdio"], cwd=home,
@@ -150,7 +166,19 @@ def read(home, *, with_details=False):
                 window = included_window(result, now)
             except (ValueError, OverflowError, OSError):
                 window = None
-            return window, billing_details(result, now)
+            details = billing_details(result, now)
+            if isinstance(result.get("config"), dict):
+                # auth/info may expose a cached or expired profile by itself. Use it
+                # only after the same ACP process returned authenticated billing.
+                try:
+                    info = _request(process, buffer, 3, "_x.ai/auth/info", {},
+                                    min(deadline, time.monotonic() + 1.0))
+                    registration = _registration(info)
+                    if registration is not None:
+                        details["registration"] = registration
+                except (OSError, EOFError, ValueError):
+                    pass  # An optional identity read cannot invalidate the quota.
+            return window, details
         finally:
             try:
                 os.killpg(process.pid, signal.SIGKILL)

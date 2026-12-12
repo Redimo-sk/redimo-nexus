@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Offline xAI source tests. The ACP peer below only accepts the two metadata methods."""
+"""Offline xAI source tests. The ACP peer below only accepts the registered metadata methods."""
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -23,8 +23,8 @@ for line in sys.stdin:
     frame=json.loads(line)
     name=frame['method']
     with (home/'calls').open('a') as calls: calls.write(name+'\\n')
-    assert name in ('initialize','_x.ai/billing')
-    body={'protocolVersion':1} if name=='initialize' else json.loads((home/'fixture').read_text())
+    assert name in ('initialize','_x.ai/billing','_x.ai/auth/info')
+    body={'protocolVersion':1} if name=='initialize' else (json.loads((home/'fixture').read_text()) if name=='_x.ai/billing' else {})
     print(json.dumps({'jsonrpc':'2.0','id':frame['id'],'result':body}),flush=True)
 """
 
@@ -66,12 +66,12 @@ class Source(unittest.TestCase):
             self.assertEqual((x['status'],x['source']),('observed','grok_acp_billing'))
             self.assertEqual(x['windows'],[dict(kind='credits',used_pct=expected,
                 resets_at=int(datetime.fromisoformat(self.end).timestamp()),source='device_app')])
-            self.assertEqual(self.calls(account),['initialize','_x.ai/billing'])
+            self.assertEqual(self.calls(account),['initialize','_x.ai/billing','_x.ai/auth/info'])
         mismatch=self.collect(b,a,12)
         api=self.collect(b,b,13,'api')
         self.assertEqual((mismatch['status'],mismatch['observed_at'],mismatch['windows']),('unavailable',None,[]))
         self.assertEqual((api['status'],api['observed_at'],api['windows']),('unsupported',None,[]))
-        self.assertEqual(self.calls(b),['initialize','_x.ai/billing'])
+        self.assertEqual(self.calls(b),['initialize','_x.ai/billing','_x.ai/auth/info'])
 
     def test_no_pool_or_balance_inference(self):
         for i,config in enumerate((dict(prepaidBalance={'val':1000},currentPeriod=self.period),

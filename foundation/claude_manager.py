@@ -171,7 +171,7 @@ def _stop(process):
 
 
 def _sign_in(profile, *, binding=False):
-    """Ask the unmodified application. The sign-in notice uses only the login flag and expiry."""
+    """Ask the unmodified application. Binding checks can also return the verified subscription type."""
     if getattr(profile,'connection',None) and not binding and disconnected(profile):
         return 'idle', None
     if not profile.usable():
@@ -208,7 +208,8 @@ def _sign_in(profile, *, binding=False):
             return (None if binding else 'unverified'), None
     if binding:
         import claude_manager_scope
-        return (claude_manager_scope.account_pin(report) if process.returncode == 0 else None), None
+        pin = claude_manager_scope.account_pin(report) if process.returncode == 0 else None
+        return pin, (report.get('subscriptionType') if pin else None)
     ends = report.get('loginExpiresAt')
     if not isinstance(ends, str) or not INSTANT.fullmatch(ends):
         return 'ready', None
@@ -459,11 +460,18 @@ def _quota_view_locked(profile,cid):
         _usage_notice(os.getuid(),cid,True).unlink(missing_ok=True)
         if not claude_native.installed() or not profile.usable() or disconnected(profile):return 1
         doc=seats.lease(cid,stored=True);binding=seats.usage_binding(doc)
-        if _sign_in(profile,binding=True)[0]!=doc['account_pin']:return 1
-        rows=_panel_screen(profile)
-        if (not rows or disconnected(profile) or _sign_in(profile,binding=True)[0]!=doc['account_pin']
-                or seats.usage_binding(seats.lease(cid,stored=True))!=binding):return 1
-        return _usage_write(cid,dict(at=int(time.time()),binding=binding,evidence=uuid.uuid4().hex,rows=rows),True)
+        identity, plan = _sign_in(profile, binding=True)
+        if identity != doc['account_pin']:return 1
+        rows = _panel_screen(profile)
+        if disconnected(profile):return 1
+        current_identity, current_plan = _sign_in(profile, binding=True)
+        if (disconnected(profile) or current_identity != identity
+                or seats.usage_binding(seats.lease(cid, stored=True)) != binding):return 1
+        receipt = dict(at=int(time.time()), binding=binding, evidence=uuid.uuid4().hex, rows=rows)
+        if plan == current_plan and seats.subscription_plan_name(plan):
+            receipt['subscription_type'] = plan
+        if not rows and 'subscription_type' not in receipt:return 1
+        return _usage_write(cid, receipt, True)
     except (OSError,ValueError,TypeError,KeyError,ProfileError,seats.Unavailable,subprocess.SubprocessError):
         return 1
 

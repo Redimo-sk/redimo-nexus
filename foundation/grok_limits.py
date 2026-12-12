@@ -7,12 +7,13 @@ database/contract errors discard the previous snapshot. No provider, key or cach
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 
 # Both views are already restricted to the owner. One statement observes one binding.
 _QUERY = """
-SELECT s.connection_id, s.access_mode, s.access_method, s.identity_ok, s.authenticated,
+SELECT (SELECT instance_uuid FROM instance_identity WHERE singleton=1) AS instance_uuid,
+       s.connection_id, s.access_mode, s.access_method, s.identity_ok, s.authenticated,
        s.evidence, s.bound_at, s.fresh_seconds, s.measured_at, UTC_TIMESTAMP(3) AS now_utc,
        w.bound_evidence, w.source, w.window_absent, w.error_code, w.used_pct,
        w.remaining_amount, w.measured_at AS window_at, w.resets_at
@@ -74,7 +75,7 @@ def _milliseconds(utc):
     return (utc - epoch) // timedelta(milliseconds=1)
 
 
-def _v2(service, row, duplicate):
+def _v2(service, row, duplicate, include_registration):
     """Enrich only the matching committed observation. This path does no provider I/O."""
     stamp, now, since, ttl = (row[k] for k in ('measured_at', 'now_utc', 'bound_at', 'fresh_seconds'))
     current = (not duplicate and row['identity_ok'] == 1
@@ -118,7 +119,14 @@ def _v2(service, row, duplicate):
     for k, label in (('unified','Zjednotené účtovanie'),('on_demand_enabled','Čerpanie nad rámec plánu povolené')):
         if k in d:
             fact(k, label, d[k], secondary=True)
-    if facts or 'plan' in d:
+    account = None
+    if include_registration and 'registration' in d and row.get('instance_uuid'):
+        subject, email = d['registration']
+        # The installation UUID namespaces a provider-issued personal subject.
+        # Neither the displayed email nor a connection generation defines the ID.
+        instance = UUID(str(row['instance_uuid']))
+        account = {'id': str(uuid5(instance, 'grok-build:user:' + subject)), 'label': email}
+    if facts or 'plan' in d or account is not None:
         end = min(until, epoch + timedelta(milliseconds=d['end_ms'])) if period else until
         ctx = dict(connection_id=cid, evidence_ref=ref, source_label='Grok Build ACP',
                    measured_at=_utc(stamp), valid_until=_utc(end))
@@ -126,6 +134,8 @@ def _v2(service, row, duplicate):
             ctx['facts'] = facts
         if 'plan' in d:
             ctx['plan'] = {'name': d['plan']}
+        if account is not None:
+            ctx['registration_account'] = account
         service['context'] = ctx
     return service
 
@@ -146,7 +156,7 @@ def read_service(cursor, thread_id, connection_id, *, version=1):
     return _service(cursor.fetchall(), connection_id, version)
 
 
-def _service(rows, connection_id, version):
+def _service(rows, connection_id, version, *, include_registration=False):
     if not rows:
         return None
     methods = {(r['access_mode'], r['access_method']) for r in rows}
@@ -165,13 +175,14 @@ def _service(rows, connection_id, version):
               dict(window_id='service', label='Kvóta služby', status='unknown', reason='ambiguous_profile'))
     output = dict(provider_id='grok', connection_id=connection_id, connection_label=connection_id,
                   service_id=service, service_label=label, access_mode=mode, windows=[window])
-    return _v2(output, rows[0], len(rows) != 1) if version == 2 else output
+    return _v2(output, rows[0], len(rows) != 1, include_registration) if version == 2 else output
 
-def studio_services(cursor):
+def studio_services(cursor, *, include_registration=False):
     """Return only this provider's selected services, from the authorized owner cursor.
 
     The overview has no client-supplied thread or connection. The owner views and
     readiness_selected determine membership in the same statement as the windows.
+    Owner projections supporting the private registration label may opt in.
     Caller builds a new provider_limits.services list for every response; no fallback,
     provider request, secret resolution, or previous response is used here.
     """
@@ -190,7 +201,7 @@ def studio_services(cursor):
         groups.setdefault(cid, []).append(row)
     result = []
     for cid, rows in groups.items():
-        service = _service(rows, cid, 2)
+        service = _service(rows, cid, 2, include_registration=include_registration)
         if service is not None:
             result.append(service)
     return result

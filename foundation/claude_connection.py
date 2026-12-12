@@ -261,6 +261,12 @@ def usage_panel(text):
     return {k:v for k,v in rows.items() if v and k not in duplicates}
 
 
+def subscription_plan_name(value):
+    if not isinstance(value, str):
+        return None
+    return {'pro':'Pro', 'max':'Max', 'team':'Team', 'enterprise':'Enterprise'}.get(value)
+
+
 def quota_service_v2(cid,label,state,doc,sample,panel,now):
     from datetime import datetime,timezone
     def iso(t):return datetime.fromtimestamp(t,timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -308,8 +314,11 @@ def quota_service_v2(cid,label,state,doc,sample,panel,now):
     manual=panel['rows'].get('manual')
     if type(manual) is dict and type(manual.get('available')) is int and 0<=manual['available']<=999:
         context['resets']={'available':manual['available']}
+    plan = subscription_plan_name(panel.get('subscription_type'))
+    if plan:
+        context['plan'] = {'name': plan}
     if facts:context['facts']=facts
-    if facts or 'resets' in context or any(w.get('scope',{}).get('evidence_ref')==panel['evidence'] for w in rows.values()):row['context']=context
+    if facts or 'resets' in context or plan or any(w.get('scope',{}).get('evidence_ref')==panel['evidence'] for w in rows.values()):row['context']=context
     if rows:row['windows']=list(rows.values())
     return row
 

@@ -2,6 +2,8 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
 """Read local operations, index evidence and provider limits under the paired owner role."""
 from collections import Counter
+from datetime import timedelta
+import re
 import json
 
 import grok_limits
@@ -10,14 +12,29 @@ from provider_limits_schema import valid_service
 from terminal_access import claude_quota_status, claude_roster
 
 
-def _scope(cur, thread):
+def _scope(cur, thread, agent_rows=None):
     cur.execute("""SELECT DISTINCT g.provider_key, g.connection_id, g.generation, g.seat_id,
-                          s.agent_key, s.access_mode, s.access_method, s.identity_ok, s.api_allowed
+                          s.agent_key, s.access_mode, s.access_method, s.identity_ok, s.api_allowed,
+                          s.agent_id, s.display_name, s.bound_at, s.measured_at, s.received_at, s.authenticated,
+                          s.fresh_seconds, UTC_TIMESTAMP(3) AS now_utc,
+                          c.id AS calendar_id, c.plan_name, c.manual_event, c.status_checked_at,
+                          c.price_amount, c.currency, c.renews_at, c.cadence, c.evidence_level
                    FROM owner_limits_scope g
                    JOIN owner_readiness_scope s ON s.connection_id=g.connection_id
                         AND s.seat_id=g.seat_id AND s.provider_key=g.provider_key
+                   LEFT JOIN owner_calendar_agents m ON m.agent_key=s.agent_key
+                        AND s.access_mode='subscription' AND s.identity_ok=1 AND s.authenticated=1
+                   LEFT JOIN owner_calendar_subscriptions c ON c.id=m.subscription_id
+                        AND c.provider_key=s.provider_key
                    WHERE s.thread_id=%s""", (thread,))
-    return {(row["provider_key"], row["connection_id"]): row for row in cur.fetchall()}
+    scope = {}
+    for row in cur.fetchall():
+        if agent_rows is not None:
+            agent_rows.append(row)
+        scope[row["provider_key"], row["connection_id"]] = {
+            k: row[k] for k in ("provider_key", "connection_id", "generation", "seat_id", "agent_key",
+                                "access_mode", "access_method", "identity_ok", "api_allowed")}
+    return scope
 
 
 def _claude_services(uid, scope):
@@ -59,7 +76,69 @@ def _meta_services(scope, thread, resolver):
     return meta_bridge.owner_limits_v3(selection, current_link)["services"]
 
 
-def _provider_limits(cur, thread, scope, uid, meta_resolver):
+def _calendar(row, service):
+    """The owner calendar records renewals, never promises a debit."""
+    if row["access_mode"] != "subscription" or not row.get("calendar_id"):
+        return None
+    now, renewal = row["now_utc"], row["renews_at"]
+    if not renewal or renewal < now.date():
+        return None
+    if row["manual_event"] is None:
+        checked = row["status_checked_at"]
+        if (row["evidence_level"] not in ("provider_live", "document")
+                or not checked or not row["bound_at"] <= checked <= now):
+            return None
+    plan = service.get("context", {}).get("plan", {})
+    if plan.get("name") and plan["name"] != row["plan_name"]:
+        return None
+    if plan.get("renews_at") and plan["renews_at"][:10] != renewal.isoformat():
+        return None
+    item = {"renews_at": renewal.isoformat()}
+    if row["price_amount"] is not None and row["price_amount"] >= 0 and row["currency"]:
+        item.update(amount=float(row["price_amount"]), currency=row["currency"],
+                    period={"monthly": "P1M", "annual": "P1Y"}.get(row["cadence"]))
+    return item
+
+
+def _agent_records(rows, services):
+    records = []
+    matches = Counter((r["provider_key"], r["connection_id"], r["agent_key"]) for r in rows)
+    for row in rows:
+        if not row.get("identity_ok") or not row.get("authenticated"):
+            continue
+        if row["access_mode"] == "api" and not row["api_allowed"]:
+            continue
+        measured, received = row["measured_at"], row["received_at"]
+        if not measured or not received or not row["bound_at"] or not row["fresh_seconds"]:
+            continue
+        until = min(measured, received) + timedelta(seconds=row["fresh_seconds"])
+        if not row["bound_at"] <= measured <= received <= row["now_utc"] < until:
+            continue
+        agent, label = row["agent_key"], row["display_name"]
+        if not isinstance(agent, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}", agent):
+            continue
+        if not isinstance(label, str) or not label.strip() or "@" in label or len(label) > 128:
+            continue
+        for service in services:
+            if (service["provider_id"] != row["provider_key"]
+                    or service["connection_id"] != row["connection_id"]
+                    or service["access_mode"] != row["access_mode"]
+                    or service["generation"] != row["generation"]
+                    or service["connection_state"] != "connected"):
+                continue
+            records.append(dict(provider_id=service["provider_id"], service_id=service["service_id"],
+                                connection_id=row["connection_id"], generation=row["generation"],
+                                access_mode=row["access_mode"], agent_id=agent, agent_label=label,
+                                measured_at=measured.isoformat(timespec="milliseconds")+"Z",
+                                valid_until=until.isoformat(timespec="milliseconds")+"Z"))
+            if matches[row["provider_key"], row["connection_id"], agent] == 1:
+                calendar = _calendar(row, service)
+                if calendar:
+                    records[-1]["calendar"] = calendar
+    return records
+
+
+def _provider_limits(cur, thread, scope, uid, meta_resolver, agent_rows=None):
     producers = (
         ("grok", lambda: grok_limits.studio_services(cur)),
         ("meta", lambda: _meta_services(scope, thread, meta_resolver)),
@@ -76,7 +155,7 @@ def _provider_limits(cur, thread, scope, uid, meta_resolver):
 
     if require_active_owner(cur) != thread:
         raise InactiveOwner()
-    current = _scope(cur, thread)
+    current = _scope(cur, thread, agent_rows)
     services = []
     for provider, service in readings:
         if not isinstance(service, dict) or service.get("provider_id") != provider:

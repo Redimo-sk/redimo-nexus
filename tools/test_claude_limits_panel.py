@@ -71,6 +71,26 @@ class Panel(unittest.TestCase):
                     self.assertEqual(cm._quota_view(profile),1);writer.assert_not_called()
                 with patch.object(seats,'lease',return_value=doc(A)):
                     self.assertEqual(cm._quota_view(profile),0);self.assertEqual(writer.call_args.args[0],A)
+    def test_verified_plan_uses_selected_profile_and_current_binding(self):
+        with tempfile.TemporaryDirectory() as d:
+            profile = SimpleNamespace(connection=A, root=Path(d), usable=lambda: True)
+            with patch.object(cm, 'REPORTS', Path(d)), patch.object(cm.claude_native, 'installed', return_value=True), \
+                    patch.object(cm, 'disconnected', return_value=False), patch.object(seats, 'lease', return_value=doc(A)), \
+                    patch.object(cm, '_sign_in', side_effect=[('d'*64, 'max'), ('d'*64, 'max')]), \
+                    patch.object(cm, '_panel_screen', return_value={}), patch.object(cm.time, 'time', return_value=NOW), \
+                    patch.object(cm, '_usage_write', return_value=0) as writer:
+                self.assertEqual(cm._quota_view(profile), 0)
+                cid, receipt, panel = writer.call_args.args
+                self.assertEqual((cid, panel), (A, True))
+                self.assertEqual(set(receipt), {'at', 'binding', 'evidence', 'rows', 'subscription_type'})
+                project_plan = lambda r, lease=doc(A), now=NOW: seats.quota_service_v2(
+                    A, 'Demo', 'ready', lease, None, r, now).get('context', {}).get('plan')
+                self.assertEqual(project_plan(receipt), {'name': 'Max'})
+                self.assertIsNone(project_plan(receipt, doc(A) | {'vault_version': 9}))
+                self.assertIsNone(project_plan(receipt, now=NOW+60))
+                self.assertIsNone(project_plan(receipt | {'subscription_type': 'unknown'}))
+                self.assertNotIn('context', seats.quota_service_v2(B, 'Other', 'ready', doc(B), None, receipt, NOW))
+
     def test_tmux_source_only_fixed_argv(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);exe=p/'synthetic-cli';fixture=p/'stateless-screen'

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 
-import {serviceKey, validateLimits, displayWindow, subscriptionView, planObservation, billingView, isBillingFact} from './provider-limits-model.js';
+import {serviceKey, validateLimits, displayWindow, subscriptionView, planObservation, billingView, isBillingFact, subscriptionPrice, signedInAgents, dateEnd} from './provider-limits-model.js';
 import {providerLimitGuide,readoutHelp,isReadoutFact} from './provider-limits-guides.js';
 import {messages} from './provider-limits-messages.js';
 
@@ -32,7 +32,7 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
   head.append(title,count); const status=node('span','nx-limits-sr');status.setAttribute('role','status');
   const tip=node('div','nx-limits-tip');tip.id='nx-limits-tip-'+(++nextTip);tip.setAttribute('role','tooltip');tip.hidden=true;
   section.append(head,grid,status,tip);host.replaceChildren(section);
-  let snapshot=null,timer,dead=false,anchor=null,pinned=false,restore=false,leaveTimer,lastPoint,dismissedPoint;
+  let snapshot=null,agentRecords=[],timer,dead=false,anchor=null,pinned=false,restore=false,leaveTimer,lastPoint,dismissedPoint;
   const texts=new WeakMap();
   function place(){
     if(!anchor||tip.hidden)return;
@@ -84,7 +84,7 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
     const opened=new Set(Array.from(grid.querySelectorAll('details[open]'),e=>e.dataset.detailKey));
     hide();restore=true;
     const fragment=doc.createDocumentFragment(), now=clock();const projected=subscriptionView(snapshot,now);let next=projected.next,num=0;const serviceIds=new Set(),providerIds=new Set();
-    function addBilling(part,c,key){
+    function addBilling(part,c,key,calendar){
       const b=billingView(c,now),row=node('div','nx-limits-billing');
       row.append(node('span','nx-limits-hint',t.nextCharge+' · '));
       if(b.kind==='scheduled'){
@@ -92,6 +92,20 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
         const short=b.day?stamp(b.at):stamp(b.at,true)+' '+timeOfDay.format(new Date(b.at));
         row.append(inspect(key,'nx-limits-date',short,[t.nextCharge,stamp(b.at),t.measured+' · '+stamp(c.measured_at)]));
       }else row.append(node('span','',t[({unknown:'billingUnknown',active_unknown:'billingDateUnknown',none:'noSubscription',not_scheduled:'noNextCharge'})[b.kind]]));
+      const direct = subscriptionPrice(c, now);
+      const price = direct || calendar?.price;
+      if (price) {
+        const money = new Intl.NumberFormat(lang, {
+          style: 'currency', currency: price.currency, currencyDisplay: 'code',
+          ...(price.amount > 0 && price.amount < 1e-10 ? {maximumSignificantDigits: 15} : {maximumFractionDigits: 12})
+        }).format(price.amount);
+        const duration = price.period ? ' / ' + t[price.period] : '';
+        const item = node('span', 'nx-limits-price', money + duration);
+        item.prepend(node('span', 'nx-limits-hint', (direct ? t.price : t.calendarPrice) + ' · '));
+        part.append(item);
+      } else if (['scheduled', 'not_scheduled', 'active_unknown'].includes(b.kind)) {
+        part.append(node('span', 'nx-limits-price nx-limits-hint', t.price + ' · ' + t.billingUnknown));
+      }
       part.append(row);
     }
     function addResets(facts,r,buttonKey){
@@ -117,12 +131,14 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
       for(const item of group?.services||[s]){serviceIds.add(serviceKey(item));providerIds.add(item.provider_id);}
       const sk=(...parts)=>JSON.stringify([key,...parts]);
       const endRaw=s.context?.plan?.ends_at;
-      const planEnd=endRaw && endRaw.length>10?Date.parse(endRaw):Infinity;
-      let ctx=s.context;
-      if(ctx){
-        const expiry=Date.parse(ctx.valid_until),obs=Date.parse(ctx.measured_at);
-        if(!Number.isFinite(now)||now<obs||now>=expiry||now>=planEnd)ctx=null;else next=Math.min(next,expiry,planEnd);
-      }
+      const planEnd=dateEnd(endRaw);
+      const context=s.context;
+      const observedAt=Date.parse(context?.measured_at), validUntil=Date.parse(context?.valid_until);
+      const currentContext=now>=observedAt && now<validUntil ? context : null;
+      if(currentContext)next=Math.min(next,validUntil);
+      const registration=group?.g.registration_account ?? currentContext?.registration_account;
+      const ctx=now<planEnd ? currentContext : null;
+      if(ctx)next=Math.min(next,planEnd);
       const windows=[];
       for(const w of s.windows){
         if(now>=planEnd && Date.parse(w.measured_at)<planEnd)continue;
@@ -144,9 +160,18 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
       const byline=node('div','nx-limits-byline',names.join(' · '));header.append(left);
       if(ctx?.state){const badge=node('span','nx-limits-state',t[({ok:'healthy',near_limit:'nearLimit',exhausted:'exhaustedState',reauthorize:'reauthorize',limited:'limited'})[ctx.state]]);
         badge.dataset.state=ctx.state;header.append(badge);}
-      card.append(header,byline);
-      const registration=group?.g.registration_account||ctx?.registration_account;
-      if(registration){const reg=node('div','nx-limits-account');reg.append(node('span','nx-limits-hint',t.regAccount+' · '),node('span','',registration.label));card.append(reg);}
+      const accountRow=node('div','nx-limits-account');
+      accountRow.append(node('span','nx-limits-hint',t.regAccount+' · '),
+        node('span',registration?'':'nx-limits-hint',registration?.label ?? t.registrationUnverified));
+      card.append(header,accountRow);
+      const online = signedInAgents(group?.services || [s], agentRecords, now);
+      next = Math.min(next, online.next);
+      const roster = node('div', 'nx-limits-agents');
+      roster.append(node('span', 'nx-limits-hint', t.signedIn + ' · '),
+        node('span', online.names.length ? '' : 'nx-limits-hint', online.names.join(', ') || t.unverifiedAgents));
+      const access = node('div', 'nx-limits-access');
+      access.append(byline, roster);
+      card.append(access);
       if(group&&!windows.length)card.append(node('span','nx-limits-hint nx-limits-no-common',t.noCommon));
       if(windows.length){
         const list=node('ul','nx-limits-windows');
@@ -192,13 +217,20 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
           if(link){link.href=guide.href;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';link.dataset.inspectKey=sk('guide');if(help.location)line.append(doc.createTextNode(' · '));line.append(link);}
           if(help.role)line.append(node('span','nx-limits-hint',' · '+help.role));card.append(line);}
       }
-      addBilling(card,billingContext,sk('billing'));
+      const calendar = !group && !billingContext?.facts?.some(f=>f.id==='nexus.billing.status' && f.value!=='active') ? online.calendar : null;
+      addBilling(card,billingContext,sk('billing'),calendar);
       const facts=node('div','nx-limits-facts'),p=ctx?.plan;
       if(p)for(const [field,k] of [['renews_at','planRenew'],['ends_at','planEnd'],['started_at','planStart'],['changed_at','planChange']]){
         if(!p[field])continue;
+        if(field==='renews_at'){
+          if(now>=dateEnd(p[field]))continue;
+          next=Math.min(next,dateEnd(p[field]));
+        }
         const desc=field==='changed_at'&&p.previous_name?p.previous_name+' → '+p.name+' · ':'';
         facts.append(inspect(sk('plan',field),'nx-limits-date',t[k]+' '+desc+stamp(p[field],true),[t[k],desc+stamp(p[field])]));
       }
+      if(calendar && !p?.renews_at)facts.append(inspect(sk('calendar'),'nx-limits-date',
+        t.calendarRenew+' '+stamp(calendar.renews_at,true),[t.calendarRenew,stamp(calendar.renews_at)]));
       if(ctx?.resets)addResets(facts,ctx.resets,sk('grants'));
       for(const f of ctx?.facts||[])if(!f.secondary&&(!isBillingFact(f)&&!isReadoutFact(f)))info(facts,f.label,factValue(f));
       if(facts.childElementCount)card.append(facts);
@@ -219,7 +251,8 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
         const detail=node('details','nx-limits-members');detail.dataset.detailKey=sk('members');detail.open=opened.has(detail.dataset.detailKey);
         const agents=new Map();
         for(const entry of group.members){const id=entry.m.agent_id;if(!agents.has(id))agents.set(id,[]);agents.get(id).push(entry);}
-        const summary=node('summary','',t.agentUsage+' ('+agents.size+')');summary.dataset.inspectKey=sk('agents');detail.append(summary);
+        const memberNames = [...agents.values()].map(entries => entries[0].m.agent_label);
+        const summary=node('summary','',t.agentUsage+' ('+agents.size+') · '+memberNames.join(', '));summary.dataset.inspectKey=sk('agents');detail.append(summary);
         for(const entries of agents.values()){
           const part=node('section','nx-limits-member');part.append(node('h4','',entries[0].m.agent_label));
           for(const {s:source,usage} of entries){
@@ -240,13 +273,16 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
             if(w.resets_at||w.retry_at){const at=w.resets_at||w.retry_at,what=w.retry_at?t.retry:t.nextReset;line.append(inspect(sk('local',serviceKey(source),w.window_id),'nx-limits-date',what+' '+rel(Date.parse(at)-now),[what,stamp(at)]));}
             part.append(line);}
           const src=source.context,copied=group.g.summary_from && serviceKey(group.g.summary_from)===serviceKey(source)?group.g.summary_fields||[]:[];
-          const end=src?.plan?.ends_at,expiry=Math.min(src?Date.parse(src.valid_until):0,end?.length>10?Date.parse(end):Infinity);
+          const end=src?.plan?.ends_at,expiry=Math.min(src?Date.parse(src.valid_until):0,dateEnd(end));
           if(src && now>=Date.parse(src.measured_at) && now<expiry){
             next=Math.min(next,expiry);
             if(src.plan&&!copied.includes('plan')){
               if(src.plan.name)info(part,t.subscription,src.plan.name);
               for(const [k,c] of [['renews_at','planRenew'],['ends_at','planEnd'],['started_at','planStart'],['changed_at','planChange']])
-                if(src.plan[k])info(part,t[c],stamp(src.plan[k]));
+                if(src.plan[k] && (k!=='renews_at'||now<dateEnd(src.plan[k]))){
+                  if(k==='renews_at')next=Math.min(next,dateEnd(src.plan[k]));
+                  info(part,t[c],stamp(src.plan[k]));
+                }
             }
             if(src.state&&!copied.includes('state'))part.append(node('span','nx-limits-hint',t[({ok:'healthy',near_limit:'nearLimit',exhausted:'exhaustedState',reauthorize:'reauthorize',limited:'limited'})[src.state]]));
             if(src.resets&&!copied.includes('resets'))addResets(part,src.resets,sk('local-grant',serviceKey(source)));
@@ -272,9 +308,17 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
     if(Number.isFinite(next)){next=Math.min(next,now+(60000-(now%60000)));
       timer=win.setTimeout(()=>render(false),Math.max(1,Math.min(2147483647,next-now)));}
   }
-  function update(data){
+  function update(data, records = []){
     if(dead)return false;dismissedPoint=null;
-    try{snapshot=validateLimits(structuredClone(data));}catch{snapshot=null;}render(true);return !!snapshot;
+    try {
+      snapshot = validateLimits(structuredClone(data));
+      agentRecords = structuredClone(records);
+    } catch {
+      snapshot = null;
+      agentRecords = [];
+    }
+    render(true);
+    return !!snapshot;
   }
   const visible=()=>{if(!doc.hidden)render(false);};
   doc.addEventListener('visibilitychange',visible);win.addEventListener('pageshow',visible);
@@ -332,7 +376,7 @@ export function defineProviderLimitElement(registry=globalThis.customElements){
       if(!this.isConnected||!result||typeof result!=='object'){this.clear();return false;}
       if(Object.hasOwn(result,'provider_limits')){
         if(this.mode!=='full'){this.clear();this.mode='full';this.widget=mountProviderLimits(this,null,options);}
-        if(!this.widget.update(result.provider_limits)){this.clear();return false;}
+        if(!this.widget.update(result.provider_limits, result.provider_agents)){this.clear();return false;}
       }else{
         const sources=Object.entries(result).flatMap(([k,data])=>{
           const m=/^([a-z0-9][a-z0-9-]*)_limits$/.exec(k);return m?[[m[1],data]]:[];});

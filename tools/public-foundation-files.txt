@@ -137,6 +137,8 @@ codex-personal-readiness.sql
 codex-personal.sh
 codex_adapter.py
 codex_enrollment.py
+codex_limits.py
+codex_holder_card.py
 codex_personal.py
 codex_selected.py
 compass.svg
@@ -284,6 +286,7 @@ message_uploads.py
 meta-readiness-windows.sql
 k9-adapter-meta_vault_api.py
 meta_bridge.py
+meta_holder_card.py
 meta_k9_adapter.py
 meta_sessions.py
 meta_api_native.py
@@ -334,6 +337,7 @@ owner-setup.sql
 owner_access.py
 owner_checklists.py
 owner_overview.py
+owner_limit_cards.py
 owner_password.py
 owner_setup.py
 p4-owner-chat-assignment.sql

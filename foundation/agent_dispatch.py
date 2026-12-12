@@ -120,6 +120,10 @@ class AgentDispatch:
     def __init__(self,store):
         self.store = store
         self.sessions = {}
+        # Trusted in-process owner readers only. No configuration from a browser or model.
+        self.owner_card_sources = {}
+        self.owner_meta_link = None
+        self.owner_subscription_groups = None
 
     def restart(self):
         # A previous process may have left fresh-looking reports and a durable

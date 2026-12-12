@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url));
-const {validateLimits,displayWindow,billingView}=await import('data:text/javascript;base64,'+read('foundation/provider-limits-model.js').toString('base64'));
+const {validateLimits,displayWindow,billingView,subscriptionPrice,signedInAgents,dateEnd,planObservation}=await import('data:text/javascript;base64,'+read('foundation/provider-limits-model.js').toString('base64'));
 const fx=()=>JSON.parse(read('docs/limits/provider-limits-v3.example.json'));
 const s0=f=>f.services[0],w0=f=>s0(f).windows[0];
 function only(f,status){const w=w0(f);delete w.quantity;delete w.unit;delete w.value;delete w.resets_at;w.status=status;return w;}
@@ -53,4 +53,40 @@ test('date-only charge does not survive the named local calendar day',()=>{
  const c=billed('active','2030-02-01');
  assert.equal(billingView(c,new Date('2030-02-01T23:59:59').getTime()).kind,'scheduled');
  assert.equal(billingView(c,new Date('2030-02-02T00:00:00').getTime()).kind,'active_unknown');
+});
+
+test('price has its own currency, cadence and source lifetime',()=>{
+ const c=s0(fx()).context;
+ assert.deepEqual(subscriptionPrice(c,billingNow),{amount:18.5,currency:'EUR',period:'P1M'});
+ const price=c.facts.find(f=>f.id==='nexus.billing.price');
+ const period=c.facts.find(f=>f.id==='nexus.billing.period');
+ for(const unit of ['credits','usd','tokens','XYZ',undefined]){
+   price.unit=unit;assert.equal(subscriptionPrice(c,billingNow),null);
+   assert.equal(billingView(c,billingNow).kind,'scheduled');
+ }
+ price.unit='EUR';period.value='unknown';price.value=0;
+ assert.deepEqual(subscriptionPrice(c,billingNow),{amount:0,currency:'EUR',period:null});
+ assert.equal(subscriptionPrice(c,Date.parse(c.valid_until)),null);
+ c.facts.find(f=>f.id==='nexus.billing.status').value='none';
+ assert.equal(subscriptionPrice(c,billingNow),null);
+});
+test('sign-in requires fresh proof for the complete connected address and generation',()=>{
+ const s=s0(fx()),{provider_id,connection_id,service_id,access_mode,generation}=s;
+ const r={provider_id,connection_id,service_id,access_mode,generation,agent_id:'a',agent_label:'Iris',
+   measured_at:s.context.measured_at,valid_until:s.context.valid_until};
+ const view=(mod={},service=s)=>signedInAgents([service],[{...r,...mod}],billingNow).names;
+ assert.deepEqual(view(),['Iris']);
+ for(const mod of [{provider_id:'other'},{connection_id:'other'},{service_id:'other'},{access_mode:'api'},
+    {generation:4},{generation:undefined},{measured_at:'2029-02-29T00:00:00Z'},{agent_label:'hidden@example.test'},
+    {valid_until:r.measured_at},{measured_at:r.valid_until}])assert.deepEqual(view(mod),[]);
+ assert.deepEqual(view({},{...s,connection_state:'disconnected'}),[]);
+ assert.deepEqual(signedInAgents([s],[r,r],Date.parse(r.valid_until)).names,[]);
+ assert.deepEqual(signedInAgents([s],[null,r,r],billingNow).names,['Iris']);
+});
+test('date-only expiry cuts off the former plan on the next local day',()=>{
+ const s=s0(fx());s.context.plan.ends_at='2030-01-15';
+ const edge=dateEnd('2030-01-15');
+ assert.equal(edge,new Date('2030-01-16T00:00:00').getTime());
+ assert.equal(planObservation(s,s.windows[0],edge-1),true);
+ assert.equal(planObservation(s,s.windows[0],edge),false);
 });

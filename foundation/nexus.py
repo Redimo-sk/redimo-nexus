@@ -455,10 +455,29 @@ def main():
                     return self.respond(200,json.dumps(pending).encode())
                 except InactiveOwner:return self.respond(403,b"{}")
                 except DatabaseUnavailable:return self.respond(503,b'{"error":"decisions_unavailable"}')
+            if self.path in ("/owner-limits", "/owner-limits/scope"):
+                if not access or not store or not onboarding or not self.permitted():
+                    return self.respond(403, b"{}")
+                import owner_limit_cards, k9_console
+                uid = self.owner_uid()
+                try:
+                    data = owner_limit_cards.snapshot(store, uid, onboarding,
+                        lambda: self.owner_uid() == uid, check_only=self.path.endswith("/scope"),
+                        list_accounts=lambda: k9_console.handle({"action":"list"}, actor=AUDIT_ACTOR.get()))
+                    if self.owner_uid() != uid:
+                        raise InactiveOwner()
+                    return self.respond(200, json.dumps(data, allow_nan=False).encode())
+                except InactiveOwner:
+                    return self.respond(403, b"{}")
+                except DatabaseUnavailable:
+                    return self.respond(503, b'{"error":"database_unavailable"}')
             if self.path == "/owner-overview":
                 if not access or not store or not self.permitted():return self.respond(403,b"{}")
                 try:
-                    return self.respond(200,json.dumps(owner_overview.snapshot(store,self.owner_uid())).encode())
+                    data = owner_overview.snapshot(store, self.owner_uid())
+                    if onboarding:
+                        data["private_cards"] = True
+                    return self.respond(200,json.dumps(data).encode())
                 except InactiveOwner:return self.respond(403,b"{}")
                 except DatabaseUnavailable:return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path == "/subscription-calendar":

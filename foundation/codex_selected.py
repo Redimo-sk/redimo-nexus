@@ -110,17 +110,28 @@ class _Profile:
             return None
         rpc=native._start_server(self.root,"chatgpt")
         try:
-            account=rpc.send("account/read",{"refreshToken":False},2).get("account")
-            if type(account) is not dict or account.get("type")!="chatgpt":
-                return None
-            name,workspace=account.get("email"),account.get("workspaceName")
-            if not isinstance(name,str) or not name.strip() or (workspace is not None and not isinstance(workspace,str)):
-                return None
-            # A change in the provider's displayed identity is an additional stop. This
-            # is not an issuer ID and never grants membership or selects a connection.
-            return hmac.digest(self._salt,json.dumps([name,workspace]).encode(),"sha256")
+            return self.rpc_account_pin(rpc)
         finally:
             native._close_server(rpc)
+
+    def rpc_account_pin(self,rpc):
+        return self.rpc_account_pin_and_plan(rpc)[0]
+
+    def rpc_account_pin_and_plan(self,rpc):
+        pin, plan, _ = self.rpc_account_identity(rpc)
+        return pin, plan
+
+    def rpc_account_identity(self, rpc):
+        account=rpc.send("account/read",{"refreshToken":False},2).get("account")
+        if type(account) is not dict or account.get("type")!="chatgpt":
+            return None, None, None
+        name,workspace=account.get("email"),account.get("workspaceName")
+        if not isinstance(name,str) or not name.strip() or (workspace is not None and not isinstance(workspace,str)):
+            return None, None, None
+        # A change in the provider's displayed identity is an additional stop. This
+        # is not an issuer ID and never grants membership or selects a connection.
+        pin = hmac.digest(self._salt, json.dumps([name, workspace]).encode(), "sha256")
+        return pin, account.get("planType"), name
 
     def close(self):
         self.state="closed"

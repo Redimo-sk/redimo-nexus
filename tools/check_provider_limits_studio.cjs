@@ -19,6 +19,14 @@ const m=pane.locator('article').filter({hasText:'Mistral Vibe'}),missing=pane.lo
 assert.equal(await pane.locator('article').count(),15);assert.equal(await missing.count(),5);assert.match(await missing.allInnerTexts().then(x=>x.join(' ')),/Gemini Developer API/);assert.doesNotMatch(await missing.allInnerTexts().then(x=>x.join(' ')),/0 %/);
 assert.equal(await p.evaluate(()=>calls.includes('/terminal/status')),false);out('owner overview consumes the 13-provider aggregate; real overrun text and unavailable rows');
 assert.equal(await pane.locator('.nx-limits-billing').count(),15);assert.equal(await pane.locator('.nx-limits-count').innerText(),'Poskytovatelia 13 · Služby 15');
+const registrations=pane.locator('article .nx-limits-account');
+assert.equal(await registrations.count(),15);
+for(const service of fx.services){
+  const card=pane.locator('article').filter({has:p.getByRole('heading',{name:service.connection_label,exact:true})});
+  const label=service.context?.registration_account?.label ?? 'Neoverený';
+  assert.equal(await card.locator('.nx-limits-account').innerText(),'Registračný účet · '+label);
+}
+out('owner Studio entry displays each supplied registration only on its connection and explicitly labels the missing ones');
 const bill=who=>pane.locator('article').filter({has:p.getByRole('heading',{name:who,exact:true})}).locator('.nx-limits-billing');
 assert.match(await bill('OpenAI Codex').innerText(),/11\. 2\. 2030/);assert.match(await bill('Claude Code').innerText(),/12\. 2\. 2030.*09:30/);
 assert.match(await bill('Mistral Chat API').innerText(),/bez predplatného/);assert.match(await bill('DeepSeek API').innerText(),/nezistená/);assert.match(await bill('Kimi Code').innerText(),/nenaplánovaná/);assert.doesNotMatch(await bill('GroqCloud').innerText(),/bez predplatného/);
@@ -42,8 +50,33 @@ const dataHelp=await p.evaluate(async()=>{
  return {first,safe,knownLinks,stale,onlyFacts};
 });assert.match(dataHelp.first,/ďalšie oprávnenie/);assert.match(dataHelp.first,/<b>Projekt A<\/b>.*Správca projektu/);assert(dataHelp.safe);assert.match(dataHelp.onlyFacts,/nezískal hodnotu kvóty/);assert.match(dataHelp.onlyFacts,/Spotreba relácie\s+18/);assert.equal(dataHelp.knownLinks,0);assert.match(dataHelp.stale,/priradiť k tomuto profilu/);assert.doesNotMatch(dataHelp.stale,/Správca projektu|Projekt A|ďalšie oprávnenie/);
 out('one ordered card per connection, verified first-screen guide, scoped diagnostics, inert text, keyboard access, expired and foreign route handling');
+const signIn = pane.locator('article').filter({hasText:'atlas@example.test'}).locator('.nx-limits-agents');
+await p.evaluate(()=>{
+ const {provider_id,connection_id,service_id,access_mode,generation,context}=fx.services[0];
+ report.provider_agents=[{provider_id,connection_id,service_id,access_mode,generation,agent_id:'demo-agent',
+   agent_label:'Iris',measured_at:context.measured_at,valid_until:context.valid_until}];
+});
+await p.getByRole('button',{name:'Obnoviť stav'}).click();
+await signIn.filter({hasText:'Iris'}).waitFor();
+await p.evaluate(()=>{
+ const s=structuredClone(fx.services[0]);
+ delete s.context.facts;delete s.context.plan.renews_at;
+ report.provider_limits={version:3,services:[s]};
+ report.provider_agents[0].calendar={renews_at:'2030-02-16',amount:44,currency:'EUR',period:'P1M'};
+});
+await p.getByRole('button',{name:'Obnoviť stav'}).click();
+await pane.locator('.nx-limits-price').filter({hasText:'Cena v kalendári'}).waitFor();
+assert.match(await pane.locator('.nx-limits-price').innerText(),/44,00\s*EUR \/ mesiac/);
+assert.match(await pane.innerText(),/Obnova v kalendári/);
+assert.doesNotMatch(await pane.locator('.nx-limits-billing').innerText(),/16\./);
+await p.evaluate(()=>{report.provider_agents[0].generation++;report.provider_limits=fx;});
+await p.getByRole('button',{name:'Obnoviť stav'}).click();
+await signIn.filter({hasText:'neoverené'}).waitFor();
+assert.doesNotMatch(await pane.innerText(),/v kalendári/);
+await p.evaluate(()=>{delete report.provider_agents;});
+out('signed-in agent is removed on generation mismatch');
 const renew=pane.locator('article').filter({hasText:'Claude Code'}).locator('.nx-limits-window-reset').first();assert.match(await renew.innerText(),/Obnova/);await renew.focus();assert.match(await pane.locator('[role=tooltip]').innerText(),/15\. 1\. 2030/);await p.keyboard.press('Escape');
-await p.evaluate(()=>{delete report.provider_limits;const s=structuredClone(fx.services.find(x=>x.provider_id==='claude'));delete s.connection_state;delete s.context;
+await p.evaluate(()=>{delete report.provider_limits;const s=structuredClone(fx.services.find(x=>x.provider_id==='claude'));delete s.connection_state;delete s.context;delete s.generation;
  term={claude_limits:{version:1,services:[s]}};});await p.getByRole('button',{name:'Obnoviť stav'}).click();await p.waitForFunction(()=>document.querySelectorAll('nexus-provider-limits article').length===1);assert.match(await pane.innerText(),/23,5 %/);
 await p.evaluate(()=>{term={claude_limits:{version:1,services:[{...structuredClone(window.fx.services[0])}]}};});await p.getByRole('button',{name:'Obnoviť stav'}).click();await pane.waitFor({state:'hidden'});out('older owner overview uses existing authorized terminal result, rejects bad replacements');
 const refreshOverview=async()=>{await p.getByRole('button',{name:'Obnoviť stav'}).click();await p.waitForFunction(()=>![...document.querySelectorAll('button')].find(b=>b.textContent==='Obnoviť stav').disabled);};
@@ -59,7 +92,10 @@ await p.evaluate(()=>{term={claude_limits:c};window.onTerminal=async()=>{window.
 await p.evaluate(()=>{window.identityStable=true;delete window.onTerminal;delete report.grok_limits;report.provider_limits={version:3,services:[]};window.priorCalls=calls.filter(x=>x==='/terminal/status').length;});await refreshOverview();
 assert.equal(await pane.locator('article').count(),0);assert(await p.evaluate(()=>priorCalls===calls.filter(x=>x==='/terminal/status').length));
 out('Partial owner and terminal feeds coexist; empty owner precedence, no stale terminal, revoked or changed owner clears, complete snapshots stay authoritative');
-await p.evaluate(async()=>{root.replaceChildren();const {renderReadiness}=await import('/agent-readiness.js');renderReadiness(root,ui);});await m.waitFor();out('Studio readiness mounts the same component on a complete scoped result');
+await p.evaluate(async()=>{root.replaceChildren();const {renderReadiness}=await import('/agent-readiness.js');renderReadiness(root,{...ui,
+  addBotConnectEntry(controls){ui.button(controls,'Pripojiť bota',()=>{});}
+});});await m.waitFor();
+await p.getByRole('button',{name:'Pripojiť bota'}).waitFor();out('Studio readiness mounts the same component on a complete scoped result');
 const bridge=await p.evaluate(async()=>{const {mountProviderLimitSources}=await import('/provider-limits.js');root.replaceChildren();const widget=mountProviderLimitSources(root);const a=widget.open('claude');const data={version:3,services:[structuredClone(fx.services[1])]};
  const first=a.update(1,data),older=a.update(0,data);const b=widget.open('claude');const oldAgain=a.update(2,data);const current=b.update(3,data);
  let s=structuredClone(data.services[0]),w=s.windows[0];s.context={measured_at:w.measured_at,valid_until:w.valid_until,connection_id:s.connection_id,evidence_ref:'fixture',resets:{entries:[]}};s.windows=[{window_id:'cap',label:'Minúta',status:'capacity',unit:'requests',value:100,precision:'approximate',scope:w.scope,measured_at:w.measured_at,valid_until:w.valid_until},{window_id:'retry',label:'API',status:'retry_only',retry_at:'2030-01-15T10:02:30Z',scope:w.scope,measured_at:w.measured_at,valid_until:w.valid_until}];const ext=b.update(4,{version:3,services:[s]});
@@ -69,6 +105,32 @@ assert.match(await p.locator('#root').innerText(),/Strop ≈ 100 požiadaviek/);
 assert.equal(await p.locator('progress').count(),0);assert.equal(await p.locator('.nx-limits-grants').innerText(),'Ručné resety');await p.locator('.nx-limits-grants').click();assert.match(await p.locator('[role=tooltip]').innerText(),/prázdny zoznam/);await p.keyboard.press('Escape');
 await p.clock.fastForward(100000);assert.doesNotMatch(await p.locator('#root').innerText(),/Ďalší pokus/);
 await p.evaluate(()=>{fw.clear();if(feed.update(999,data))throw Error('obsolete handle');});assert.equal(await p.locator('article').count(),0);out('fresh handles, stale response rejection, approximate cap, retry expiry and explicit empty grant list');
-assert.deepEqual(net,[]);assert.deepEqual(errors,[]);const result={browser:browser.version(),checks,passed:checks.length,errors,externalRequests:net.length};
+assert.deepEqual(net,[]);await p.evaluate(async()=>{
+ root.replaceChildren();
+ const {overview}=await import('/owner-overview.js');
+ window.rev='original';window.refused=false;window.reads=0;
+ const request=async url=>{
+   if(url==='/owner-overview')return {...report,provider_limits:{version:3,services:[]},private_cards:true};
+   if(url==='/owner-limits/scope')return {revision:rev,ttl_ms:60000};
+   if(url==='/owner-limits'){
+     reads++;
+     if(refused)throw Error('denied');
+     return {provider_limits:fx,lease:{revision:rev,ttl_ms:60000}};
+   }
+   return {topics:[]};
+ };
+ overview({...ui,request,sameOwner:()=>true});
+});
+await pane.locator('article').filter({hasText:'atlas@example.test'}).waitFor();
+await p.evaluate(()=>{rev='replacement';});
+await p.clock.fastForward(12500);
+await pane.waitFor({state:'hidden'});
+assert.equal(await p.evaluate(()=>reads),1);
+await p.evaluate(()=>{refused=true;});
+await p.getByRole('button',{name:'Obnoviť stav'}).click();
+await p.getByText('Súkromný prehľad sa nepodarilo overiť.').waitFor();
+assert.equal(await pane.locator('article').count(),0);
+out('private route checks owner selection without provider reads, clears replacement and rejects denied refresh');
+assert.deepEqual(errors,[]);const result={browser:browser.version(),checks,passed:checks.length,errors,externalRequests:net.length};
 if(process.env.LIMITS_EVIDENCE)fs.writeFileSync(path.join(process.env.LIMITS_EVIDENCE,'studio-qa.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1;});

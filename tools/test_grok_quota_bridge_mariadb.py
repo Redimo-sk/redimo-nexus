@@ -294,6 +294,32 @@ def run(prefix):
                           "   readiness state 'ready', dispatchable", [(a["state"], a["reasons"]) for a in rows])
                     check(grok_state(roster) and all(st == "ready" for _, st, _ in grok_state(roster)),
                           "3. public_roster state 'ready'", grok_state(roster))
+                    import grok_limits
+                    with store.cursor() as cur:
+                        cards = grok_limits.studio_services(cur, include_registration=True)
+                    card, = [c for c in cards if c["connection_id"] == cid]
+                    measured, = card["windows"]
+                    check(measured.get("status") == "measured"
+                          and measured.get("resets_at", "").endswith(".456Z")
+                          and measured["scope"]["connection_id"] == cid,
+                          "the owner producer projects the selected holder window and exact reset")
+                    context = card.get("context", {})
+                    check("registration_account" not in context and "resets" not in context
+                          and not any(f["id"].startswith("nexus.billing.") for f in context.get("facts", ())),
+                          "the current holder wire supplies no registration, manual reset or payment")
+                    import owner_limit_cards
+                    private = owner_limit_cards.snapshot(store, os.getuid(), ob, lambda: True)
+                    service, = private['provider_limits']['services']
+                    agent, = private['provider_agents']
+                    check(service['connection_id'] == cid and service['windows'][0]['resets_at'] == measured['resets_at'],
+                          "private view reads the exact authorized window")
+                    check(agent['connection_id'] == cid and agent['generation'] == service['generation'],
+                          "private agent matches the selected generation")
+                    check(private['lease']['revision'] == owner_limit_cards.snapshot(
+                        store, os.getuid(), ob, lambda: True, check_only=True)['revision'],
+                        "scope probe keeps the same authorization")
+                    check([r for r in launcher.asked if r.get("op") == "kvota"] == [{"op": "kvota", "connection": cid}],
+                          "reading the owner producer makes no extra launcher call")
                     s = ob.dispatch.sessions.get("grok")
                     check(s is not None and s.generation == cid and selected() == sel0 == f"{cid}/grok_device"
                           and connections() == conns0, "4. CID, selection and connections unchanged",

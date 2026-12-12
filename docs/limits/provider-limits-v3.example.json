@@ -58,9 +58,46 @@
             "id": "nexus.billing.next_charge",
             "label": "Ďalšia platba",
             "value": "2030-02-11"
+          },
+          {
+            "id": "nexus.billing.price",
+            "label": "Cena",
+            "value": 18.5,
+            "unit": "EUR"
+          },
+          {
+            "id": "nexus.billing.period",
+            "label": "Obdobie",
+            "value": "P1M"
           }
-        ]
-      }
+        ],
+        "registration_account": {
+          "id": "demo-reg-atlas",
+          "label": "atlas@example.test"
+        },
+        "plan": {
+          "name": "Tím",
+          "renews_at": "2030-02-10"
+        },
+        "resets": {
+          "available": 1,
+          "usable_now": 1,
+          "entries": [
+            {
+              "id": "sample-grant",
+              "label": "Reset 1",
+              "count": 1,
+              "usable_now": true,
+              "expires_at": "2030-01-26T05:24:00Z",
+              "clears": [
+                "7 dní"
+              ],
+              "granted_at": "2030-01-12T10:00:00Z"
+            }
+          ]
+        }
+      },
+      "generation": 3
     },
     {
       "provider_id": "claude",
@@ -119,9 +156,33 @@
             "id": "nexus.billing.next_charge",
             "label": "Ďalšia platba",
             "value": "2030-02-12T08:30:00Z"
+          },
+          {
+            "id": "nexus.billing.price",
+            "label": "Cena",
+            "value": 120,
+            "unit": "USD"
+          },
+          {
+            "id": "nexus.billing.period",
+            "label": "Obdobie",
+            "value": "P1Y"
           }
-        ]
-      }
+        ],
+        "plan": {
+          "name": "Studio",
+          "renews_at": "2030-02-12"
+        },
+        "registration_account": {
+          "id": "demo-reg-comet",
+          "label": "comet@example.test"
+        },
+        "resets": {
+          "available": 0,
+          "usable_now": 0
+        }
+      },
+      "generation": 3
     },
     {
       "provider_id": "grok",
@@ -148,7 +209,17 @@
           "value": 47.1,
           "resets_at": "2030-02-01T10:00:00Z"
         }
-      ]
+      ],
+      "context": {
+        "connection_id": "demo-grok-build",
+        "evidence_ref": "fixture-build-registration",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "registration_account": {
+          "id": "demo-reg-nova",
+          "label": "nova@example.test"
+        }
+      }
     },
     {
       "provider_id": "grok",
