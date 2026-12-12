@@ -138,8 +138,10 @@ def verified_scenario(outcome,sql,socket,thread,mid,other,task,project,cid,agent
     assert sql(f"SELECT COUNT(DISTINCT export_sha256) FROM manager_pair_review WHERE message_id={shared}")=="2"
     assert count(f"manager_pair_review WHERE message_id={shared}")==2
     assert count(f"owner_manager_pair_candidate WHERE message={shared}")==eligible(shared)==1
-    # The current Codex pilot refuses an arbitrary reviewed text, even with a valid owner scope.
-    sql(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval) VALUES({msg},'{cid}',REPEAT('a',64))","nobody","codex_pilot_assignment_changed")
+    # The current Codex pilot refuses an arbitrary reviewed text, even with a valid owner scope. Since
+    # reviewed-codex-pair.sql the refusal comes from team_pilot_check_dispatch (FOLLOWS manager_pair_k1_require_attempt):
+    # without the reviewed-pair setting a non-handbook Codex effect is reviewed_pair_unavailable.
+    sql(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval) VALUES({msg},'{cid}',REPEAT('a',64))","nobody","reviewed_pair_unavailable")
     assert count(f"manager_pair_effect WHERE message_id={msg}")==0
     own("""CALL owner_change_setup_roster(UUID(),3,'managers','3','["codex","claude","qwen"]')""")
     triple=post(members='["codex","claude","qwen"]')
