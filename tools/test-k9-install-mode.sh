@@ -73,9 +73,11 @@ STUB
 # Codex); with $K9_TEST_RESTORE_FAIL a copy back from the previous units fails. A rename onto the path in
 # $K9_TEST_MV_FAIL fails; before a rename onto the path in $K9_TEST_MV_CRASH the run dies without its EXIT trap, as in
 # a crash of the host (SIGKILL); right after a rename onto the path in $K9_TEST_MV_TERM the run gets SIGTERM (once).
+# Right after the copy into a temporary Kimi binding (.k9-device.*), the file named in $K9_TEST_RACE appears as the
+# Kimi binding, as if it had been published while the run published its own.
 export K9_TEST_TAMPER=$work/tamper K9_TEST_RESTORE_FAIL=$work/restore-fail K9_TEST_MV_FAIL=$work/mv-fail \
        K9_TEST_MODE=$work/mode K9_TEST_OWNER=$work/owner K9_TEST_MV_CRASH=$work/mv-crash K9_TEST_MV_TERM=$work/mv-term \
-       K9_TEST_REAL_INSTALL=$(command -v install) K9_TEST_REAL_MV=$(command -v mv)
+       K9_TEST_RACE=$work/race K9_TEST_REAL_INSTALL=$(command -v install) K9_TEST_REAL_MV=$(command -v mv)
 cat > "$stub/install" <<'STUB'
 #!/bin/sh
 for last; do :; done
@@ -91,6 +93,9 @@ if [ -s "$K9_TEST_MODE" ]; then
 fi
 if [ -s "$K9_TEST_OWNER" ]; then
     for arg; do [ "$arg" != "$(cat "$K9_TEST_OWNER")" ] || chown 65534:65534 -- "$last"; done
+fi
+if [ -s "$K9_TEST_RACE" ]; then
+    case "$last" in */.k9-device.*) cp -p -- "$(cat "$K9_TEST_RACE")" /etc/redimo-nexus/k9-kimi-device-id ;; esac
 fi
 exit 0
 STUB
@@ -747,4 +752,158 @@ done
 : > "$K9_TEST_CALLS"
 run --units;      expect product '--units on a complete installation'
 ! grep -qE '^(mariadb|systemctl (enable|start|restart))' "$K9_TEST_CALLS" || fail '--units on a complete installation enabled, started or called mariadb'
-echo 'PASS K9 local install, external mode refused, damaged state preserved, unit verification, checked copies (content, owner, mode), local metadata kept and put back, the return after the verification, no file of another removed, signal and crash recovery, restart outcome, users, explicit removal, and reruns.'
+# The Kimi binding (step of Kimi 5cc260eb): the Kimi worker reads the installation UUID of Kimi from
+# /etc/redimo-nexus/k9-kimi-device-id, a copy of /opt/redimo-nexus-kimi/device_id as root:nxv-kimi 0440, and never
+# joins nexus-owners. A release without the Kimi adapter (Release 5) binds nothing. With the adapter, Kimi that is not
+# installed gets no binding and the run says so; a source or a binding that is not as install-kimi.sh and the
+# installer leave them stops the run before any change; the binding is published once the installation stands, where
+# it is absent, and never replaced; --remove keeps it and --units makes none.
+kimi=/opt/redimo-nexus-kimi
+binding=/etc/redimo-nexus/k9-kimi-device-id
+uuid=0123abcd-4567-89ef-0123-456789abcdef
+other=fedcba98-7654-3210-fedc-ba9876543210
+getent group nxv-kimi > /dev/null || fail 'the release has no Kimi worker account'
+getent group nexus-owners > /dev/null || groupadd --system nexus-owners
+install -d -o root -g root -m 0755 "$kimi"
+printf '#!/bin/sh\nexit 0\n' > "$kimi/kimi"
+chmod 0755 "$kimi/kimi"
+printf '%s' "$uuid" > "$kimi/device_id"
+chown root:nexus-owners "$kimi/device_id"
+chmod 0640 "$kimi/device_id"
+bound() {
+    [[ -f $binding && ! -L $binding && $(stat -c '%u:%G:%a:%s:%h' -- "$binding") = 0:nxv-kimi:440:36:1 ]] \
+        && cmp -s "$kimi/device_id" "$binding" || fail "$1: the binding is not one root:nxv-kimi 0440 copy of the installation UUID"
+    [[ $(stat -c '%u:%G:%a:%s' -- "$kimi/device_id") = 0:nexus-owners:640:36 ]] || fail "$1: the source of the binding changed"
+    [[ $(id -Gn nxv-kimi) = nxv-kimi ]] || fail "$1: the Kimi worker is in another group than nxv-kimi"
+    leftovers "$1"
+    [[ -z $(records) ]] || fail "$1: a run left the record of its run"
+}
+unbound() { [[ ! -e $binding && ! -L $binding ]] || fail "$1: the Kimi worker was bound"; leftovers "$1"; }
+# A refusal before any change: exit 1, the named reason, no service tool reached.
+before_change() {
+    local out
+    : > "$K9_TEST_CALLS"
+    out=$(said) && fail "$1: the run went on"
+    grep -qxF "$2" <<< "$out" || fail "$1: the reason was not named"
+    [[ ! -s $K9_TEST_CALLS ]] || fail "$1: the refused run reached a service tool"
+}
+not_bound_source="K9: Kimi worker not bound: $kimi/device_id must be a regular root:nexus-owners file with mode 0640 holding exactly one installation UUID (36 bytes, as install-kimi.sh writes it). Fix it, then run install-k9.sh again; nothing was changed."
+not_bound_kimi="K9: Kimi worker not bound: $kimi must be a directory of root with mode 0755 and $kimi/kimi a regular file, neither a link. Reinstall Kimi with install-kimi.sh, then run install-k9.sh again; nothing was changed."
+not_equal="K9: $binding must equal $kimi/device_id and be a regular root:nxv-kimi file with mode 0440; it stays as it is and nothing was changed. Remove it only if it is not the binding of this installation, then run install-k9.sh again."
+
+# Release 5: no Kimi adapter, so nothing is bound and nothing is said about Kimi, also beside an installed Kimi.
+out=$(said) || fail 'a release without the Kimi adapter failed beside an installed Kimi'
+unbound 'a release without the Kimi adapter'
+! grep -q Kimi <<< "$out" || fail 'a release without the Kimi adapter spoke about Kimi'
+# A release with the Kimi adapter, without Kimi: no binding, and the run says when one comes.
+printf '#!/usr/bin/python3 -I\nprint("{}")\n' > "$src/k9-adapter-kimi_vault_api.py"
+sums
+mv -- "$kimi" "$work/kimi.keep"
+out=$(said) || fail 'a run without Kimi failed'
+unbound 'a run without Kimi'
+grep -qxF "K9: Kimi is not installed ($kimi/kimi), so the Kimi worker gets no binding; run install-k9.sh again after install-kimi.sh." <<< "$out" \
+    || fail 'a run without Kimi did not say that it binds nothing'
+[[ -f /etc/redimo-nexus/k9-adapters/kimi_vault_api ]] || fail 'the Kimi adapter was not installed'
+mv -- "$work/kimi.keep" "$kimi"
+# A run that fails before the installation stands (the manager does not hold the credential) binds nothing.
+echo wrong > "$K9_TEST_BUSCTL"
+refused 1
+: > "$K9_TEST_BUSCTL"
+unbound 'a run that failed before the installation stood'
+# The first binding, then a repeated run that keeps it as it is.
+out=$(said) || fail 'the first Kimi binding failed'
+bound 'the first Kimi binding'
+grep -qxF "K9: the Kimi worker is bound to the installation UUID of Kimi ($binding)." <<< "$out" \
+    || fail 'the run did not say that it bound the Kimi worker'
+inode=$(stat -c %i -- "$binding")
+run
+bound 'a repeated run'
+[[ $(stat -c %i -- "$binding") = "$inode" ]] || fail 'a repeated run replaced the binding'
+cp -p -- "$binding" "$work/binding.keep"
+# A binding that is not the binding of this installation stays as it is and stops the run before any change.
+printf '%s' "$other" > "$binding"
+before_change 'a binding that differs' "$not_equal"
+[[ $(< "$binding") = "$other" ]] || fail 'a binding that differs was changed'
+cp -p -- "$work/binding.keep" "$binding"
+chmod 0444 "$binding"
+before_change 'a binding with mode 0444' "$not_equal"
+[[ $(stat -c %a -- "$binding") = 444 ]] || fail 'a binding with mode 0444 was changed'
+chmod 0440 "$binding"
+rm -f -- "$binding"
+ln -s -- "$kimi/device_id" "$binding"
+before_change 'a binding that is a link' "$not_equal"
+[[ -L $binding ]] || fail 'a binding that is a link was changed'
+rm -f -- "$binding"
+cp -p -- "$work/binding.keep" "$binding"
+# A source that is not as install-kimi.sh writes it, and a Kimi directory or binary that is not, stop the run too.
+chmod 0644 "$kimi/device_id"
+before_change 'a source with mode 0644' "$not_bound_source"
+chmod 0640 "$kimi/device_id"
+printf '%s\n' "$uuid" > "$kimi/device_id"
+before_change 'a source with a newline' "$not_bound_source"
+printf '%s' "${uuid%?}G" > "$kimi/device_id"
+before_change 'a source that is no UUID' "$not_bound_source"
+printf '%s' "$uuid" > "$kimi/device_id"
+chown root:root "$kimi/device_id"
+before_change 'a source of the group root' "$not_bound_source"
+chown root:nexus-owners "$kimi/device_id"
+mv -- "$kimi/kimi" "$kimi/kimi.real"
+ln -s kimi.real "$kimi/kimi"
+before_change 'a Kimi binary that is a link' "$not_bound_kimi"
+rm -f -- "$kimi/kimi"
+mv -- "$kimi/kimi.real" "$kimi/kimi"
+chmod 0775 "$kimi"
+before_change 'a Kimi directory that the group can write' "$not_bound_kimi"
+chmod 0755 "$kimi"
+run
+bound 'the binding after the refusals'
+# A source that changes after its check is not bound; the mode stays recorded and the copy goes.
+rm -f -- "$binding"
+echo "$kimi/device_id" > "$K9_TEST_TAMPER"
+out=$(said) && fail 'a run went on with a source that changed after its check'
+: > "$K9_TEST_TAMPER"
+grep -qxF "K9: $kimi/device_id changed after its check; the Kimi worker was not bound. The product mode is recorded, run install-k9.sh again once the cause is fixed." <<< "$out" \
+    || fail 'a source that changed after its check was not named'
+unbound 'a source that changed after its check'
+expect product 'a source that changed after its check'
+[[ -z $(records) ]] || fail 'a source that changed after its check left the record of its run'
+# A binding that appears while the run publishes its own: one equal to the source is kept, another stays as it is and
+# stops the run.
+cp -p -- "$work/binding.keep" "$work/race-equal"
+echo "$work/race-equal" > "$K9_TEST_RACE"
+out=$(said) || fail 'a run beside a binding that appeared equal failed'
+: > "$K9_TEST_RACE"
+bound 'a binding that appeared equal'
+rm -f -- "$binding"
+cp -p -- "$work/binding.keep" "$work/race-other"
+printf '%s' "$other" > "$work/race-other"
+echo "$work/race-other" > "$K9_TEST_RACE"
+out=$(said) && fail 'a run went on beside a binding that appeared and differs'
+: > "$K9_TEST_RACE"
+grep -qxF "K9: $binding appeared during the installation and does not equal $kimi/device_id; it stays as it is. The product mode is recorded; compare the two files, then run install-k9.sh again." <<< "$out" \
+    || fail 'a binding that appeared and differs was not named'
+cmp -s "$work/race-other" "$binding" || fail 'a binding that appeared was changed'
+leftovers 'a binding that appeared and differs'
+[[ -z $(records) ]] || fail 'a binding that appeared left the record of its run'
+rm -f -- "$binding"
+# The copy a crash left goes with the record of its run; one that no run recorded stays and is named.
+crashed=fedcba9876543210
+: > "$runs_dir/$crashed"
+printf 'K9 QA\n' > "/etc/redimo-nexus/.k9-device.$crashed.AbC123"
+printf 'K9 QA\n' > /etc/redimo-nexus/.k9-device.0123456789abcdef.Zz9Zz9
+out=$(said) || fail 'a run after a crash during the Kimi binding failed'
+[[ ! -e /etc/redimo-nexus/.k9-device.$crashed.AbC123 ]] || fail 'the copy of a recorded run stayed'
+[[ -f /etc/redimo-nexus/.k9-device.0123456789abcdef.Zz9Zz9 ]] || fail 'a copy that no run recorded was deleted'
+grep -qF 'K9: 1 files with a K9 prefix that no recorded run made stay in place.' <<< "$out" \
+    || fail 'the copy that no run recorded was not named'
+rm -f -- /etc/redimo-nexus/.k9-device.0123456789abcdef.Zz9Zz9
+bound 'the binding after a crash'
+# --remove keeps the binding, --units makes none, the next complete run binds again.
+run --remove
+bound '--remove'
+rm -f -- "$binding"
+run --units
+unbound '--units'
+run
+bound 'a complete run after --units'
+echo 'PASS K9 local install, external mode refused, damaged state preserved, unit verification, checked copies (content, owner, mode), local metadata kept and put back, the return after the verification, no file of another removed, signal and crash recovery, restart outcome, users, explicit removal, reruns, and the Kimi binding (none without the adapter, checked before any change, published once the installation stands, never replaced, kept by --remove).'

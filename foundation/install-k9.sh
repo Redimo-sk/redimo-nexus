@@ -34,6 +34,12 @@
 # unit 0066, so this step creates the accounts, installs and verifies the units, reloads systemd and enables
 # nothing; it leaves the mode file, the credential drop-in, the adapters and MariaDB alone. Then, after apply, a run
 # without --units completes the installation using the local product credential.
+# The Kimi worker reads the nonsecret installation UUID of Kimi (step of Kimi 5cc260eb) from its binding
+# /etc/redimo-nexus/k9-kimi-device-id, a copy of /opt/redimo-nexus-kimi/device_id as root:nxv-kimi 0440, so the
+# worker never joins nexus-owners. A run without --units binds it when the release carries the Kimi adapter and Kimi
+# is installed (install-kimi.sh); a release without the Kimi adapter binds nothing. The binding is checked with
+# everything else before any change and published only once the installation stands, where it is absent, and it is
+# never replaced: one that exists must equal its source. --remove keeps it.
 set -euo pipefail
 umask 022
 cd -- "$(dirname -- "$0")"
@@ -46,6 +52,8 @@ marker=$config/k9-credential-mode
 units=/etc/systemd/system
 dropin=$units/redimo-nexus-k9.service.d
 runs=/var/lib/redimo-nexus-k9-runs
+kimi=/opt/redimo-nexus-kimi
+kimi_binding=$config/k9-kimi-device-id
 [[ ! -L $config && ! -L $adapters && ! -L $marker && ! -L $runs ]] || { echo 'K9: configuration path is a link.' >&2; exit 1; }
 [[ $# -le 2 ]] || { echo "$usage" >&2; exit 2; }
 exec 8<"$units"
@@ -137,7 +145,7 @@ installed_as() {
 }
 k9_units() { systemctl list-units --all --plain --no-legend --full 'redimo-nexus-k9*' | awk '{print $1}'; }
 # Temporary files carry the identifier of their run: .k9-unit.<run>.<six>, .k9-dropin.<run>.<six>,
-# .k9-adapter.<run>.<six> and .k9-mode.<run>.<six> (systemd ignores hidden names). A run records its identifier in
+# .k9-adapter.<run>.<six>, .k9-mode.<run>.<six> and .k9-device.<run>.<six> (systemd ignores hidden names). A run records its identifier in
 # $runs before its first temporary file and takes the record away when none of its files is left, so a record outlives
 # its run only after a crash of the host or SIGKILL. A later run removes the files of recorded runs; the lock on $units
 # keeps every other run out, so none belongs to a running one. A file with one of these prefixes that no run recorded
@@ -153,14 +161,14 @@ drop_leftovers() {
         for dir in "${temp_dirs[@]}"; do
             [[ -d $dir ]] || continue
             find "$dir" -maxdepth 1 -type f -user 0 -regextype posix-extended \
-                -regex ".*/\.k9-(unit|dropin|adapter|mode)\.$id\.[A-Za-z0-9]{6}" -delete
+                -regex ".*/\.k9-(unit|dropin|adapter|mode|device)\.$id\.[A-Za-z0-9]{6}" -delete
             sync -- "$dir"
         done
         rm -f -- "$record"
     done
     others=$(for dir in "${temp_dirs[@]}"; do
                  [[ ! -d $dir ]] || find "$dir" -maxdepth 1 \( -name '.k9-unit.*' -o -name '.k9-dropin.*' \
-                     -o -name '.k9-adapter.*' -o -name '.k9-mode.*' \) -print
+                     -o -name '.k9-adapter.*' -o -name '.k9-mode.*' -o -name '.k9-device.*' \) -print
              done | wc -l)
     ((others == 0)) || echo "K9: $others files with a K9 prefix that no recorded run made stay in place." >&2
 }
@@ -234,6 +242,41 @@ providers=$(/usr/bin/python3 -IB -c 'import sys
 sys.path.insert(0, ".")
 import k9_protocol as wire
 print(" ".join(sorted({spec["provider"] for spec in wire.methods().values()})))')
+
+# The Kimi binding (see the top) is checked here with the rest, before any change: the directory of Kimi and its
+# binary as install-kimi.sh leaves them, the source a regular root:nexus-owners file with mode 0640 holding exactly
+# one installation UUID (36 bytes), and a binding that exists equal to it as root:nxv-kimi 0440. Only a run without
+# --units of a release with the Kimi adapter and the Kimi worker binds; Kimi that is not installed gets no binding,
+# and the run says so.
+uuid_re='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+kimi_bound() {
+    [[ -f $kimi_binding && ! -L $kimi_binding && $(stat -c '%u:%G:%a:%s' -- "$kimi_binding") = 0:nxv-kimi:440:36 ]] &&
+        cmp -s -- "$kimi/device_id" "$kimi_binding"
+}
+bind_kimi=no
+if [[ $mode != units && -n ${adapter_sum[k9-adapter-kimi_vault_api.py]:-} && " $providers " = *" kimi "* ]]; then
+    if [[ ! -e $kimi/kimi && ! -L $kimi/kimi ]]; then
+        echo "K9: Kimi is not installed ($kimi/kimi), so the Kimi worker gets no binding; run install-k9.sh again after install-kimi.sh."
+    else
+        [[ -d $kimi && ! -L $kimi && $(stat -c '%u:%a' -- "$kimi") = 0:755 && -f $kimi/kimi && ! -L $kimi/kimi ]] || {
+            echo "K9: Kimi worker not bound: $kimi must be a directory of root with mode 0755 and $kimi/kimi a regular file, neither a link. Reinstall Kimi with install-kimi.sh, then run install-k9.sh again; nothing was changed." >&2
+            exit 1
+        }
+        [[ -f $kimi/device_id && ! -L $kimi/device_id && $(stat -c '%u:%G:%a:%s' -- "$kimi/device_id") = 0:nexus-owners:640:36 ]] &&
+            LC_ALL=C grep -Exq "$uuid_re" "$kimi/device_id" || {
+            echo "K9: Kimi worker not bound: $kimi/device_id must be a regular root:nexus-owners file with mode 0640 holding exactly one installation UUID (36 bytes, as install-kimi.sh writes it). Fix it, then run install-k9.sh again; nothing was changed." >&2
+            exit 1
+        }
+        if [[ -e $kimi_binding || -L $kimi_binding ]]; then
+            kimi_bound || {
+                echo "K9: $kimi_binding must equal $kimi/device_id and be a regular root:nxv-kimi file with mode 0440; it stays as it is and nothing was changed. Remove it only if it is not the binding of this installation, then run install-k9.sh again." >&2
+                exit 1
+            }
+        else
+            bind_kimi=yes
+        fi
+    fi
+fi
 
 # Service accounts nexus-k9 and nxv-<provider>: system accounts with the home /nonexistent (none is created), the
 # shell /usr/sbin/nologin and their own primary group, in no other group. nexus-k9-workers (the group of readers.sock)
@@ -505,6 +548,29 @@ echo "$mode" > "$mark"
 chmod 0644 "$mark"
 mv -f -T -- "$mark" "$marker"
 mark=
+# The Kimi binding (checked above) is published as soon as the installation stands, like the mode, and only where it
+# is absent: a copy under a name of this run is checked against the source again (content, root:nxv-kimi 0440, one
+# installation UUID) and becomes the binding by a hard link, which never replaces a file. A binding that appeared
+# since the check stays as it is and must equal the source, or the run stops and says so. A failure here leaves the
+# recorded mode, so a plain rerun after the cause is fixed binds the worker.
+if [[ $bind_kimi = yes ]]; then
+    staged=$(mktemp "$config/.k9-device.$run_id.XXXXXX")
+    install -o root -g nxv-kimi -m 0440 -- "$kimi/device_id" "$staged"
+    if ! { cmp -s -- "$kimi/device_id" "$staged" && [[ $(stat -c '%u:%G:%a:%s' -- "$staged") = 0:nxv-kimi:440:36 ]] &&
+           LC_ALL=C grep -Exq "$uuid_re" "$staged"; }; then
+        echo "K9: $kimi/device_id changed after its check; the Kimi worker was not bound. The $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2
+        exit 1
+    fi
+    sync -- "$staged"
+    ln -T -- "$staged" "$kimi_binding" 2> /dev/null || kimi_bound || {
+        echo "K9: $kimi_binding appeared during the installation and does not equal $kimi/device_id; it stays as it is. The $mode mode is recorded; compare the two files, then run install-k9.sh again." >&2
+        exit 1
+    }
+    rm -f -- "$staged"
+    staged=
+    sync -- "$config"
+    echo "K9: the Kimi worker is bound to the installation UUID of Kimi ($kimi_binding)."
+fi
 
 # Sockets and broker. The mode is already recorded, so a plain rerun after a fixed cause completes the installation.
 # 1. The start limits of the broker and of every socket are reset first (R7 of 1ff6e37, finding N2): a socket that

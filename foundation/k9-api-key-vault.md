@@ -20,7 +20,7 @@ OpenBao audit (HMAC only), the database outside OpenBao, process arguments, erro
 | `k9_vault.py`, `k9-admin.py` | broker / root | policies, per-method reader roles, broker token (`provision`), socket ACL (`grant-socket`) |
 | `k9-api-key-binding.sql` (unit 0066) | MariaDB | `k9_account`, `k9_connection`, `k9_request`, `k9_consent`, view `k9_work_scope`, role `nexus_k9` |
 | `k9-consent-text-sha.sql` (unit 0074) | MariaDB | `k9_consent.consent_sha256`: the SHA-256 of the consent sentence shown at the click |
-| `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`; checks the mode file and the accounts before any change and reads the broker's credential back from systemd after the reload; `--units` (units only) before `apply` of an upgrade; `--remove` for a return |
+| `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`, and the Kimi binding `/etc/redimo-nexus/k9-kimi-device-id` (a root:nxv-kimi 0440 copy of `/opt/redimo-nexus-kimi/device_id`, only when the release carries the Kimi adapter and Kimi is installed, published where absent and never replaced); checks the mode file, the accounts and the Kimi binding before any change and reads the broker's credential back from systemd after the reload; `--units` (units only) before `apply` of an upgrade; `--remove` for a return |
 
 Every socket server checks the peer UID (console: `nexus-console`; readers: the worker UIDs; workers and the lease
 helper: the broker). A ticket lives 30 s; a lease file is deleted as soon as the worker consumed it or after 10 s.
@@ -347,7 +347,7 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   any provider call) and the same canary scans. Output is metadata only.
 * `bash tools/test-k9-install-mode.sh` as root in the same kind of container: `install-k9.sh` with stand-ins for
   systemctl, busctl and mariadb (modes, damaged mode files, the systemd read-back, accounts, units, `--units`,
-  `--remove`).
+  `--remove`, the Kimi binding).
 * Scope: the integration test runs two of the 11 methods of `k9-methods.json` (`groq_vault_api`,
   `anthropic_vault_api`) with a mock provider and the example adapter, and proves the K9 path (vault, broker, lease,
   worker, binding, consent, restore) with synthetic keys. It does not prove the adapter of any real provider: each
