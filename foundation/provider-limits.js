@@ -154,8 +154,11 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
       const card=node('article','nx-limits-card');card.dataset.serviceKey=key;if(pending)card.classList.add('nx-limits-awaiting');
       const header=node('header','nx-limits-card-head'), left=node('div','nx-limits-identity');
       left.append(node('h3','',s.connection_label));
-      const names=[s.provider_id[0].toUpperCase()+s.provider_id.slice(1)];
-      if(s.service_label.toLowerCase()!==s.provider_id.toLowerCase())names.push(s.service_label);
+      const names=[];
+      const title=s.connection_label.toLowerCase(), service=s.service_label.toLowerCase();
+      if(!title.includes(s.provider_id.toLowerCase())&&!service.includes(s.provider_id.toLowerCase()))
+        names.push(s.provider_id[0].toUpperCase()+s.provider_id.slice(1));
+      if(service!==title && !title.startsWith(service+' · '))names.push(s.service_label);
       if(!names.some(n=>n.toLowerCase()===t[s.access_mode].toLowerCase()))names.push(t[s.access_mode]);if(ctx?.plan?.name)names.push(ctx.plan.name);
       const byline=node('div','nx-limits-byline',names.join(' · '));header.append(left);
       if(ctx?.state){const badge=node('span','nx-limits-state',t[({ok:'healthy',near_limit:'nearLimit',exhausted:'exhaustedState',reauthorize:'reauthorize',limited:'limited'})[ctx.state]]);
@@ -178,7 +181,15 @@ export function mountProviderLimits(host, initial, {locale, clock=Date.now, subs
         for(const w of windows){
           const row=node('li','nx-limits-window');row.dataset.state=w.status;
           const name=[w.group_label,w.label].filter(Boolean).join(' · ');
-          row.append(node('span','nx-limits-window-name',name));
+          // Keep the exact minute duration in the accessible name and reset details.
+          const duration=!w.group_label && /^(?:Hlavné|Vedľajšie) okno · ([1-9]\d*) min$/.exec(w.label);
+          const minutes=duration && Number(duration[1]);
+          const short=minutes && Number.isSafeInteger(minutes)
+            ? minutes%1440===0 ? (minutes/1440)+' d' : minutes%60===0 ? (minutes/60)+' h' : minutes+' min'
+            : name;
+          const nameCell=node('span','nx-limits-window-name',short);
+          if(short!==name){nameCell.title=name;row.setAttribute('aria-label',name);}
+          row.append(nameCell);
           const cell=node('span','nx-limits-meter-cell');
           if(w.status==='measured'&&(w.unit==='percent'||w.total>0)){
             const meter=node('progress','nx-limits-meter');meter.max=w.unit==='percent'?100:w.total;meter.value=w.value;
