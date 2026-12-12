@@ -22,3 +22,17 @@ def work(connection_id, generation, model, prompt, socket_path=None):
         return {'text': answer['text']}
     code = answer.get('error')
     return {'error': code if code in wire.ERRORS or code in wire.ADAPTER_ERRORS else 'unavailable'}
+
+
+
+def deepseek_balance(connection_id, generation, *, socket_path=None):
+    """Call the Console-only broker for an already authorized DeepSeek selection."""
+    try:
+        answer = wire.rpc(socket_path or wire.RUN / 'console.sock',
+                          {'action': 'balance', 'connection_id': connection_id, 'generation': generation},
+                          timeout=65, expect_uid=wire.uid_of(wire.BROKER))
+    except wire.Refused:
+        return None
+    if set(answer) != {'balance'} or not isinstance(answer['balance'], dict):
+        return None
+    return answer['balance']

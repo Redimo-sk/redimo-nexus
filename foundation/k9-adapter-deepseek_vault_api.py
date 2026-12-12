@@ -45,6 +45,10 @@ def request(action, model):
     require(isinstance(data, dict) and set(data) == {'model', 'prompt', 'connection_id'} and data['model'] == model)
     require(model in ('', MODEL), 'model_unavailable')
     prompt, connection = data['prompt'], data['connection_id']
+    if action == 'balance':
+        require(model == '' and prompt == '' and isinstance(connection, str)
+                and str(uuid.UUID(connection)) == connection)
+        return ''
     require(isinstance(prompt, str) and 1 <= len(prompt) <= 600000)
     if action == 'probe':
         require(connection == '' and prompt == 'Reply with the single word OK.')
@@ -53,12 +57,54 @@ def request(action, model):
     return prompt
 
 
+MONEY = re.compile(r'-?(?:0|[1-9][0-9]{0,40})(?:[.][0-9]{1,20})?', re.ASCII)
+
+
+def read_balance(key):
+    context = ssl.create_default_context(cafile='/etc/ssl/certs/ca-certificates.crt')
+    connection = http.client.HTTPSConnection('api.deepseek.com', timeout=12, context=context)
+    try:
+        connection.request('GET', '/user/balance', headers={'Authorization': 'Bearer ' + key,
+                           'Accept': 'application/json', 'Accept-Encoding': 'identity'})
+        reply = connection.getresponse()
+        if reply.status in (401, 403):
+            raise Refused('provider_rejected_key')
+        require(reply.status == 200)
+        require(reply.headers.get_content_type() == 'application/json', 'provider_invalid_output')
+        raw = reply.read(MAX_REPLY + 1)
+    finally:
+        connection.close()
+    require(len(raw) <= MAX_REPLY and key.encode() not in raw, 'provider_invalid_output')
+    try:
+        data = json.loads(raw)
+        available, entries = data['is_available'], data['balance_infos']
+        require(type(available) is bool and type(entries) is list and len(entries) <= 2,
+                'provider_invalid_output')
+        seen, result = set(), []
+        for entry in entries:
+            currency = entry['currency']
+            require(currency in ('USD', 'CNY') and currency not in seen, 'provider_invalid_output')
+            seen.add(currency)
+            row = {'currency': currency}
+            for field in ('total_balance', 'granted_balance', 'topped_up_balance'):
+                if field in entry:
+                    amount = entry[field]
+                    require(isinstance(amount, str) and MONEY.fullmatch(amount), 'provider_invalid_output')
+                    row[field] = amount
+            result.append(row)
+        return json.dumps({'is_available': available, 'balance_infos': result}, separators=(',', ':'))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Refused('provider_invalid_output') from None
+
+
 def run():
-    require(len(sys.argv) == 3 and sys.argv[1] in ('probe', 'work'))
+    require(len(sys.argv) == 3 and sys.argv[1] in ('probe', 'work', 'balance'))
     action, model = sys.argv[1:]
     prompt = request(action, model)
     key = os.environ.pop('DEEPSEEK_API_KEY', '')
     require(re.fullmatch(r'sk-[A-Za-z0-9_-]{12,500}', key), 'provider_rejected_key')
+    if action == 'balance':
+        return read_balance(key)
     require(key not in prompt)
     body = json.dumps({'model': MODEL, 'max_tokens': 64 if action == 'probe' else 2048,
                        'thinking': {'type': 'disabled'}, 'stream': False,
