@@ -135,6 +135,9 @@ def _billing(app, grok_billing, *, include_plan=False, detail=False):
             if type(hello.get("protocolVersion")) is not int or hello["protocolVersion"] != 1:
                 raise Stop("zlyhanie")
             result = grok_billing._request(process, buffer, 2, "_x.ai/billing", {}, deadline)
+            # R7 2001247 kolo 1, nález 4: the window, period and observed_at_ms belong to the billing answer, not to
+            # the end of the optional identity read that follows it.
+            observed_ns = time.time_ns()
             registration = None
             if detail and isinstance(result.get("config"), dict):
                 # auth/info may expose a cached or expired profile by itself: read it only after the same ACP
@@ -154,13 +157,13 @@ def _billing(app, grok_billing, *, include_plan=False, detail=False):
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-    now = time.time()
+    now = observed_ns / 1_000_000_000
     try:
         window = grok_billing.included_window(result, now)
     except (ValueError, OverflowError, OSError):
         window = None
     details = grok_billing.billing_details(result, now)
-    response = {"window": window, "observed_at_ms": time.time_ns() // 1_000_000,
+    response = {"window": window, "observed_at_ms": observed_ns // 1_000_000,
                 "end_ms": details.get("end_ms")}
     if include_plan and isinstance(result.get("config"), dict) and "plan" in details:
         response["plan"] = details["plan"]

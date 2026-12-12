@@ -599,6 +599,11 @@ class LoginRefused(Exception):
 
 QUOTA_OPS = ('kvota', 'kvota_plan', 'kvota_detail')
 QUOTA_REPLY_LIMIT = 4096  # one console line (2001247)
+# R7 2001247 kolo 1, nález 3: the helper's kvota_detail line carries a valid registration (an e-mail of up to 128
+# characters, each up to 12 B as an ASCII JSON escape) and the allowlisted detail; its own limit, so that the console
+# limit (QUOTA_REPLY_LIMIT) decides about the detail only after the helper line was read. Other ops keep 1024 B.
+HELPER_LIMIT = 1024
+QUOTA_DETAIL_HELPER_LIMIT = 4096
 DETAIL_INTS = ('prepaidBalance', 'onDemandCap', 'onDemandUsed', 'monthlyLimit', 'used')
 BINDING_KEYS = ('connection', 'generation', 'owner', 'project', 'thread', 'agent', 'mode')
 
@@ -628,8 +633,8 @@ def read_request(conn, seconds=LOGIN_READ_SECONDS, limit=LOGIN_REQUEST):
     return request['op'], request['connection']
 
 
-def helper_line(child, seconds, conn=None):
-    """One JSON object from the helper; a readable console connection (EOF) cancels the attempt."""
+def helper_line(child, seconds, conn=None, limit=HELPER_LIMIT):
+    """One JSON object from the helper, at most limit bytes; a readable console connection (EOF) cancels it."""
     buf, deadline, fd = b'', time.monotonic() + seconds, child.stdout.fileno()
     watch = [fd] + ([conn] if conn is not None else [])
     while b'\n' not in buf:
@@ -645,7 +650,7 @@ def helper_line(child, seconds, conn=None):
         if not piece:
             raise LoginRefused('pomocnik_skoncil')
         buf += piece
-        if len(buf) > 1024:
+        if len(buf) > limit:
             raise LoginRefused('pomocnik_vystup')
     try:
         event = json.loads(buf.split(b'\n', 1)[0])
@@ -820,12 +825,19 @@ class HolderLogin:
         return self.quota_reply(event, provider, include_plan=read_plan)
 
     @staticmethod
-    def detail_binding(name, provider, cid):
-        """2001247: the holder slot's current durable binding for exactly this connection, or neplatne_spojenie."""
+    def detail_binding(name, provider, cid, pinned_thread=None):
+        """2001247: the holder slot's current durable binding for exactly this connection, or neplatne_spojenie.
+
+        R7 2001247 kolo 1, nález 2: a pinned holder (connection and thread in the launcher configuration) bound only in
+        its project thread has no canonical assignment. Its binding is the exact live context of the pinned
+        connection and thread (bridge_grok_context, as binding_alive reads it); a dynamic holder keeps its one
+        canonical assignment."""
         try:
             login = unix_login(name)
-            item = reg.grok_assignment(login) if provider == 'grok' else reg.grok_assignment(login, provider)
-        except Exception:  # no database, holder_mismatch: no binding, never another connection
+            extra = () if provider == 'grok' else (provider,)
+            item = (reg.grok_context(login, cid, pinned_thread, *extra) if pinned_thread is not None
+                    else reg.grok_assignment(login, *extra))
+        except Exception:  # no database, binding gone, holder_mismatch: no binding, never another connection
             raise LoginRefused('neplatne_spojenie') from None
         if (item is None or item.get('connection') != cid or item.get('mode') != 'subscription'
                 or not all(type(item.get(key)) is int and item[key] > 0
@@ -843,8 +855,10 @@ class HolderLogin:
             name = self.holder(cid)
         except LoginRefused as refused:
             raise LoginRefused('neplatne_spojenie' if str(refused) == 'nepripravene' else str(refused)) from None
-        provider = self.cfg.grok[name].get('provider', 'grok')
-        binding = self.detail_binding(name, provider, cid)
+        slot = self.cfg.grok[name]
+        provider = slot.get('provider', 'grok')
+        pinned = slot.get('thread') if slot.get('connection') == cid else None
+        binding = self.detail_binding(name, provider, cid, pinned)
         with self.lock:
             attempt = self.attempt.get(name, 0)
         try:
@@ -861,14 +875,14 @@ class HolderLogin:
         try:
             child = self.start(name, 'kvota_detail' if provider == 'grok' else 'kvota', cid)
             try:
-                event = helper_line(child, QUOTA_SECONDS)
+                event = helper_line(child, QUOTA_SECONDS, limit=QUOTA_DETAIL_HELPER_LIMIT)
             except LoginRefused as refused:
                 raise LoginRefused('vyprsalo' if str(refused) == 'vyprsalo' else 'zlyhanie') from None
         finally:
             stop(child)
             with self.lock:
                 self.measuring.discard(name)
-        if self.detail_binding(name, provider, cid) != binding:
+        if self.detail_binding(name, provider, cid, pinned) != binding:
             raise LoginRefused('neplatne_spojenie')
         with self.lock:
             if self.attempt.get(name, 0) != attempt:
