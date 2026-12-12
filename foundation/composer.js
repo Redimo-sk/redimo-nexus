@@ -749,7 +749,7 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
           // 2001373: no Codex work session at confirmation. Nothing was sent; a refresh would not change that, so
           // there is no "Obnoviť stav"; the preview stays available for a later attempt.
           if(error.status===409 && error.code==='codex_work_session_required'){
-            const line=add(status,'p','Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Správa ostáva uložená vo vlákne. Stav pripojenia Codexa vidno na karte agenta. Keď bude pracovná relácia pripojená, pošli správu znova.');
+            const line=add(status,'p','Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správa ostáva uložená vo vlákne. Pošli ju znova, keď bude pracovná relácia pripojená.');
             line.tabIndex=-1;previewButton.hidden=false;line.focus();
             return;
           }
@@ -771,7 +771,7 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
       if(!area.isConnected)return;
       if(onMissingLease && error.status===409 && error.code===pickupLeaseReason)onMissingLease(area.contains(document.activeElement) || document.activeElement===document.body);
       else status.textContent=error?.status===409 && error.code==='codex_work_session_required'?
-        'Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Stav pripojenia Codexa vidno na karte agenta. Keď bude pracovná relácia pripojená, pošli správu znova.':'Náhľad sa nepodarilo overiť.';
+        'Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správu pošli znova, keď bude pracovná relácia pripojená.':'Náhľad sa nepodarilo overiť.';
     }
     finally{busy=false;previewButton.disabled=false;}
   }

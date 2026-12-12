@@ -11,8 +11,8 @@ const path=require('node:path');
 const {chromium}=require('playwright');
 
 const root=process.env.BRIDGE_UI_FOUNDATION || path.resolve(__dirname,'../foundation');
-const noSessionPreview='Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Stav pripojenia Codexa vidno na karte agenta. Keď bude pracovná relácia pripojená, pošli správu znova.';
-const noSessionSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Správa ostáva uložená vo vlákne. Stav pripojenia Codexa vidno na karte agenta. Keď bude pracovná relácia pripojená, pošli správu znova.';
+const noSessionPreview='Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správu pošli znova, keď bude pracovná relácia pripojená.';
+const noSessionSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správa ostáva uložená vo vlákne. Pošli ju znova, keď bude pracovná relácia pripojená.';
 const origin='https://owner.invalid';
 const scope={thread:17,message:29};
 const codex='647edb5c-1d2c-4c36-ab08-10200cf2077b';
