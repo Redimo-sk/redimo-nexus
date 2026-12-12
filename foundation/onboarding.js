@@ -42,7 +42,7 @@ function showOnboarding(parent,chat,providerKey) {
     const personal=providerKey==='claude'?methods.get('claude_personal'):null;
     const manager=providerKey==='claude'?methods.get('claude_manager_terminal'):null;
     const defaultMethod=(providerKey==='claude' && methods.get('claude_subscription')) || manager || personal;
-    const forManager=method=>Boolean(method.nexus_mode) || officialTerminal(method) || method.flow==='vault_worker_api';
+    const forManager=method=>Boolean(method.nexus_mode) || (officialTerminal(method) && method.id!=='antigravity_personal') || method.flow==='vault_worker_api';
     for(const [connected,label] of [[true,'Pripojenie manažéra k Nexusu'],[false,'Samostatné použitie u poskytovateľa']]){
       const entries=[...methods].filter(([,method])=>forManager(method)===connected);
       if(!entries.length)continue;
@@ -343,8 +343,127 @@ function showOnboarding(parent,chat,providerKey) {
     stopWatching=()=>{stopped=true;clearTimeout(timer);limits.clear?.();cancel?.();};
     action(controls,'Obnoviť stav',check);void check();
   }
+  // A personal terminal is always addressed by the workspace returned for this profile.
+  // Leave credentials and the external account choice entirely in the official client.
+  const agyAttempts=new Map();
+  function showAntigravity(method){
+    vendorText(controls,'p',method,'guide');
+    if((method.app_installed ?? slot.app_installed)!==true || !chat.openAntigravityTerminal){
+      add(controls,'p','Osobný terminál Antigravity zatiaľ nie je pripravený.');
+      return;
+    }
+    const rev=generation,session=token;
+    let stopped=false,busy=false;
+    const live=()=>!stopped && rev===generation && session===token && panel.isConnected &&
+      !panel.closest('[hidden]') && (!panel.closest('dialog') || panel.closest('dialog').open);
+    stopWatching=()=>{stopped=true;};
+    const valid=id=>typeof id==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
+    const message='Stav profilu sa nepodarilo overiť. Obnov zoznam pripojení.';
+    async function send(data){
+      if(!live())throw Error();
+      const res=await fetch('/antigravity-profile',{method:'POST',cache:'no-store',
+        headers:{'X-Nexus-Key':session,'Content-Type':'application/json'},body:JSON.stringify(data)});
+      if(res.status===403)throw await ownerAccessError(res);
+      const row=await res.json();
+      if(!live())throw Error();
+      if(res.status===503 && row?.cleanup_pending===true && data.action==='withdraw' &&
+          data.generation===row.generation && row.enrollment==='withdrawn')return row;
+      if(!res.ok)throw Error();
+      if(data.action==='list')return row.accounts;
+      if(!valid(row.generation) || !valid(row.connection_id) ||
+          (data.generation && row.generation!==data.generation))throw Error();
+      return row;
+    }
+    const box=add(controls,'fieldset');
+    add(box,'legend','Osobné profily Antigravity');
+    const profiles=add(box,'div');
+    async function task(fn){
+      if(!live() || busy)return;
+      busy=true;box.disabled=true;accountStatus.textContent='';
+      try{await fn();}
+      catch{if(live()){profiles.replaceChildren();accountStatus.textContent=message;}}
+      finally{busy=false;box.disabled=false;}
+    }
+    function attempt(key){
+      if(!agyAttempts.has(key))agyAttempts.set(key,crypto.randomUUID());
+      return agyAttempts.get(key);
+    }
+    async function launch(source,row,action){
+      const key=action+row.generation;
+      const result=await send({action,generation:row.generation,request_id:attempt(key),confirm:true});
+      if(!live() || result.enrollment!=='enrolled' || result.connection_id!==row.connection_id ||
+          typeof result.workspace_id!=='string' || !/^[a-f0-9]{32}$/.test(result.workspace_id))throw Error();
+      const modal=source.closest('dialog.nx-wizard');
+      if(!await chat.openAntigravityTerminal(source,result.workspace_id)){
+        if(live())accountStatus.textContent='Súkromné okno sa neotvorilo. Obnov stav profilu a skús to znova.';
+        return;
+      }
+      if(live() && modal?.open)window.nxAgentWizard.close();
+    }
+    function paint(node,row){
+      node.replaceChildren();
+      const ref=row.generation;
+      const name='Profil · '+row.connection_id.slice(-8);
+      node.setAttribute('role','group');node.setAttribute('aria-label',name);
+      add(node,'strong',name);
+      if(row.enrollment==='withdrawn' && !row.cleanup_pending){
+        add(node,'p','Profil je odpojený.');return;
+      }
+      const signed=row.connected===true && row.native_status==='signed_in_profile_unverified'
+        && row.external_account_verified===false && row.account_verified===false;
+      const state=add(node,'p',row.cleanup_pending?'Odpojené. Čistenie osobného profilu ešte nie je dokončené.':
+        signed?'Prihlásené v tomto profile, účet neoverený':row.native_status==='signed_out'?
+          'Odhlásené v tomto profile.':'Prihlásenie zatiaľ nie je potvrdené.');
+      state.setAttribute('role','status');
+      if(!row.cleanup_pending){
+        const open=button(node,signed?'Otvoriť odhlásenie':'Otvoriť prihlásenie',()=>
+          task(()=>launch(open,row,signed?'launch_logout':'launch_login')));
+        button(node,'Overiť stav profilu',()=>task(async()=>{
+          const next=await send({action:'status',generation:ref});
+          if(next.connection_id!==row.connection_id)throw Error();
+          if(next.connected===true)agyAttempts.delete('launch_login'+ref);
+          if(next.native_status==='signed_out')agyAttempts.delete('launch_logout'+ref);
+          paint(node,next);node.querySelector('button')?.focus();
+        }));
+      }
+      const remove=button(node,row.cleanup_pending?'Dokončiť odpojenie':'Odpojiť profil',()=>{
+        remove.hidden=true;
+        const ask=add(node,'div');
+        add(ask,'p','Zavrieť okná a odstrániť miestne prihlásenie len pre '+name+'?');
+        button(ask,'Zrušiť',()=>{ask.remove();remove.hidden=false;remove.focus();}).focus();
+        button(ask,'Potvrdiť odpojenie',()=>task(async()=>{
+          const result=await send({action:'withdraw',generation:ref,confirm:true});
+          if(result.enrollment!=='withdrawn' || result.connection_id!==row.connection_id)throw Error();
+          agyAttempts.delete('launch_login'+ref);agyAttempts.delete('launch_logout'+ref);
+          paint(node,result);
+        }));
+      });
+    }
+    async function list(){
+      profiles.replaceChildren();
+      const rows=await send({action:'list'});
+      if(!Array.isArray(rows) || rows.some(r=>!valid(r?.generation) || !valid(r?.connection_id)) ||
+          ['generation','connection_id'].some(k=>new Set(rows.map(r=>r[k])).size!==rows.length))throw Error();
+      for(const row of rows)if(row.enrollment==='enrolled')paint(add(profiles,'div'),row);
+      if(!profiles.childElementCount)add(profiles,'p','Zatiaľ nemáš osobný profil Antigravity.');
+      return rows;
+    }
+    button(box,'Obnoviť zoznam profilov',()=>task(list));
+    const create=button(box,'Pripojiť nový profil Google',()=>task(async()=>{
+      const row=await send({action:'enroll',request_id:attempt('enroll'),confirm:true});
+      if(row.enrollment!=='enrolled')throw Error();
+      agyAttempts.delete('enroll');
+      const fresh=(await list()).find(r=>r.generation===row.generation &&
+        r.connection_id===row.connection_id && r.enrollment==='enrolled');
+      if(!fresh)throw Error();
+      if(!fresh.connected)await launch(create,fresh,'launch_login');
+    }));
+    queueMicrotask(()=>task(list));
+  }
+
   function showOfficialTerminal(method){
     controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
+    if(providerKey==='antigravity' && method.id==='antigravity_personal'){showAntigravity(method);return;}
     if(providerKey!=='claude'){
       add(controls,'p','Pripojenie zatiaľ nie je dostupné.');
       return;

@@ -857,7 +857,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert(!/API má vlastnú fakturáciu|0,10 USD/.test(await account.innerText()));
       await provider.press('Tab');assert(await mode.evaluate(el=>document.activeElement===el));
       const methods=catalogue[key].methods;
-      const forManager=m=>Boolean(m.nexus_mode) || m.flow==='official_terminal' || m.flow==='vault_worker_api';
+      const forManager=m=>Boolean(m.nexus_mode) || (m.flow==='official_terminal' && m.id!=='antigravity_personal') || m.flow==='vault_worker_api';
       const ordered=[...methods.filter(forManager),...methods.filter(m=>!forManager(m))];
       const labels=await mode.locator('optgroup').evaluateAll(nodes=>nodes.map(n=>n.label));
       assert.equal(labels.includes('Pripojenie manažéra k Nexusu'),methods.some(forManager));
@@ -883,7 +883,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         }
         if(m.flow==='official_terminal'){
           const managerNotice=account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true});
-          if(m.id==='claude_subscription'){
+          if(m.id==='antigravity_personal'){
+            assert.equal(await managerNotice.count(),0);assert.equal(m.nexus_mode,null);
+          }else if(m.id==='claude_subscription'){
             assert.equal(await managerNotice.count(),0);
             assert.equal(await account.getByRole('button',{name:'Otvoriť Claude Code',exact:true}).count(),0);
           }else await managerNotice.waitFor();

@@ -339,6 +339,7 @@ function renderFirstChat(item, heading, detail) {
       if(!account){
         const node=add(parent,'div');
         const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),
+          openAntigravityTerminal:async(source,id)=>ownerTerminal?.openAntigravityTerminal(source,id) ?? false,
           openClaudeSignIn:(...args)=>ownerTerminal?.openClaudeSignIn(...args),openClaudeManagerTerminal:(source,purpose)=>ownerTerminal?.openManager(source,purpose),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
@@ -866,10 +867,21 @@ function createOwnerTerminal(session){
     })();
     return ()=>end('');
   }
-  async function prepare(window,initialState){
+  // These purposes can only be created by a server-side enrollment, never by
+  // the terminal's generic create action or the Claude launcher allowlist.
+  const personalPurpose=p=>p==='agy_account' || p==='codex_account';
+  const workspaceId=id=>typeof id==='string' && /^[0-9a-f]{32}$/.test(id);
+  function assigned(snapshot,id,purpose){
+    if(!workspaceId(id) || snapshot?.active!==id || snapshot.visible!==true ||
+       !Number.isSafeInteger(snapshot.revision) || snapshot.revision<(workspace?.revision ?? 0) ||
+       !Array.isArray(snapshot.windows))return false;
+    const matches=snapshot.windows.filter(w=>w?.id===id);
+    return matches.length===1 && matches[0].purpose===purpose;
+  }
+  async function prepare(window,initialState,continueVisit=()=>true){
     if(!window || window.frame || window.pending || !unlocked())return;
     window.pending=true;
-    const live=()=>valid() && windows.includes(window);
+    const live=()=>valid() && windows.includes(window) && continueVisit();
     const status=window.status;
     window.retry.setAttribute('aria-disabled','true');
     status.textContent='Načítava sa…';
@@ -882,7 +894,8 @@ function createOwnerTerminal(session){
         window.retry.hidden=false;
         return;
       }
-      if(window.purpose && !state.purposes?.includes(window.purpose)){
+      if(personalPurpose(window.purpose) ? !assigned(state.workspace,window.stableId,window.purpose) :
+         window.purpose && !state.purposes?.includes(window.purpose)){
         status.textContent='Pripojenie zatiaľ nie je dostupné.';window.retry.hidden=false;return;
       }
       const terminal=new URL(state.origin);
@@ -1072,11 +1085,12 @@ function createOwnerTerminal(session){
     }).catch(failed);
     return actions;
   }
-  function applyWorkspace(snapshot){
+  function applyWorkspace(snapshot,display=true){
     if(!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision<0 ||
        typeof snapshot.visible!=='boolean' || !Array.isArray(snapshot.windows) || snapshot.windows.length>6 ||
-       snapshot.windows.some(w=>!w || !/^[0-9a-f]{32}$/.test(w.id) || typeof w.title!=='string' ||
-         (w.purpose!==null && !['claude_manager','claude_subscription'].includes(w.purpose))) ||
+       snapshot.windows.some(w=>!w || !workspaceId(w.id) || typeof w.title!=='string' ||
+         (w.purpose!==null && !personalPurpose(w.purpose) && !['claude_manager','claude_subscription'].includes(w.purpose)) ||
+         windows.some(local=>local.stableId===w.id && local.purpose!==w.purpose)) ||
        new Set(snapshot.windows.map(w=>w.id)).size!==snapshot.windows.length ||
        (snapshot.active!==null && !snapshot.windows.some(w=>w.id===snapshot.active)))throw Error('terminal workspace');
     workspace=snapshot;
@@ -1090,6 +1104,8 @@ function createOwnerTerminal(session){
       const w=windows.find(w=>w.stableId===item.id) || createWindow(false,item.purpose,item.id);
       if(w)w.manual=safeTitle(item.title);
     }
+    // Keep an existing pane selected until the specific ticket has been issued.
+    if(!display){selectWindow(windows.includes(selected)?selected:null);return;}
     const target=windows.find(w=>w.stableId===snapshot.active);
     if(target!==selected)selectWindow(target);else paintNames();
     plus.disabled=windows.length>=6;minus.disabled=rename.disabled=!target;
@@ -1136,7 +1152,11 @@ function createOwnerTerminal(session){
     if(!w || !windows.includes(w))return;
     if(workspace && workspace.active!==w.stableId && !await change({action:'select',id:w.stableId}))return;
     if(workspace && !workspace.visible && !await change({action:'visibility',visible:true}))return;
-    selectWindow(w);prepare(w);focusSelection(w,enter);
+    if(!windows.includes(w) || (workspace && workspace.active!==w.stableId))return;
+    selectWindow(w);
+    // The server can already mark a window visible after a cancelled wizard handoff.
+    if(workspace?.visible && panel.hidden)showPanel(null,false);
+    prepare(w);focusSelection(w,enter);
   }
   function visitWindow(w,enter){return enqueue(()=>choose(w,enter));}
   async function addWindow(purpose){
@@ -1155,7 +1175,42 @@ function createOwnerTerminal(session){
     });
     hide(true);
   }
+  async function openAntigravityTerminal(source,id){
+    if(!workspaceId(id) || !unlocked() || !chat?.isConnected || !source?.isConnected)return false;
+    const view=chat,dialog=source.closest('dialog');
+    // A later click, dismissal, route change or closed wizard cancels this visit.
+    // Never initialize a shell or select a different tab on a missing assignment.
+    const current=()=>actions===visit && unlocked() && chat===view && view.isConnected &&
+      source.isConnected && (!dialog || (dialog.open && dialog.contains(source)));
+    const visit=actions.then(async()=>{
+      if(initializing)await initializing;
+      if(!current())return false;
+      const state=await request('/terminal/status'),snapshot=state.workspace;
+      if(!current() || state.available!==true || !assigned(snapshot,id,'agy_account'))return false;
+      noteRoute(state);
+      applyWorkspace(snapshot,false);
+      initialized=true;
+      const w=windows.find(entry=>entry.stableId===id && entry.purpose==='agy_account');
+      if(!w || w.pending)return false;
+      if(!w.frame)await prepare(w,state,current);
+      if(!current() || !w.frame || w.origin!==state.origin)return false;
+      selectWindow(w);
+      opener=dialog?trigger:source;
+      if(panel.hidden)showPanel(opener,false);
+      if(panel.hidden)return false;
+      // The caller closes the native modal after the handoff. Focus only the
+      // selected terminal, once it is no longer inert behind the dialog.
+      requestAnimationFrame(()=>{
+        if(actions===visit && chat===view && !dialog?.open && !document.querySelector('dialog[open]'))
+          focusSelection(w,true);
+      });
+      return true;
+    }).catch(()=>false);
+    actions=visit;
+    return visit;
+  }
   function openManager(source,purpose='claude_manager'){
+    if(purpose!=='claude_manager' && purpose!=='claude_subscription')return false;
     if(!initialized || workspace){
       enqueue(async()=>{
         if(!workspace){openManager(source,purpose);return;}
@@ -1252,7 +1307,7 @@ function createOwnerTerminal(session){
   },events);
   const lock=new MutationObserver(()=>{sync();if(unlocked() && !initialized)initialize();});
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,openManager,openClaudeSignIn,sync,place:position,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
+  return {matches:key=>valid() && key===session,open,openManager,openClaudeSignIn,openAntigravityTerminal,sync,place:position,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     for(const s of sides){s.panel.remove();s.trigger.remove();}
     for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});

@@ -192,6 +192,7 @@ async function access(key){
 
 function close(){
   if(!dlg)return;
+  terminalWatch?.disconnect();terminalWatch=null;
   run++;
   try{hooks.park?.();}catch{}
   const node=dlg;dlg=null;s=null;
@@ -212,6 +213,7 @@ function askClose(){
 }
 
 function go(step){
+  terminalWatch?.disconnect();terminalWatch=null;
   run++;
   try{hooks.park?.();}catch{}
   s.step=step;s.notice='';
@@ -295,6 +297,7 @@ function account(body){
   return heading;
 }
 function showWay(host){
+  terminalWatch?.disconnect();terminalWatch=null;
   run++;
   try{hooks.park?.();}catch{}
   host.replaceChildren();
@@ -302,7 +305,7 @@ function showWay(host){
     if(typeof hooks.mount!=='function'){add(host,'p','Prihlásenie poskytovateľa sa v tomto zobrazení nedá otvoriť. Otvor Správu manažérov L0+.');return;}
     const place=add(host,'div');place.className='nx-wizard-login';
     hooks.mount(place,s.provider,false,inventory() ? nativeReady : null);
-    watchTerminal();
+    if(s.provider!=='antigravity')watchTerminal();
   }else keyForm(host);
 }
 // The official terminal opens in the right strip, outside this modal dialog: the wizard closes so the terminal can be used.
@@ -625,13 +628,15 @@ function rotateForm(line,item){
 // Step 3: what is connected and where to go next; nothing is assigned here.
 function done(body){
   const label=names().get(s.provider) || s.provider;
-  const heading=add(body,'h3',inventory() && !s.connected ? 'Prehľad pripojenia' : 'Hotovo');
+  const personal=s.provider==='antigravity';
+  const heading=add(body,'h3',personal || (inventory() && !s.connected) ? 'Prehľad pripojenia' : 'Hotovo');
   const ready=(s.accounts || []).filter(item=>item.provider===s.provider && item.state==='ready');
   const p=add(body,'p');
   if(ready.length){p.append('Pripojené účty s kľúčom API pre ');add(p,'bdi',label).dataset.userContent='';p.append(': '+ready.length+'.');}
   else{p.append('Poskytovateľ', ' · ');add(p,'bdi',label).dataset.userContent='';}
-  add(body,'p','Do projektu a vlákna agenta zaradíš v Správe manažérov L0+ a v projekte.');
-  if(!inventory()){
+  if(personal)add(body,'p','Prihlásenie je osobné. Stav profilu overíš pri spôsobe pripojenia. Použitie v chate vyžaduje samostatné oprávnenie.');
+  else add(body,'p','Do projektu a vlákna agenta zaradíš v Správe manažérov L0+ a v projekte.');
+  if(!personal && !inventory()){
     if(!s.connected)document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
     s.connected=true;
   }
