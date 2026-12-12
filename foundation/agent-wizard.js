@@ -77,6 +77,10 @@ function live(mine){return mine===run && dlg && dlg.open;}
 // makes a method inactive; true, null (K9 could not tell) and a broker without the action (400) leave it as it was, and
 // the broker still refuses a method without its adapter with unsupported_method before the vault (second guard).
 const UNSUPPORTED='Pripojenie kľúčom API pre tohto poskytovateľa Nexus zatiaľ nepodporuje.';
+// The K9 list does not name the model of an account, so for a method with a model rule the owner gives the model
+// again at every verify and every new key (an older account may have none; K9 keeps it with the new key).
+const NO_MODEL='Overenie aj práca s účtom používajú zvolený model. Nexus nevie zistiť, či ho účet už má, preto ho zvoľ pri každom overení. Bez modelu môže práca zlyhať, aj keď overenie prejde.';
+const modelOk=(rule,value)=>typeof value==='string' && (rule.options ? rule.options.some(option=>option.id===value) : rule.re.test(value));
 function adapterOff(id){return s.adapters?.get(id)===false;}
 // The catalogue has vault methods for the provider and K9 says none of them has its adapter.
 function keyUnsupported(key){
@@ -461,6 +465,11 @@ function modelChoice(parent,title,options,where){
   for(const option of options)add(select,'option',option.label).value=option.id;
   return select;
 }
+// The exact model ID of a method whose rule has a pattern (the text twin of modelChoice).
+function modelText(parent,title){
+  const field=input(parent,title,'model','text');field.required=true;field.autocomplete='off';field.spellcheck=false;
+  return field;
+}
 function input(form,label,name,type){
   const wrap=add(form,'label');add(wrap,'span',label);
   // Catalogue element of the Studio form dialog (rd-form-input).
@@ -545,13 +554,16 @@ function accountRow(list,item){
     if(settling.has(item.account_id))ask.disabled=true;
   }
   if(item.state!=='verifying'){
-    // A method with a list of models verifies the model the owner chooses here; the provider may bill the call.
+    // A method with a model rule verifies the model the owner gives here (a choice from its list or the exact ID by
+    // its pattern); the provider may bill the call.
     const rule=modelRules[item.access_method];
-    const model=rule?.options ? modelChoice(line,'Model na toto overenie',rule.options) : null;
+    const model=rule ? (rule.options ? modelChoice(line,'Model na toto overenie',rule.options) : modelText(line,rule.label)) : null;
+    if(model)add(line,'p',NO_MODEL).className='nx-wizard-reason';
     if(model && rule.verifyNote)add(line,'p',rule.verifyNote);
     const verifyButton=btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
-      if(model && !model.value){model.focus();status(line.closest('.nx-wizard-way'),'Vyber model na overenie.',true);return;}
-      const host=line.closest('.nx-wizard-way'),chosen=model?.value,mine=run;
+      if(model && !modelOk(rule,model.value.trim())){model.focus();
+        status(line.closest('.nx-wizard-way'),rule.options ? 'Vyber model na overenie.' : 'Zadaj presné ID modelu na overenie.',true);return;}
+      const host=line.closest('.nx-wizard-way'),chosen=model?.value.trim(),mine=run;
       // From the click the row is verifying: no second verify and no "Zadať kľúč znova" until K9 answers.
       update(item.account_id,{state:'verifying',reason:null});
       keyFormRedraw(host);
@@ -577,6 +589,9 @@ function rotateForm(line,item){
   host.querySelectorAll('.nx-wizard-rotate').forEach(other=>other.remove());
   const form=add(line,'form');form.className='nx-wizard-rotate';form.noValidate=true;
   const fields=add(form,'fieldset');fields.disabled=true;
+  // With a model rule the new key goes with the model the owner gives (K9 keeps it with the new key, see NO_MODEL).
+  const rule=modelRules[item.access_method] || null;
+  const model=rule ? (rule.options ? modelChoice(fields,rule.label,rule.options) : modelText(fields,rule.label)) : null;
   const key=input(fields,'Nový kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   const consent=add(fields,'p');consent.hidden=true;consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-rotate-consent';
   const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.className='rd-btn';submit.dataset.act='rotate';
@@ -600,9 +615,11 @@ function rotateForm(line,item){
       note.textContent='Text súhlasu sa nepodarilo overiť. Zatvor sprievodcu a skús to znova.';return;}
     let secret=key.value;key.value='';
     if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
+    if(model && !modelOk(rule,model.value.trim())){secret='';note.setAttribute('role','alert');note.textContent=rule.hint;model.focus();return;}
     const rotateId=crypto.randomUUID();
     const data={action:'rotate',account_id:item.account_id,credential:secret,expected_generation:item.generation,api_consent:true,
       consent_version:consent.dataset.version,consent_lang:consent.lang,consent_sha256:shown,request_id:rotateId};
+    if(model)data.model=model.value.trim();
     secret='';
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
     const answer=await k9(data);

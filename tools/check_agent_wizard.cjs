@@ -1199,6 +1199,42 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           console.log('PASS Gemini exact ID and Meta adapter model list, empty choice blocked, explicit selection stored.');
         }finally{await ctx.close();}
       }
+      for(const [method,provider,bad,good] of [['gemini_vault_api','gemini','models/gemini-x','gemini-test'],['meta_vault_api','meta',null,'muse-ember']]){
+        // An older account of a method with a model rule (K9 does not name its model): verify and a new key both need
+        // the model given explicitly; nothing goes out without it, and the key field is emptied.
+        const start={account_id:'acc-syntheticky-'+provider,provider,access_method:method,label:'Starší účet',state:'ready',generation:2,
+          key_saved_at:'2026-12-07T19:00:00Z'};
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:rotatingK9(start)});
+        try{
+          const sent=action=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action===action);
+          const until=async ok=>{for(let i=0;i<150 && !ok();i++)await page.waitForTimeout(100);assert.ok(ok());};
+          const give=async(field,value)=>{if(await field.evaluate(f=>f.tagName)==='SELECT')await field.selectOption(value);else await field.fill(value);};
+          await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+          await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+          await page.locator('.nx-wizard-providers button[data-provider="'+provider+'"]').click();
+          const row=page.locator('.nx-wizard-accounts li').first();await row.waitFor();
+          assert.match(await row.textContent(),/používajú zvolený model/);
+          const field=row.locator('[name=model]');
+          await row.locator('button[data-act=verify]').click();
+          assert.equal(sent('verify').length,0);assert.equal(await field.evaluate(m=>m===document.activeElement),true);
+          if(bad){await field.fill(bad);await row.locator('button[data-act=verify]').click();assert.equal(sent('verify').length,0);}
+          await give(field,good);await row.locator('button[data-act=verify]').click();
+          await until(()=>sent('verify').length===1);assert.equal(sent('verify')[0].model,good);
+          await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li button[data-act=rotate-open]')?.disabled===false,null,{timeout:15000});
+          await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').first().click();
+          const form=page.locator('form.nx-wizard-rotate');
+          const key=form.locator('input[name=credential]:not(:disabled)');await key.waitFor();
+          const rotateModel=form.locator('[name=model]');
+          await key.fill(KEY);await form.locator('[data-act=rotate]').click();
+          assert.equal(sent('rotate').length,0);assert.equal(await key.inputValue(),'');
+          assert.equal(await rotateModel.evaluate(m=>m===document.activeElement),true);
+          if(bad){await rotateModel.fill(bad);await key.fill(KEY);await form.locator('[data-act=rotate]').click();assert.equal(sent('rotate').length,0);}
+          await give(rotateModel,good);await key.fill(KEY);await form.locator('[data-act=rotate]').click();
+          await until(()=>sent('rotate').length===1);assert.equal(sent('rotate')[0].model,good);
+          assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+          console.log('PASS older '+provider+' account without a known model: verify and a new key need the explicit model, nothing sent without it.');
+        }finally{await ctx.close();}
+      }
       const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
       try{
         await start(page);await choose(page,'groq');
