@@ -544,3 +544,4 @@ grok_nexus_bot.py
 grok_nexus_model.py
 grok_nexus_seccomp.py
 grokbot-grok-nexus.unit
+console-thread-members-once.sql

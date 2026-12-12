@@ -766,6 +766,14 @@
   "sha256": "6f4403b345a7e173ed8e9c3f6034b35fc73722901492e67c63899fea53644151",
   "rerunnable": true,
   "rollback": "Forward-only expand. Restore the previous application (R6c): the B1 launcher then records no measurement of its own, opens no run and a bot runs only after a measurement of the console's native Grok session; R6c charges runs with b1_bot_usage_record (0089) as before. Nothing is removed (No-Delete): the table b1_bot_run with its rows and its data_class row, the procedures b1_grok_window, b1_bot_run_open, b1_bot_run_end, b1_bot_run_close and b1_bot_runs_open, their EXECUTE grants to nexus-grok-nexus and the recorded measurements stay; R6c does not use them. No existing table, column, row or grant is changed by 0090."
+ },
+ {
+  "id": "0091",
+  "file": "console-thread-members-once.sql",
+  "kind": "expand",
+  "sha256": "a896e75bb7ed6e1137164a37adeb6226ba4783eb2215d4b302d39a5f2be79d6f",
+  "rerunnable": true,
+  "rollback": "Re-apply 0087 holder-bridge-codex.sql (its CREATE OR REPLACE body of owner_console_thread_members): the view then gives the same rows again, with each helper view expanded per branch. Only this view is replaced; no table, row, procedure or grant changes and nothing is removed (No-Delete)."
  }
  ]
 }

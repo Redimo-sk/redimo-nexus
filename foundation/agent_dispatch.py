@@ -422,12 +422,15 @@ def public_roster(raw,busy,sessions):
             limits.append(dict(window=w["kind"],used_percent=float(Decimal(w["used_pct"])) if w["used_pct"] is not None else None,
                     remaining=w["remaining"],reset_at=w["resets_at"],source=w["source"],observed_at=w["measured_at"],
                     freshness={"positive":"fresh","exhausted":"fresh","not_applicable":"fresh","stale":"stale"}.get(w["state"],"unknown")))
+        # Buzz K3: connection_id is exactly the one agent_readiness read for this agent (owner_readiness_scope); nothing
+        # derived, no target. A card links the agent to an account only on an exact match of it.
         agents.append(dict(id=row["agent"],name=row["name"],provider=row["provider"],device=row.get("device"),
+                    connection_id=row["connection_id"],
                     role="L0+" if row["agent"] in managers else None,eligible=state=="ready" and row["dispatchable"],
                     last_agent_ack_at=row["last_ack_at"],last_agent_reply_at=row["last_reply_at"],
                     state=state,reason=("identity_unverified" if state=="unbound" else row["reasons"][0] if row["reasons"] else None),observed_at=row["measured_at"],limits=limits))
     for slot in raw["manager_slots"]:
         if not slot["identity_bound"]:
             agents.append(dict(id="manager-slot:"+slot["provider"],name=slot["provider"],provider=slot["provider"],
-                    role="L0+",device=None,eligible=False,state="unbound",reason="identity_unverified",observed_at=None,limits=[]))
+                    role="L0+",device=None,connection_id=None,eligible=False,state="unbound",reason="identity_unverified",observed_at=None,limits=[]))
     return {"agents":agents}

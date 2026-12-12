@@ -294,6 +294,14 @@ def run(prefix):
                           "   readiness state 'ready', dispatchable", [(a["state"], a["reasons"]) for a in rows])
                     check(grok_state(roster) and all(st == "ready" for _, st, _ in grok_state(roster)),
                           "3. public_roster state 'ready'", grok_state(roster))
+                    # Buzz K3: /agent-readiness names the agent's connection exactly as its connection record.
+                    for agent in [a for a in roster["agents"] if a["provider"] == "grok"]:
+                        record = sql("USE nexus; SELECT GROUP_CONCAT(c.connection_id) FROM readiness_connection c "
+                                     "JOIN agent g ON g.id=c.agent_id JOIN readiness_selected s ON s.connection_id="
+                                     "c.connection_id AND s.agent_id=c.agent_id WHERE g.agent_key='%s'" % agent["id"])
+                        check(agent.get("connection_id") == cid == record,
+                              "3b. public_roster connection_id equals the agent's connection record",
+                              (agent.get("connection_id"), cid, record))
                     s = ob.dispatch.sessions.get("grok")
                     check(s is not None and s.generation == cid and selected() == sel0 == f"{cid}/grok_device"
                           and connections() == conns0, "4. CID, selection and connections unchanged",

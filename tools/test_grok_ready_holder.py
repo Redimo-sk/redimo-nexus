@@ -341,6 +341,20 @@ class RosterTest(Base):
         after = ob.roster()["agents"][0]["state"]
         self.assertEqual((before, after), ("unbound", "ready"))
 
+    def test_public_roster_names_the_exact_connection(self):
+        # Buzz K3: connection_id is the readiness row's own value, unchanged; an unbound manager slot has none.
+        raw = {"manager_slots": [{"agent": "g", "identity_bound": True, "provider": "grok"},
+                                 {"agent": None, "identity_bound": False, "provider": "codex"}],
+               "agents": [{"agent": "g", "name": "Grok", "provider": "grok", "local_manager": False,
+                           "connection_id": CID, "reasons": [], "dispatchable": True, "windows": [],
+                           "last_ack_at": None, "last_reply_at": None, "measured_at": None},
+                          {"agent": "w", "name": "Worker", "provider": "grok", "local_manager": False,
+                           "connection_id": None, "reasons": ["identity_unverified"], "dispatchable": False,
+                           "windows": [], "last_ack_at": None, "last_reply_at": None, "measured_at": None}]}
+        agents = agent_dispatch.public_roster(raw, set(), {})["agents"]
+        self.assertEqual([(a["id"], a["connection_id"]) for a in agents],
+                         [("g", CID), ("w", None), ("manager-slot:codex", None)])
+
 
 class CardStatusTest(Base):
     def test_status_verified_takes_over(self):
