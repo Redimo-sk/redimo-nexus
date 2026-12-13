@@ -122,7 +122,7 @@ async function suite(src){
 const mutants=[
   ['the wait takes a status of another target',"      if(!sameTarget(answer,target)){await settle(id,host,mine,k9Errors.conflict,true);return;}\n",''],
   ['a list ready without the receipt is taken',"ended?.state==='ready' && (ended.model ?? '')===target.model &&\n    (target.revision===null || ended.revision===target.revision) && onTarget(row,target)","row?.state==='ready'"],
-  ['the receipt model is not compared',"(ended.model ?? '')===target.model && ",''],
+  ['the receipt model is not compared',"(ended.model ?? '')===target.model &&\n    ",''],
   ['a stale model counts as ready',"item.model_stale!==true && ",''],
   ['verify sends no expected_model',"expected_model:target.model,",''],
   ['store verifies without reading the model',"  const now=await k9({action:'status',account_id:id});","  const now={body:{...item,state:'key_saved'}};"],
