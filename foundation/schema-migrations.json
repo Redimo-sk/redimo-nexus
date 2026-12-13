@@ -809,7 +809,7 @@
   "id": "0101",
   "file": "bridge-capture-skip-counter.sql",
   "kind": "expand",
-  "sha256": "4ce465c481b718eb8e1306e4b53c2768a3969cda6e5366629b47a36a2868b850",
+  "sha256": "128b192533d12c752773fab0ba73ec81a132f9f19980eb26afd07870fcca8096",
   "rerunnable": true,
   "rollback": "Forward-only expand. Re-run 0071 bridge-owner-capture-resilience.sql (CREATE OR REPLACE) to restore the previous trigger and view: captures are skipped silently again. Nothing is removed (No-Delete): bridge_capture_skip with its rows, its data_class row and owner_bridge_capture_health with SELECT for nexus_owner_console stay; the previous application does not read them.",
   "allow": [

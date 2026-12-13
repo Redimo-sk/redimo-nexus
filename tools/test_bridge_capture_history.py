@@ -224,10 +224,34 @@ DELIMITER ;""")
             sql("INSERT INTO reviewed_codex_pair_setting SELECT * FROM qa_setting_copy; DROP TABLE qa_setting_copy")
             post("setting-row-restored", current)
             assert owner("SELECT CONCAT_WS(':',skipped,sql_errors,setting_missing) FROM owner_bridge_capture_health") == "6:5:1"
+            sql("""DELIMITER //
+CREATE TRIGGER qa_counter_unavailable BEFORE INSERT ON bridge_capture_skip FOR EACH ROW
+BEGIN UPDATE qa_fault_counter SET n=n+1; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture_counter_unavailable'; END//
+CREATE TRIGGER qa_capture_unavailable BEFORE INSERT ON bridge_owner_input FOR EACH ROW
+BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture_capture_unavailable'; END//
+DELIMITER ;""")
+            sql("FLUSH TABLES")
+            post("capture-and-counter-failed", None)
+            sql("DROP TRIGGER qa_capture_unavailable; FLUSH TABLES")
+            sql("CREATE TABLE qa_setting_copy AS SELECT * FROM reviewed_codex_pair_setting WHERE singleton=1; DELETE FROM reviewed_codex_pair_setting WHERE singleton=1")
+            post("setting-missing-and-counter-failed", None)
+            sql("INSERT INTO reviewed_codex_pair_setting SELECT * FROM qa_setting_copy; DROP TABLE qa_setting_copy")
+            sql("DROP TRIGGER qa_counter_unavailable; FLUSH TABLES")
+            assert sql("SELECT n FROM qa_fault_counter") == "5"
+            print("PASS 2000786: a failing counter write never blocks the owner message (capture fault and missing setting), the counter stays 6", flush=True)
+            post("counter-restored", current)
             print("PASS 2000786: owner counter 6 skips = 5 SQL errors (1644, 1370, 1142, 1449, 1452) + 1 missing setting; capture-disabled and no-pair are not counted")
             sql(f"UPDATE manager_pair_scope SET valid_until=UTC_TIMESTAMP()-INTERVAL 1 SECOND WHERE thread_id={tid}")
             unmapped = post("no-pair", None)
             assert sql(f"SELECT COUNT(*) FROM manager_pair_target WHERE message_id={unmapped}") == "0"
+            sql(view.replace("DEFINER=CURRENT_USER", "DEFINER='qa_ghost'@'localhost'"))
+            sql("FLUSH TABLES")
+            unmapped = post("no-pair-with-invalid-candidate-definer", None)
+            assert sql(f"SELECT COUNT(*) FROM manager_pair_target WHERE message_id={unmapped}") == "0"
+            sql(view)
+            sql("FLUSH TABLES")
+            assert owner("SELECT CONCAT_WS(':',skipped,sql_errors,setting_missing) FROM owner_bridge_capture_health") == "6:5:1"
+            print("PASS 2000786: a message without a reviewed pair target is not counted even with an invalid candidate DEFINER", flush=True)
             for mid, cid in captures:
                 assert sql(f"SELECT connection_id FROM bridge_owner_input WHERE message_id={mid}") == cid
             print("PASS earlier provenance retained; no historical capture backfill")

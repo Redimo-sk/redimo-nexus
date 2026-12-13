@@ -8,8 +8,11 @@
 -- rolled-back transactions are still re-raised) and makes every skip visible:
 --  * bridge_capture_skip: one row per skipped capture, without any text: time, reason, MariaDB error number,
 --    message and provider ids. Reasons: sql_error (the capture statement failed) and setting_missing (no
---    singleton=1 row although the message has a reviewed pair target). capture_enabled=0 is the owner's own stop
---    and is not counted. Only Codex recipients are captured and counted; other recipients leave at once.
+--    singleton=1 row although the message has a reviewed pair target); error_code NULL = number not available.
+--    capture_enabled=0 is the owner's own stop
+--    and is not counted. Only Codex recipients with a reviewed pair target are captured and counted; others leave
+--    before the candidate view is opened. Each counter row is written under its own handler: the counter never
+--    blocks the owner message (if it cannot be written either, the message stays saved, as with audit_gap).
 --  * owner_bridge_capture_health: the counter for the owner console (SELECT for nexus_owner_console).
 --  * bridge_owner_capture_candidate is created again with an explicit DEFINER (the account that runs this DDL,
 --    root@localhost through nexus_migrate.py); the unit stops before any change unless that account exists.
@@ -34,7 +37,7 @@ CREATE TABLE IF NOT EXISTS bridge_capture_skip (
  message_id BIGINT UNSIGNED NOT NULL,
  provider_id BIGINT UNSIGNED NOT NULL,
  KEY ix_bridge_capture_skip_at (occurred_at),
- CONSTRAINT ck_bridge_capture_skip_code CHECK ((reason = 'sql_error') = (error_code IS NOT NULL))
+ CONSTRAINT ck_bridge_capture_skip_code CHECK (reason = 'sql_error' OR error_code IS NULL)
 ) ENGINE=InnoDB;
 
 INSERT INTO data_class(table_name,column_name,class,retention_profile,purpose,unit_id)
@@ -65,29 +68,46 @@ CREATE OR REPLACE DEFINER=CURRENT_USER TRIGGER bridge_capture_owner_input AFTER 
  FOLLOWS codex_single_capture
 capture: BEGIN
  DECLARE v_code INT UNSIGNED DEFAULT NULL;
+ DECLARE v_count, v_i INT DEFAULT 0;
+ DECLARE v_state CHAR(5);
+ DECLARE v_errno INT UNSIGNED;
  -- A transaction already rolled back by the engine cannot be reported as saved.
  DECLARE EXIT HANDLER FOR 1213,1205,1317,1927,1969,SQLSTATE '40001' RESIGNAL;
  -- A bridge-only statement error must not roll back an otherwise valid local owner message, but it is counted.
  DECLARE EXIT HANDLER FOR SQLEXCEPTION
  BEGIN
-   GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
+   -- The error number of the first exception condition: earlier warnings and notes (class 00/01/02) and the stack
+   -- trace entries MariaDB appends after the error (4094 "At line ...") are skipped; NULL when none is available.
+   GET DIAGNOSTICS v_count = NUMBER;
+   SET v_i = 1;
+   WHILE v_i <= v_count AND v_code IS NULL DO
+     GET DIAGNOSTICS CONDITION v_i v_state = RETURNED_SQLSTATE, v_errno = MYSQL_ERRNO;
+     IF LEFT(v_state, 2) NOT IN ('00', '01', '02') AND v_errno <> 4094 THEN SET v_code = v_errno; END IF;
+     SET v_i = v_i + 1;
+   END WHILE;
    BEGIN
      DECLARE EXIT HANDLER FOR 1213,1205,1317,1927,1969,SQLSTATE '40001' RESIGNAL;
-     -- If even the counter cannot be written, the message stays saved (as in 0071).
+     -- The counter never blocks the owner message: if even this row cannot be written, the message stays saved
+     -- (the same rule as audit_gap in audit-triggers.sql).
      DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN END;
      INSERT INTO bridge_capture_skip(occurred_at,reason,error_code,message_id,provider_id)
-     VALUES (UTC_TIMESTAMP(3),'sql_error',LEAST(COALESCE(v_code,0),65535),NEW.message_id,NEW.provider_id);
+     VALUES (UTC_TIMESTAMP(3),'sql_error',LEAST(v_code,65535),NEW.message_id,NEW.provider_id);
    END;
  END;
  IF @p4_direct_request IS NULL OR NOT (@nexus_origin <=> 'console') THEN LEAVE capture; END IF;
- -- Only Codex recipients are captured (the candidate view selects provider_key='codex'); other recipients of the
- -- same message are neither captured nor counted.
+ -- Only Codex recipients with a reviewed pair target can be captured (the candidate view selects provider_key='codex'
+ -- and joins manager_pair_target): other recipients and messages without a target are neither captured nor counted,
+ -- and the candidate view is not opened for them.
  IF NOT EXISTS (SELECT 1 FROM provider WHERE id=NEW.provider_id AND provider_key='codex') THEN LEAVE capture; END IF;
+ IF NOT EXISTS (SELECT 1 FROM manager_pair_target WHERE message_id=NEW.message_id AND provider_id=NEW.provider_id)
+ THEN LEAVE capture; END IF;
  IF NOT EXISTS (SELECT 1 FROM reviewed_codex_pair_setting WHERE singleton=1) THEN
-   IF EXISTS (SELECT 1 FROM manager_pair_target WHERE message_id=NEW.message_id AND provider_id=NEW.provider_id) THEN
+   BEGIN
+     DECLARE EXIT HANDLER FOR 1213,1205,1317,1927,1969,SQLSTATE '40001' RESIGNAL;
+     DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN END;
      INSERT INTO bridge_capture_skip(occurred_at,reason,error_code,message_id,provider_id)
      VALUES (UTC_TIMESTAMP(3),'setting_missing',NULL,NEW.message_id,NEW.provider_id);
-   END IF;
+   END;
    LEAVE capture;
  END IF;
  IF NOT EXISTS (SELECT 1 FROM reviewed_codex_pair_setting WHERE singleton=1 AND capture_enabled=1)
