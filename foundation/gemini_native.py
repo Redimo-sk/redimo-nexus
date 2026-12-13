@@ -63,7 +63,7 @@ def tree_digest(top: Path, *, require_root: bool = True) -> str | None:
     return hashlib.sha256("".join(sorted(lines)).encode()).hexdigest()
 
 
-def installed():
+def _verified_cli():
     if not pinned():
         return False
     try:
@@ -81,6 +81,45 @@ def installed():
         return False
 
 
+# Gemini reads system defaults before the user's own privacy preferences.
+# Keep this setting scoped to our command, outside both HOME and the pinned tree.
+DEFAULTS = ROOT / "system-defaults.json"
+DEFAULT_BYTES = b'{"privacy":{"usageStatisticsEnabled":false}}\n'
+
+
+def _valid_defaults():
+    try:
+        info = DEFAULTS.lstat()
+        return (_trusted(info, stat.S_ISREG) and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o644 and info.st_size == len(DEFAULT_BYTES)
+                and DEFAULTS.read_bytes() == DEFAULT_BYTES)
+    except OSError:
+        return False
+
+
+def installed():
+    return _verified_cli() and _valid_defaults()
+
+
+def ensure_defaults():
+    """Initialize a pinned installation without overwriting existing files."""
+    import tempfile
+
+    if os.geteuid() != 0 or not _verified_cli():
+        return False
+    if not os.path.lexists(DEFAULTS):
+        with tempfile.NamedTemporaryFile(dir=ROOT) as temp:
+            temp.write(DEFAULT_BYTES)
+            temp.flush()
+            os.fchmod(temp.fileno(), 0o644)
+            os.fsync(temp.fileno())
+            try:
+                os.link(temp.name, DEFAULTS)
+            except FileExistsError:
+                pass
+    return _valid_defaults()
+
+
 if __name__ == "__main__":
     import sys
 
@@ -91,6 +130,8 @@ if __name__ == "__main__":
         sys.exit("Fill in the reviewed Gemini CLI version, bundle and tree SHA-256 in gemini_native.py.")
     if sys.argv[1:] == ["--pin"]:
         print(VERSION, SHA256, TREE_SHA256)
+    elif sys.argv[1:] == ["--ensure-defaults"]:
+        sys.exit(0 if ensure_defaults() else 1)
     elif sys.argv[1:] == ["--check-installed"]:
         sys.exit(0 if installed() else 1)
     else:

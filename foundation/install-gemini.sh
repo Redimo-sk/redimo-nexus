@@ -19,9 +19,11 @@ for parent in /opt /opt/redimo-nexus "$base"; do
 done
 exec 9<"$base"
 flock -x 9
-check_installed() { /usr/bin/python3 -IB "$adapter" --check-installed; }
+# Only the managed Gemini CLI defaults privacy.usageStatisticsEnabled to false.
+# User settings take precedence. No personal profile or host-wide settings are changed.
+prepare_defaults() { /usr/bin/python3 -IB "$adapter" --ensure-defaults; }
 if [[ -e $target || -L $target ]]; then
-    check_installed
+    prepare_defaults
     exit
 fi
 
@@ -73,5 +75,5 @@ actual=$(env -i HOME="$stage/home" PATH=/usr/bin:/bin LANG=C.UTF-8 CI=true app/n
 [[ $actual = "$version" ]]
 chmod 0755 app
 mv -Tn -- app "$target"
-check_installed
+prepare_defaults
 printf 'Verified Gemini CLI %s for Linux x86-64.\n' "$version"

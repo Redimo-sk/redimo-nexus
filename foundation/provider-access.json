@@ -609,7 +609,7 @@
           "guide_sk": "Pre pridelenú platnú licenciu Standard alebo Enterprise spusti CLI v samostatnom súkromnom profile účtu. Zvoľ /auth signin a Login with Google. Použi projekt určený správcom. Aktuálny profil odhlásiš cez /auth signout. Prístup Free, Google AI Pro a Ultra týmto spôsobom sa skončil 18. júna 2026. Tento postup nepripojí manažéra Nexusu.",
           "guide_en": "For an assigned and eligible Standard or Enterprise license, start the CLI in a separate private account profile. Use /auth signin and choose Login with Google. Use the project specified by your administrator. Use /auth signout in that profile to sign out. Consumer Free, Google AI Pro and Ultra access through this option ended on June 18, 2026. This does not connect a Nexus manager.",
           "guide_url": "https://docs.cloud.google.com/gemini/docs/codeassist/sunset",
-          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
+          "command": "test -r /opt/redimo-nexus/providers/gemini-cli/system-defaults.json && /usr/bin/env GEMINI_CLI_SYSTEM_DEFAULTS_PATH=/opt/redimo-nexus/providers/gemini-cli/system-defaults.json /opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
         },
         {
           "id": "gemini_api_key",
@@ -622,7 +622,7 @@
           "guide_en": "In a separate CLI profile select Gemini API key for your project. Free-tier availability and usage charges depend on the project and model in Google AI Studio. Google AI consumer subscriptions do not cover these calls.",
           "guide_url": "https://geminicli.com/docs/get-started/authentication/",
           "console_url": "https://aistudio.google.com/apikey",
-          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
+          "command": "test -r /opt/redimo-nexus/providers/gemini-cli/system-defaults.json && /usr/bin/env GEMINI_CLI_SYSTEM_DEFAULTS_PATH=/opt/redimo-nexus/providers/gemini-cli/system-defaults.json /opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
         },
         {
           "id": "gemini_vault_api",

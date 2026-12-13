@@ -148,6 +148,10 @@ def _install(name):
         args = ["/bin/bash", str(RELEASE / script)]
         if name == "dictation-sk":
             args = ["/usr/bin/timeout", "--kill-after=15s", "20m", *args, "--enable", "--managed"]
+        # A previous Gemini package may lack the managed defaults. Only the
+        # verified release adapter can add them after checking the entire CLI.
+        if name == "gemini" and os.path.lexists(target):
+            return run(["/usr/bin/python3", "-IB", str(RELEASE / "gemini_native.py"), "--ensure-defaults"])
         if not os.path.lexists(target) and not run(args):
             return False
         verify = ("import importlib,sys;sys.path.insert(0,sys.argv[1]);"
