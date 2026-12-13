@@ -83,6 +83,7 @@ class BrokerSlot(unittest.TestCase):
         b.worker_uids = {'nxv-grok': GROK, 'nxv-deepseek': DEEPSEEK}
         b.workers = {GROK: 'nxv-grok', DEEPSEEK: 'nxv-deepseek'}
         self.trace = []
+        self.revoke_during_work = False
 
         def offline_rpc(path, data, **options):
             if path.name == 'lease-files.sock':
@@ -93,6 +94,11 @@ class BrokerSlot(unittest.TestCase):
             assert b.reader(worker, dict(action='lease', ticket=data['ticket']))['ref'].endswith(':' + data['account_id'])
             assert b.reader(worker, dict(action='consume', ticket=data['ticket'])) == {'released': True}
             self.trace.append((data['action'], data['account_id'], data.get('connection_id')))
+            if data['action'] == 'work' and self.revoke_during_work:
+                # The owner's revocation lands after the worker answered and before the broker returns (2001341).
+                with base.tx('root') as c:
+                    c.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
+                                 WHERE connection_id=%s""", (data['connection_id'],))
             return {'text': 'QA'}
         patcher = patch.object(wire, 'rpc', offline_rpc)
         patcher.start()
@@ -251,6 +257,15 @@ class BrokerSlot(unittest.TestCase):
         self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
         self.assertEqual(self.trace[-1], ('work', account, cid))
         self.assertGreater(scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,)), before)
+        last = scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,))
+        self.revoke_during_work = True
+        try:
+            answer = self.b.work(dict(work))
+        except self.wire.Refused as exc:
+            answer = {'error': exc.code}
+        self.assertIn(answer, ({'error': 'not_found'}, {'error': 'conflict'}))
+        self.assertEqual(self.trace[-1], ('work', account, cid))
+        self.assertEqual(scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,)), last)
 
 
 if __name__ == '__main__':

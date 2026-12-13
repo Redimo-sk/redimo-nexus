@@ -1527,6 +1527,10 @@ class Broker:
             redeemed = self.drop_ticket(ticket)
         reply = utc_now()
         if set(answer) == {'text'} and isinstance(answer['text'], str) and redeemed:
+            # 2001341: a grant revoked or changed between the worker's answer and this return withholds the text.
+            with self.db.transaction() as cur:
+                current = self.admit(cur, connection, generation)
+            wire.require(all(current[k] == row[k] for k in ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider', 'model')), 'conflict')
             self.report(row['account_id'], row['generation'], reply)
             return {'text': answer['text']}
         code = answer.get('error')
@@ -1829,8 +1833,7 @@ class Broker:
                         self.check_xai_target(cur, account, current['connection_id'])
                 else:
                     admitted = self.admit(cur, entry['connection'], entry['generation'])
-                    if entry['purpose'] == 'balance':
-                        wire.require(admitted['account_id'] == account, 'conflict')
+                    wire.require(all(admitted[k] == row[k] for k in ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider', 'model')), 'conflict')
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}
             # Below the database the vault lost the owner's key in a restore (Codex condition 3): the older restored
