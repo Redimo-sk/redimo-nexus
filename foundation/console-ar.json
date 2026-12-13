@@ -336,7 +336,7 @@
   "Príprava aplikácie zlyhala.": "تعذّر إعداد التطبيق.",
   "Čaká sa na potvrdenie u poskytovateľa.": "في انتظار التأكيد لدى مقدّم الخدمة.",
   "Účet je prihlásený. Oficiálna aplikácia zatiaľ nepotvrdila aktívne predplatné.": "تم تسجيل الدخول. لم يؤكد التطبيق الرسمي بعد وجود اشتراك نشط.",
-  "Stav účtu sa zatiaľ nepodarilo overiť.": "تعذّر التحقق من حالة الحساب.",
+  "Stav účtu momentálne nevieme zobraziť. Môžeš skúsiť tlačidlo „Obnoviť stav“.": "يتعذّر عرض حالة الحساب حاليًا. يمكنك تجربة زر «حدّث الحالة».",
   "Stav prípravy sa nepodarilo overiť.": "تعذّر التحقق من حالة التثبيت.",
   "Nainštalovať oficiálne SDK Cerebras": "تثبيت حزمة تطوير Cerebras الرسمية",
   "Nainštalovať oficiálnu aplikáciu": "تثبيت التطبيق الرسمي",

@@ -110,7 +110,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     };
     const revealContext=()=>showBox('context');
     const profileFlow=deviceFlow && process.argv.includes('--codex-profile');let selection=null;
-    let loginState=deviceFlow?(profileFlow?'personal_profile_required':'reconnect_required'):'idle', outage=false;
+    // N1 2001326: a login state the console has no sentence for (a newer server, a renamed state).
+    const unknownFlow=deviceFlow && process.argv.includes('--unknown-state');
+    let loginState=deviceFlow?(profileFlow?'personal_profile_required':unknownFlow?'state_without_sentence':'reconnect_required'):'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
     const opened=[];
     let denial=null,denySnapshot=false;
@@ -537,6 +539,22 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await mode.selectOption({label:'Účet ChatGPT'});
       const login=account.getByRole('button',{name:'Prihlásiť cez ChatGPT',exact:true});
       const method=catalogue.codex.methods.find(m=>m.id==='chatgpt_device');
+      if(unknownFlow){
+        const N1='Stav účtu momentálne nevieme zobraziť. Môžeš skúsiť tlačidlo „Obnoviť stav“.';
+        const unknown=account.locator('[data-login-state="state_without_sentence"]');
+        await unknown.waitFor();
+        assert.equal(await unknown.innerText(),N1,'no empty status line');
+        assert.equal(await account.getByRole('button',{name:'Obnoviť stav',exact:true}).isVisible(),true);
+        assert.deepEqual(mutations,[]);
+        for(const lang of ['en','cs','de','pl','hu','fr','es','it','ru','zh','ar']){
+          const dict=JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'));
+          assert.ok(dict[N1] && dict[N1].includes(dict['Obnoviť stav']),'catalogue '+lang+' names its own button');
+          assert.equal(Object.keys(dict).includes('Stav účtu sa zatiaľ nepodarilo overiť.'),false,'old key gone in '+lang);
+        }
+        assert.deepEqual(errors,[]);
+        console.log('PASS real Chrome '+width+' px: a login state without its own sentence shows the N1 sentence and Obnoviť stav, never an empty line; all catalogues name their button.');
+        return;
+      }
       if(profileFlow){
         const A=/Prvé kliknutie na Prihlásiť cez ChatGPT ho len pripraví a prihlásenie sa ešte nezačne\. Druhým kliknutím sa zobrazí kód na potvrdenie\./;
         const B=/Profil je pripravený, prihlásenie sa ešte nezačalo\. Klikni ešte raz na Prihlásiť cez ChatGPT\./;
@@ -1042,6 +1060,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       for (const [width,height] of [[320,700],[390,480],[390,900],[1440,900]]) {
         await check(browser,width,true,catalogue,false,height);
       }
+      return;
+    }
+    if (process.argv.includes('--unknown-state')) {
+      for(const width of [390,1440])await check(browser,width,true,catalogue,true);
       return;
     }
     if (process.argv.includes('--codex-profile')) {
