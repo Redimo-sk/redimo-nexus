@@ -6,6 +6,7 @@
 spawn() is replaced by the same helper under the test's own uid (setpriv needs root); the helper and a
 synthetic CLI run as real processes, so process ends, the profile lock and the profile path are real.
 """
+import hashlib
 import contextlib
 import dataclasses
 import grp
@@ -625,7 +626,8 @@ class QuotaDetailTest(unittest.TestCase):
         reply = read_json(ask(self.fx, "kvota_detail"))
         self.assertEqual(set(reply), {"window", "observed_at_ms", "end_ms", "detail", "binding", "profile_generation"})
         self.assertEqual(reply["binding"], {"connection": CID, "generation": 3, "owner": 2, "project": 4, "thread": 5,
-                                            "agent": 6, "mode": "subscription"})
+                                            "agent": 6, "mode": "subscription",
+                                            "holder": hashlib.sha256(b"nexus-holder/holder-grok").hexdigest()})
         self.assertEqual(reply["profile_generation"], 0)
         self.assertEqual(reply["window"]["used_pct"], 12.3)
         detail = reply["detail"]
@@ -750,7 +752,8 @@ class QuotaDetailTest(unittest.TestCase):
             reply = read_json(ask(self.fx, "kvota_detail"))
         self.assertNotIn("error", reply)
         self.assertEqual(reply.get("binding"), {"connection": CID, "generation": 3, "owner": 2, "project": 4, "thread": 7,
-                                            "agent": 6, "mode": "subscription"})
+                                            "agent": 6, "mode": "subscription",
+                                            "holder": hashlib.sha256(b"nexus-holder/holder-grok").hexdigest()})
         self.assertEqual(reply["window"]["used_pct"], 12.3)
         self.assertEqual(context.call_args_list, [mock.call("holder", CID, 7)] * 2)  # before and after
         for after in (self.pinned_context(generation=4), self.pinned_context(mode="api"),

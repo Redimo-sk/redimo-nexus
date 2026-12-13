@@ -156,7 +156,7 @@ class QuotaTest(unittest.TestCase):
 
     def test_holder_quota_other_provider(self):
         binding = {"connection": CID, "generation": 1, "owner": 1, "project": 1, "thread": 1, "agent": 1,
-                   "mode": "subscription"}  # 2001247: op kvota_detail
+                   "mode": "subscription", "holder": "a1" * 32}  # 2001247: op kvota_detail
         self.fake = FakeLauncher(self.sock, (json.dumps({"window": WINDOW, "observed_at_ms": NOW_MS,
                                                          "end_ms": None, "binding": binding,
                                                          "profile_generation": 0}) + "\n").encode())

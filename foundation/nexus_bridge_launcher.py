@@ -46,6 +46,7 @@ per holder (a concurrent request gets "prebieha"); the helper ends after QUOTA_S
 "neplatne_spojenie"|"prebieha"|"vyprsalo"|"zlyhanie"}; the journal gets the code only, never a value.
 """
 import grp
+import hashlib
 import json
 import os
 import pwd
@@ -843,7 +844,11 @@ class HolderLogin:
                 or not all(type(item.get(key)) is int and item[key] > 0
                            for key in ('generation', 'owner', 'project', 'thread', 'agent'))):
             raise LoginRefused('neplatne_spojenie')
-        return {key: item[key] for key in BINDING_KEYS}
+        # R7 2001247 kolo 2, nález 2: an opaque reference of the holder (its DB binding login, as bridge_grok_launch
+        # .login_name holds it), so that the console never confirms one holder's measurement with another holder's
+        # binding of the same connection and context.
+        return dict({key: item[key] for key in BINDING_KEYS},
+                    holder=hashlib.sha256(('nexus-holder/' + reg.binding_key(provider, login)).encode()).hexdigest())
 
     def quota_detail(self, cid):
         """2001247 op "kvota_detail": one measurement bound to the holder's current subscription binding.

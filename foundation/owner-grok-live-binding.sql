@@ -9,7 +9,8 @@
 USE nexus;
 
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_grok_live_binding AS
-SELECT DISTINCT l.connection_id,l.generation,l.owner_id,l.project_id,l.thread_id,l.agent_id,l.access_mode
+SELECT DISTINCT l.connection_id,l.generation,l.owner_id,l.project_id,l.thread_id,l.agent_id,l.access_mode,
+       CAST(SHA2(CONCAT('nexus-holder/',l.login_name),256) AS CHAR(64) CHARACTER SET ascii) AS holder_ref
 FROM bridge_grok_launch l
 WHERE l.provider_key='grok';
 
