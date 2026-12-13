@@ -108,8 +108,11 @@ const connectable=item=>s.connect!==false && s.connect!==undefined && !bound(ite
 // One write or check per account at a time (R7 2001358, finding 2): taken before the first await of connect or rotate and
 // kept across every redraw, so no other connect, rotate or verify of the account starts until it is released.
 const busy=new Set();
-// A connect whose end is not known yet: {rid,generation}. Only the receipt of that request_id can still end it; the row
-// offers "Zistiť stav" for it, never a new connect with another id (R7 2001358, findings 1 and 2).
+// A connect whose end K9 has not named yet: {rid,generation,sending}. It is recorded before the request goes out and
+// lives outside the dialog, so closing or switching the wizard never loses it (R7 2001358 round 2, finding 2). While it
+// is sent the row says "Pripája sa…"; after an unknown end only the receipt of the same request_id can end it, the row
+// offers "Zistiť stav" for it, never a new connect with another id or a new key, even when K9's list shows a place:
+// that place may come from another action (round 2, finding 1).
 const pendingConnect=new Map();
 // The receipt or answer of connect is this click's only when it names this account and generation (bound as a boolean).
 const ownConnect=(body,id,generation)=>Boolean(body) && body.account_id===id && body.generation===generation &&
@@ -735,10 +738,9 @@ function accountRow(list,item){
     const fact=add(line,'span');fact.className='nx-wizard-fact nx-wizard-model';
     add(fact,'span','Model pre tento účet');fact.append(' ');add(fact,'bdi',shown).dataset.userContent='';
   }
-  const id=item.account_id,locked=busy.has(id);
-  // A place K9 names ends the wait for the receipt of an earlier connect: the row is what K9's list says.
-  if(bound(item))pendingConnect.delete(id);
-  if(item.state!=='verifying' && pendingConnect.has(id)){
+  const id=item.account_id,locked=busy.has(id),wait=pendingConnect.get(id);
+  if(wait?.sending)add(line,'p','Pripája sa…').className='nx-wizard-reason';
+  else if(wait){
     // The end of a connect is not known: only its own receipt is asked (same request_id), nothing is sent again.
     add(line,'p',CONNECT_UNSURE).className='nx-wizard-reason';
     const ask=btn(line,'Zistiť stav',()=>{
@@ -771,7 +773,7 @@ function accountRow(list,item){
   const again=btn(line,'Zadať kľúč znova',()=>rotateForm(line,item),'rotate-open');
   // K9 answers busy while it verifies and a sealed or unreachable vault takes no key, so the button is inactive then.
   // While a connect or rotate of the account runs, or the end of a connect is not known, no new key goes in.
-  if(item.state==='verifying' || vaultDown || locked || (pendingConnect.has(id) && !bound(item)))again.disabled=true;
+  if(item.state==='verifying' || vaultDown || locked || wait)again.disabled=true;
   // A method without its adapter takes no verify and no new key (unsupported_method): both stay visible, inactive, with words.
   if(adapterOff(item.access_method)){
     const reason=add(line,'span',UNSUPPORTED);reason.className='nx-wizard-reason';reason.id='nx-wizard-unsupported-'+(item.account_id || '').replace(/[^A-Za-z0-9_-]/g,'');
@@ -834,56 +836,75 @@ async function connect(item,host,mine,confirm){
   const id=item.account_id,rid=crypto.randomUUID(),token=claim(id),generation=item.generation;
   const data={action:'connect',account_id:id,expected_generation:generation,request_id:rid};
   if(confirm)data.identity_confirm=confirm;
+  pendingConnect.set(id,{rid,generation,sending:true});
   keyFormRedraw(host);status(host,'Pripája sa…',false);keepFocus(host,id);
-  let answer,handed=false;
+  // The request is followed to its end whatever the dialog does meanwhile; only the words wait for a live dialog.
+  let answer;
   try{
     answer=await k9(data);
-    if(!live(mine) || !current(id,token))return;
     // A direct answer that is not this request's (another account or generation) is no word on it either.
     if(answer.body && !ownConnect(answer.body,id,generation))answer={uncertain:true};
     // An answer that did not arrive: the receipt of this very request says what happened (a retry is never sent).
-    if(answer.uncertain){answer=await connectReceipt(id,rid,generation);if(!live(mine) || !current(id,token))return;}
-    handed=true;
-  }finally{if(!handed)busy.delete(id);}
+    if(answer.uncertain)answer=await connectReceipt(id,rid,generation);
+  }catch{answer={uncertain:true};}
   await connectEnd(id,rid,generation,answer,host,mine,token);
 }
 // "Zistiť stav" of a connect whose end is not known: the receipt of the same request_id, never a new connect.
 async function connectSettle(id,host,mine){
   const wait=pendingConnect.get(id);
-  if(!wait || busy.has(id))return;
+  if(!wait || wait.sending || busy.has(id))return;
   busy.add(id);
   const token=claim(id);
   keyFormRedraw(host);status(host,'Zisťujem stav…',false);keepFocus(host,id);
-  let answer,handed=false;
-  try{
-    answer=await connectReceipt(id,wait.rid,wait.generation);
-    if(!live(mine) || !current(id,token))return;
-    handed=true;
-  }finally{if(!handed)busy.delete(id);}
+  let answer;
+  try{answer=await connectReceipt(id,wait.rid,wait.generation);}catch{answer={uncertain:true};}
   await connectEnd(id,wait.rid,wait.generation,answer,host,mine,token);
 }
+// The end of one connect request. Its record changes first, also when the dialog is closed or shows something else
+// (then the key form shown now, if any, is drawn again from K9's list). The account stays taken until the words are
+// said and, after a place, until the verify that follows ends (round 2, finding 3); the focus is kept after the last
+// redraw (round 2, finding 4).
 async function connectEnd(id,rid,generation,answer,host,mine,token){
   try{
-    if(answer.uncertain)pendingConnect.set(id,{rid,generation});else pendingConnect.delete(id);
+    if(pendingConnect.get(id)?.rid===rid){
+      if(answer.uncertain)pendingConnect.set(id,{rid,generation});else pendingConnect.delete(id);
+    }
+    if(!live(mine) || !current(id,token)){void redrawShown();return;}
     // The list read now also brings the current identity sentence (after identity_confirm_stale: the new one, unchecked).
     await loadAccounts(mine);
+    if(!live(mine) || !current(id,token)){void redrawShown();return;}
+    const fresh=(s.accounts || []).find(other=>other.account_id===id);
+    if(answer.body?.bound===true){
+      if(!s.accountsRead){keyFormRedraw(host);status(host,CONNECT_UNSURE,true);keepFocus(host,id);return;}
+      // The place is K9's word only in its list, on the generation of this click.
+      if(!fresh || !bound(fresh) || fresh.generation!==generation){keyFormRedraw(host);status(host,k9Errors.conflict,true);keepFocus(host,id);return;}
+      if(needsModel(fresh)){keyFormRedraw(host);status(host,NO_MODEL,true);keepFocus(host,id);return;}
+      update(id,{state:'verifying',reason:null});keyFormRedraw(host);
+      status(host,'Overujem spojenie…',false);keepFocus(host,id);
+      try{await verify(id,fresh.generation,host,mine,modelOf(fresh));}
+      finally{busy.delete(id);}
+      // The row is drawn again with the account free, the words of the verify kept and the focus in the row.
+      if(live(mine)){
+        const said=host.querySelector(':scope > .nx-wizard-status');
+        const words=said?.textContent || '',alert=said?.getAttribute('role')==='alert';
+        keyFormRedraw(host);if(words)status(host,words,alert);keepFocus(host,id);
+      }
+      return;
+    }
+    keyFormRedraw(host);
+    const words=answer.code==='consent_required' ? CONNECT_CONSENT : answer.uncertain ? CONNECT_UNSURE :
+      answer.error || 'Úkon sa nepodaril. Skús to znova.';
+    status(host,words,true);keepFocus(host,id);
   }finally{busy.delete(id);}
-  if(!live(mine) || !current(id,token))return;
-  const fresh=(s.accounts || []).find(other=>other.account_id===id);
-  if(answer.body?.bound===true){
-    if(!s.accountsRead){keyFormRedraw(host);status(host,CONNECT_UNSURE,true);keepFocus(host,id);return;}
-    // The place is K9's word only in its list, on the generation of this click.
-    if(!fresh || !bound(fresh) || fresh.generation!==generation){keyFormRedraw(host);status(host,k9Errors.conflict,true);keepFocus(host,id);return;}
-    if(needsModel(fresh)){keyFormRedraw(host);status(host,NO_MODEL,true);keepFocus(host,id);return;}
-    update(id,{state:'verifying',reason:null});keyFormRedraw(host);
-    status(host,'Overujem spojenie…',false);keepFocus(host,id);
-    await verify(id,fresh.generation,host,mine,modelOf(fresh));
-    return;
-  }
+}
+// K9's list read again for the wizard open now; its key form is drawn again only when nothing is being typed in it.
+async function redrawShown(){
+  const now=run;
+  if(!live(now))return;
+  await loadAccounts(now);
+  const host=dlg?.querySelector('.nx-wizard-way');
+  if(!live(now) || !host?.querySelector(':scope > .nx-wizard-k9') || dirty() || host.querySelector('.nx-wizard-rotate'))return;
   keyFormRedraw(host);
-  const words=answer.code==='consent_required' ? CONNECT_CONSENT : answer.uncertain ? CONNECT_UNSURE :
-    answer.error || 'Úkon sa nepodaril. Skús to znova.';
-  status(host,words,true);keepFocus(host,id);
 }
 // "Zadať kľúč znova" replaces the key of this account (K9 rotate) under the same K9 consent and the same "Pripojiť"
 // as a new account. Each submit by the owner has its own request_id; an uncertain answer is resolved by action result
@@ -919,7 +940,7 @@ function rotateForm(line,item){
     event.preventDefault();
     if(submit.disabled || fields.disabled)return;
     // The account is taken before the first await (finding 2): no connect, verify or other rotate of it meanwhile.
-    if(busy.has(item.account_id)){note.setAttribute('role','alert');note.textContent=k9Errors.busy || 'Úkon sa nepodaril. Skús to znova.';return;}
+    if(busy.has(item.account_id) || pendingConnect.has(item.account_id)){note.setAttribute('role','alert');note.textContent=k9Errors.busy || 'Úkon sa nepodaril. Skús to znova.';return;}
     busy.add(item.account_id);
     try{await rotateSubmit();}finally{busy.delete(item.account_id);}
   });

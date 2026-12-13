@@ -969,7 +969,7 @@ async function runRotate(browser,failures,mutate=null){
 const rotateMutants=[
   ['verify with the generation of the row',"const fresh=answer.body;","const fresh={...answer.body,generation:item.generation};"],
   ['one request_id for every submit',"const rotateId=crypto.randomUUID();","const rotateId=item.account_id+'-rotate';"],
-  ['rotate open while verifying or with the vault down',"if(item.state==='verifying' || vaultDown || locked || (pendingConnect.has(id) && !bound(item)))again.disabled=true;",""],
+  ['rotate open while verifying or with the vault down',"if(item.state==='verifying' || vaultDown || locked || wait)again.disabled=true;",""],
   ['uncertain rotate not resolved by result',"if(unsure){","if(false){"],
   ['verify click leaves the row as it was',"update(item.account_id,{state:'verifying',reason:null});",""],
   ['an unsure row is unlocked without K9',"if(open)update(id,{state:'verifying',unsure:true});",""],
@@ -1505,7 +1505,7 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
     // A broker of interface V2 in the console route: identity_text, connect, result, list, status, verify and store.
     const v2=(start,o={})=>Object.assign(async(body,st)=>{
       st.receipts=st.receipts || {};
-      if(!st.seeded){st.seeded=true;if(start)st.accounts.push(structuredClone(start));}
+      if(!st.seeded){st.seeded=true;if(start)for(const one of [].concat(start))st.accounts.push(structuredClone(one));}
       const a=st.accounts.find(x=>x.account_id===body.account_id);const ident=st.ident || o.ident || IDENT;
       if(body.action==='list')return {json:{accounts:st.hidePlace ? st.accounts.map(({connection_id,...x})=>x) : st.accounts}};
       if(body.action==='identity_text' && o.identErr)return {status:503,json:{error:'unavailable'}};
@@ -1547,6 +1547,7 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
         a.generation++;a.state='key_saved';delete a.connection_id;
         const answer={account_id:a.account_id,state:'key_saved',generation:a.generation};st.receipts[body.request_id]=answer;return {json:answer};}
       if(body.action==='verify'){st.verifyCalls++;
+        if(o.verifyDelay && !st.verifyDelayed){st.verifyDelayed=true;await new Promise(r=>setTimeout(r,o.verifyDelay));}
         if(o.verifyAbort){a.state='ready';st.receipts[body.request_id]={account_id:a.account_id,state:'ready',model:a.effective_model.id,model_origin:'adapter',revision:a.revision+1};return 'abort';}
         if(o.verifyRefuse)return {status:409,json:{error:o.verifyRefuse}};
         if(isX(a) && !a.connection_id)return {status:409,json:{error:'not_connected'}};
@@ -1583,8 +1584,9 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           const v=sent('verify');assert.equal(v.length,1);
           assert.deepEqual([v[0].expected_generation,v[0].expected_model,'model' in v[0]],[4,'model-x',false]);
           assert.equal(await said(page),'Účet je pripojený.');assert.equal(errors.length,0);
-          // The focus stays in the dialog after the redraws of connect and verify (finding 5).
-          assert.equal(await page.evaluate(()=>{const a=document.activeElement;return Boolean(a) && a!==document.body && Boolean(a.closest('dialog.nx-wizard'));}),true);
+          // After the last redraw the focus is on the first active control of the account's row (round 2, finding 4).
+          assert.deepEqual(await page.evaluate(()=>{const a=document.activeElement;return [a?.dataset?.act || null,a?.closest('li')?.dataset.account || null];}),
+            ['verify','acc-syntheticky-gemini']);
         }finally{await ctx.close();}
       },
       async xai(browser,mutate){
@@ -1745,6 +1747,16 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
             const row=await openRow(page,'gemini');await row.locator('button[data-act=connect]').click();
             await page.waitForFunction(w=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent===w,W.unsure,{timeout:5000});
             await page.waitForTimeout(400);
+            // The list shows the place (another action may have made it): the row stays held, no verify, no new key.
+            const line=page.locator('.nx-wizard-accounts li').first();
+            assert.equal(await line.locator('button[data-act=connect-settle]').count(),1,kind);
+            assert.equal(await line.locator('button[data-act=verify]').count(),0,kind);
+            assert.equal(await line.locator('button[data-act=rotate-open]').isDisabled(),true,kind);
+            const before=sent('result').length;
+            await line.locator('button[data-act=connect-settle]').click();
+            for(let i=0;i<80 && sent('result').length===before;i++)await page.waitForTimeout(25);
+            await page.waitForFunction(w=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent===w,W.unsure,{timeout:5000});
+            assert.equal(sent('result').length,before+1,kind);
             assert.equal(sent('connect').length,1,kind);assert.equal(sent('verify').length,0,kind);
             assert.ok(sent('result').every(x=>x.request_id===sent('connect')[0].request_id),kind);
             assert.equal(await page.evaluate(()=>(window.__connected || []).length),0,kind);assert.equal(errors.length,0,kind);
@@ -1798,9 +1810,65 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           const row=await openRow(page,'gemini');await row.locator('button[data-act=connect]').click();
           await page.waitForFunction(()=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent==='Pripája sa…',null,{timeout:5000});
           assert.equal(await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').isDisabled(),true);
-          assert.equal(await page.locator('.nx-wizard-accounts li button[data-act=connect]').isDisabled(),true);
+          assert.equal(await page.locator('.nx-wizard-accounts li button[data-act=connect]').count(),0);
+          assert.ok((await page.locator('.nx-wizard-accounts li').first().textContent()).includes('Pripája sa…'));
+          // No active control in the row: the focus is on the sentence that says what happens (round 2, finding 4).
+          assert.equal(await page.evaluate(()=>document.activeElement===document.querySelector('.nx-wizard-way > .nx-wizard-status')),true);
           await connected(page);assert.equal(sent('connect').length,1);assert.equal(sent('rotate').length,0);assert.equal(errors.length,0);
         }finally{await ctx.close();}}
+      },
+      async closed(browser,mutate){
+        // The wizard closed while connect is out (round 2, finding 2): the request is followed to its end. Opened again
+        // meanwhile, the row says "Pripája sa…" and offers no connect and no new key; then it shows K9's end: a place
+        // (verify offered, nothing sent by itself) or an end not known ("Zistiť stav" for the same request_id).
+        for(const kind of ['answered','unknown']){
+          const o=kind==='answered' ? {connectDelay:1500} : {connectDelay:1500,abortConnect:true,receipt:()=> 'abort'};
+          const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('gemini'),o),mutate});const sent=sentOf(posts);
+          try{
+            const row=await openRow(page,'gemini');await row.locator('button[data-act=connect]').click();
+            await page.waitForFunction(()=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent==='Pripája sa…',null,{timeout:5000});
+            await page.evaluate(()=>window.nxAgentWizard.close());
+            const again=await openRow(page,'gemini');
+            assert.equal(await again.locator('button[data-act=connect]').count(),0,kind);
+            assert.equal(await again.locator('button[data-act=rotate-open]').isDisabled(),true,kind);
+            assert.ok((await again.textContent()).includes('Pripája sa…'),kind);
+            if(kind==='answered'){
+              const check=page.locator('.nx-wizard-accounts li button[data-act=verify]');await check.waitFor({timeout:5000});
+              assert.equal(await check.isDisabled(),false);
+              assert.equal(await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').isDisabled(),false);
+              assert.equal(sent('verify').length,0);
+            }else{
+              const ask=page.locator('.nx-wizard-accounts li button[data-act=connect-settle]');await ask.waitFor({timeout:5000});
+              assert.ok((await page.locator('.nx-wizard-accounts li').first().textContent()).includes(W.unsure));
+              const before=sent('result').length;await ask.click();
+              for(let i=0;i<80 && sent('result').length===before;i++)await page.waitForTimeout(25);
+              assert.equal(sent('result').length,before+1);
+              assert.ok(sent('result').every(x=>x.request_id===sent('connect')[0].request_id));assert.equal(sent('verify').length,0);
+            }
+            assert.equal(sent('connect').length,1,kind);assert.equal(errors.length,0,kind);
+          }finally{await ctx.close();}
+        }
+      },
+      async verifyHold(browser,mutate){
+        // After a place the account stays taken until its verify ends (round 2, finding 3): K9's list read for another
+        // account meanwhile draws the row from the list, yet no verify and no new key of it can start.
+        const one=acc('gemini'),two=acc('gemini',{account_id:'acc-syntheticky-gemini-2',label:'Syntetický gemini 2'});
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2([one,two],{verifyDelay:1500}),mutate});const sent=sentOf(posts);
+        try{
+          await openRow(page,'gemini');
+          const rowOf=id=>page.locator('.nx-wizard-accounts li[data-account="'+id+'"]');
+          await rowOf(one.account_id).locator('button[data-act=connect]').click();
+          for(let i=0;i<80 && !sent('verify').length;i++)await page.waitForTimeout(25);
+          assert.equal(sent('verify').length,1);
+          await rowOf(two.account_id).locator('button[data-act=connect]').click();
+          const first=rowOf(one.account_id);
+          await first.locator('button[data-act=verify]').waitFor({timeout:1200});
+          assert.equal(await first.locator('button[data-act=verify]').isDisabled(),true);
+          assert.equal(await first.locator('button[data-act=rotate-open]').isDisabled(),true);
+          await page.waitForFunction(()=>(window.__connected || []).length>=2,null,{timeout:15000});
+          assert.equal(sent('connect').length,2);assert.equal(sent('verify').length,2);
+          assert.equal(sent('verify').filter(v=>v.account_id===one.account_id).length,1);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
       },
       async uncheck(browser,mutate){
         // The box unchecked while the hash of the sentence runs: no confirmation goes, nothing is sent (finding 3).
@@ -1860,11 +1928,16 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
       ['expected_revision not sent',"if(revision!==null)data.expected_revision=revision;","",'revision'],
       ['the identity sentence not read again',"s.identity=identity.why ? null : identity;","s.identity=s.identity || (identity.why ? null : identity);",'stale'],
       ['a receipt of another account or generation taken',"if(ownConnect(receipt.body,id,generation))return {body:receipt.body};","if(receipt.body?.account_id)return {body:{...receipt.body,account_id:id,generation}};",'foreign'],
-      ['an unknown end taken from the list',"if(answer.body?.bound===true){\n    if(!s.accountsRead)","if(answer.body?.bound===true || (answer.uncertain && bound(fresh))){\n    if(!s.accountsRead)",'foreign'],
-      ['an unknown end offers a new connect',"if(item.state!=='verifying' && pendingConnect.has(id)){","if(false){",'settle'],
+      ['an unknown end taken from the list',"if(answer.body?.bound===true){\n      if(!s.accountsRead)","if(answer.body?.bound===true || (answer.uncertain && bound(fresh))){\n      if(!s.accountsRead)",'foreign'],
+      ['an unknown end offers a new connect',"  else if(wait){\n","  else if(false){\n",'settle'],
+      ['a place in the list ends the wait',"const id=item.account_id,locked=busy.has(id),wait=pendingConnect.get(id);","const id=item.account_id,locked=busy.has(id),wait=bound(item) ? undefined : pendingConnect.get(id);",'foreign'],
+      ['connect recorded only after its answer',"  pendingConnect.set(id,{rid,generation,sending:true});\n","",'closed'],
+      ['the end of a closed wizard dropped',"    if(pendingConnect.get(id)?.rid===rid){","    if(live(mine) && pendingConnect.get(id)?.rid===rid){",'closed'],
+      ['the account free before its verify ends',"      try{await verify(id,fresh.generation,host,mine,modelOf(fresh));}","      busy.delete(id);try{await verify(id,fresh.generation,host,mine,modelOf(fresh));}",'verifyHold'],
+      ['the focus not kept after the verify',"keyFormRedraw(host);if(words)status(host,words,alert);keepFocus(host,id);","keyFormRedraw(host);if(words)status(host,words,alert);",'plain'],
       ['the receipt revision not compared',"(target.revision===null || ended.revision===target.revision) && onTarget(row,target)","onTarget(row,target)",'receiptRevision'],
       ['connect while a rotate runs',"if(go.disabled || off || busy.has(id))return;","if(go.disabled || off)return;",'overlap'],
-      ['rotate open while connect runs',"if(item.state==='verifying' || vaultDown || locked || (pendingConnect.has(id) && !bound(item)))again.disabled=true;","if(item.state==='verifying' || vaultDown)again.disabled=true;",'overlap'],
+      ['rotate open while connect runs',"if(item.state==='verifying' || vaultDown || locked || wait)again.disabled=true;","if(item.state==='verifying' || vaultDown)again.disabled=true;",'overlap'],
       ['the box not read again after the hash',"if(!check.checked || !wrap.isConnected)return null;","",'uncheck'],
       ['Pripojiť on an unknown K9',"s.connect=identity.absent ? false : identity.why ? 'unknown' : true;","s.connect=!identity.absent;",'identityDown']];
     const failures=[];
