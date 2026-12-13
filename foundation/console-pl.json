@@ -336,7 +336,7 @@
   "Príprava aplikácie zlyhala.": "Nie udało się przygotować aplikacji.",
   "Čaká sa na potvrdenie u poskytovateľa.": "Oczekiwanie na potwierdzenie u dostawcy.",
   "Účet je prihlásený. Oficiálna aplikácia zatiaľ nepotvrdila aktívne predplatné.": "Zalogowano. Oficjalna aplikacja nie potwierdziła jeszcze aktywnej subskrypcji.",
-  "Stav účtu sa zatiaľ nepodarilo overiť.": "Nie udało się sprawdzić stanu konta.",
+  "Stav účtu momentálne nevieme zobraziť. Môžeš skúsiť tlačidlo „Obnoviť stav“.": "Obecnie nie można wyświetlić stanu konta. Można spróbować użyć przycisku „Odśwież status”.",
   "Stav prípravy sa nepodarilo overiť.": "Nie udało się sprawdzić stanu instalacji.",
   "Nainštalovať oficiálne SDK Cerebras": "Zainstaluj oficjalny SDK Cerebras",
   "Nainštalovať oficiálnu aplikáciu": "Zainstaluj oficjalną aplikację",

@@ -132,7 +132,7 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
     reconnect_required:"Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.",
     failed:'Prihlásenie sa nepodarilo. Môžeš ho skúsiť znova.',
     unverified:'Účet je prihlásený. Oficiálna aplikácia zatiaľ nepotvrdila aktívne predplatné.',
-    unknown:'Stav účtu sa zatiaľ nepodarilo overiť.',
+    unknown:'Stav účtu momentálne nevieme zobraziť. Môžeš skúsiť tlačidlo „Obnoviť stav“.',
     expired:'Platnosť prihlásenia vypršala. Môžeš ho začať znova.'
   };
   function loginState(session) {
@@ -178,7 +178,7 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
           if(valid())await refresh(session,snapshot);
           return;
         }
-        message.textContent=codexStep(selected,session,initialState) || loginText[initialState];
+        message.textContent=codexStep(selected,session,initialState) || loginText[initialState] || loginText.unknown;
         delay=2500;
       } catch(error) {
         if(valid() && holderCode(selected)){
@@ -756,7 +756,7 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
           !usable?'Príprava Claude Code zatiaľ nie je overená.':'';
       }catch{limits.clear?.();
         if(active()){
-          offer(false);accountStatus.textContent='';notice.textContent='Stav účtu sa zatiaľ nepodarilo overiť.';
+          offer(false);accountStatus.textContent='';notice.textContent='Stav účtu momentálne nevieme zobraziť. Môžeš skúsiť tlačidlo „Obnoviť stav“.';
         }
       }finally{
         checking=false;
@@ -852,7 +852,7 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
     if(!session.ready)taskView=false;
     else if(snapshot.attempts.some(row=>row.provider===name))taskView=true;
     const step=codexStep(selected,session,state);
-    const message=add(controls,'p',step || loginText[state]);
+    const message=add(controls,'p',step || loginText[state] || loginText.unknown);
     message.setAttribute('role','status');
     if(device)message.dataset.loginState=state;
     if(holder)message.tabIndex=-1;

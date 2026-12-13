@@ -336,7 +336,7 @@
   "Príprava aplikácie zlyhala.": "Application setup failed.",
   "Čaká sa na potvrdenie u poskytovateľa.": "Waiting for confirmation from the provider.",
   "Účet je prihlásený. Oficiálna aplikácia zatiaľ nepotvrdila aktívne predplatné.": "Signed in. The official application has not confirmed an active subscription yet.",
-  "Stav účtu sa zatiaľ nepodarilo overiť.": "The account status could not be verified.",
+  "Stav účtu momentálne nevieme zobraziť. Môžeš skúsiť tlačidlo „Obnoviť stav“.": "We can’t display the account status right now. You can try the “Refresh status” button.",
   "Stav prípravy sa nepodarilo overiť.": "The installation status could not be verified.",
   "Nainštalovať oficiálne SDK Cerebras": "Install the official Cerebras SDK",
   "Nainštalovať oficiálnu aplikáciu": "Install the official application",
