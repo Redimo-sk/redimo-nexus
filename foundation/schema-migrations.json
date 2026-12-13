@@ -847,7 +847,7 @@
   "id": "0096",
   "file": "k9-readiness-report.sql",
   "kind": "expand",
-  "sha256": "b2e58a57b2b78fba955ef0cd59931822e5676be9fb4e88e7db3f08e37bbb43ee",
+  "sha256": "a37e7a759504716400152bd8335a36385689a42ac6b744637a0b80feada5c282",
   "rerunnable": true,
   "rollback": "Forward-only expand. Restore the previous application: its broker never calls k9_readiness_report, never reads k9_work_api_rule and never writes the action connect; a connect request begins and finishes in one transaction, so none is left pending or running. Nothing is removed (No-Delete): the procedure, the view, the enum value and every readiness report stay. Readiness rows of K9 workers simply age out (stale after 120 s) on the previous release.",
   "allow": [
