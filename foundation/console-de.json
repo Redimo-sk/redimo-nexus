@@ -839,5 +839,7 @@
   "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Das persönliche Antigravity-Terminal ist noch nicht bereit, daher wurde das Profil nicht erstellt.",
   "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "Die Anmeldung für dieses Profil kann nicht erneut geöffnet werden. Klicke auf Profilstatus prüfen. Wenn sich zeigt, dass das Profil nicht angemeldet ist, kannst du es mit Profil trennen trennen und ein neues Google-Profil verbinden.",
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Eine andere Verbindung ist noch nicht abgeschlossen. Schließe sie mit Unvollständige Verbindung fortsetzen ab oder warte, bis sie abläuft (höchstens 15 Minuten).",
-  "Pokračovať v rozpracovanom pripojení": "Unvollständige Verbindung fortsetzen"
+  "Pokračovať v rozpracovanom pripojení": "Unvollständige Verbindung fortsetzen",
+  "Agent nemá povolenie na prácu cez API.": "The agent is not permitted to work via the API.",
+  "Práca cez API nepovolená": "Work via API not permitted"
 }

@@ -839,5 +839,7 @@
   "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Antigravity 个人终端尚未就绪，因此未创建配置文件。",
   "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "无法重新打开此配置文件的登录。请点击“检查配置文件状态”。如果显示该配置文件未登录，你可以用“断开配置文件连接”将其断开，并连接新的 Google 配置文件。",
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "另一个连接尚未完成。请用“继续未完成的连接”完成它，或等待其过期（最多 15 分钟）。",
-  "Pokračovať v rozpracovanom pripojení": "继续未完成的连接"
+  "Pokračovať v rozpracovanom pripojení": "继续未完成的连接",
+  "Agent nemá povolenie na prácu cez API.": "The agent is not permitted to work via the API.",
+  "Práca cez API nepovolená": "Work via API not permitted"
 }
