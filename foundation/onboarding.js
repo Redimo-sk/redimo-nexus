@@ -97,8 +97,10 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
     const rev=generation+1;
     await refresh();
     if(rev!==generation || !panel.isConnected || panel.closest('[hidden]'))return;
+    const active=document.activeElement;
+    if(active && active!==document.body && !panel.contains(active))return;
     const status=controls.querySelector('[data-login-state],p[role="status"]');
-    (status || mode).focus();
+    if(status){status.tabIndex=-1;status.focus();}else mode.focus();
   }
   function holderNotice(text){
     stopWatching();

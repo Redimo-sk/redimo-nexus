@@ -53,11 +53,10 @@ async function main(){
       p.on('pageerror',()=>errors.push('page error'));
       const refresh=p.getByRole('button',{name:'Obnoviť stav'});
       const challenge=p.locator('[data-challenge]');
-      const focusedState=async()=>{
-        const status=p.locator('[data-login-state]');
-        await status.waitFor();
-        assert.ok(await status.evaluate(el=>document.activeElement===el && el.tabIndex===-1));
-      };
+      const focusedState=()=>p.waitForFunction(()=>{
+        const el=document.querySelector('[data-login-state]');
+        return !!el && document.activeElement===el && el.tabIndex===-1;
+      },null,{timeout:2000});
       const recover=async(label,expected)=>{
         const notice=p.locator('[role=status]').filter({hasText:'Vybraný účet sa medzitým zmenil'});
         await notice.waitFor();
@@ -98,10 +97,24 @@ async function main(){
       await p.evaluate(()=>{current=make('D');check();});
       await step('code reappears for owner','D');
       await p.evaluate(()=>{snapshot=new Promise(r=>{resolveLate=r;});current=make('E');});
+      const trigger=await refresh.elementHandle();
       await refresh.click();
       await step('pending snapshot');
-      await p.evaluate(()=>{resolveLate({attempts:[]});snapshot=null;});
+      await trigger.evaluate(b=>{
+        if(!b.isConnected || !b.disabled)throw Error('refresh not pending');
+        const input=add(document.body,'input');
+        input.id='outside-panel';input.focus();
+        if(document.activeElement!==input)throw Error('outside input not focused');
+        resolveLate({attempts:[]});snapshot=null;
+      });
+      // action() re-enables the old button in finally, after refreshHolder returns.
+      await p.waitForFunction(b=>!b.isConnected && !b.disabled,trigger,{timeout:2000});
       await step('new snapshot','E');
+      const outside=p.locator('#outside-panel');
+      assert.ok(await outside.evaluate(el=>document.activeElement===el));
+      checks.push(provider+' pending refresh keeps focus outside panel');
+      await outside.evaluate(el=>el.remove());
+      await trigger.dispose();
       for(const status of [409,503,401,403]){
         await p.evaluate(s=>{queue.push(()=>send({error:'agent_connection_changed'},s));check();},status);
         await step('remove on '+status);
@@ -132,7 +145,10 @@ async function main(){
       await refresh.click();
       await step('denial and snapshot failure');
       assert.equal(await p.evaluate(()=>timers.size),0);
-      assert.ok(await p.getByRole('status').filter({hasText:'no access'}).evaluate(el=>document.activeElement===el));
+      await p.waitForFunction(()=>{
+        const el=document.activeElement;
+        return el?.matches('[role="status"]') && el.textContent==='no access' && el.tabIndex===-1;
+      },null,{timeout:2000});
       const login=p.getByRole('button',{name:provider==='codex'?'Prihlásiť cez ChatGPT':'Prihlásiť sa u poskytovateľa'});
       const setIdle=async()=>{
         await p.evaluate(()=>{snapshot=null;current={ready:false,login_state:'idle',connection_id:'X'};});
