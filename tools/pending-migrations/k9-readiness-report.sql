@@ -12,6 +12,8 @@
 --    key was verified on that binding. The server clock is the observation time. No window and no balance are
 --    written. Every refusal reads k9_readiness_denied to the caller and the caller's transaction writes nothing.
 
+USE nexus;
+
 DELIMITER //
 BEGIN NOT ATOMIC
     IF EXISTS (SELECT 1 FROM k9_account k
