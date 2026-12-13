@@ -19,6 +19,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_k9_readiness_report_db as base  # noqa: E402
+import k9_integration_qa as qa  # noqa: E402
 
 GROK, DEEPSEEK = 1001, 1002
 # SHA-256 of the reviewed final xAI identity sentence k9-xai-identita-2 (13. 12. 2026): a new wording is a new version
@@ -31,6 +32,13 @@ def setUpModule():
         raise unittest.SkipTest('set NEXUS_K9_SLOT_QA=1 in a disposable container without network')
     os.environ['NEXUS_K9_READINESS_QA'] = '1'
     base.setUpModule()
+    # The chat consent of unit 0095 Z1b as K9 assumes it (contract 2001341 point 8, O1), until the unit brings it.
+    with base.tx('root') as c:
+        for statement in qa.chat_standin().split('; '):
+            c.execute(statement)
+        # The xAI method of the identity test has its open wording too.
+        c.execute("""INSERT IGNORE INTO api_chat_consent_wording SELECT 'xai_vault_api',%s,'sk',SHA2(%s,256),%s,
+                     UTC_TIMESTAMP(3) - INTERVAL 1 DAY,NULL""", (qa.CHAT_WORDING, qa.CHAT_TEXT, qa.CHAT_TEXT))
 
 
 def tearDownModule():
@@ -87,6 +95,7 @@ class BrokerSlot(unittest.TestCase):
         b.workers = {GROK: 'nxv-grok', DEEPSEEK: 'nxv-deepseek'}
         self.trace = []
         self.revoke_during_work = False
+        self.at_lease = None
         self.flip = None
         self.change_model = None
         self.models = []
@@ -100,7 +109,15 @@ class BrokerSlot(unittest.TestCase):
             if (data['action'] == 'work' and self.change_model
                     and self.change_model[:2] == ('lease', data['account_id'])):
                 self.apply_model(data['account_id'], self.change_model[2])
-            assert b.reader(worker, dict(action='lease', ticket=data['ticket']))['ref'].endswith(':' + data['account_id'])
+            if data['action'] == 'work' and self.at_lease:
+                self.at_lease(data['account_id'])
+            try:
+                lease = b.reader(worker, dict(action='lease', ticket=data['ticket']))
+            except wire.Refused as exc:
+                # As k9_runtime: a refused lease ends the call with its code; no key, no provider.
+                self.trace.append(('refused', data['account_id'], exc.code))
+                return {'error': exc.code}
+            assert lease['ref'].endswith(':' + data['account_id'])
             assert b.reader(worker, dict(action='consume', ticket=data['ticket'])) == {'released': True}
             self.trace.append((data['action'], data['account_id'], data.get('connection_id')))
             self.models.append(data.get('model'))
@@ -162,6 +179,72 @@ class BrokerSlot(unittest.TestCase):
     @staticmethod
     def granted(account):
         return scalar('SELECT access_granted_at IS NOT NULL FROM k9_account WHERE account_id=%s', (account,))
+
+    @staticmethod
+    def chat(cid, generation):
+        """The claimed chat selection of one work call (contract 2001341 point 5a), made as the QA stand-in for
+        k9_chat_select and k9_chat_claim (as k9_integration_qa.chat): the account's granted chat consent with the open
+        wording (once), an owner message and a selection in state calling. A connection without a current API place
+        gets an unknown selection; the broker refuses such a call before the gate."""
+        selection = str(uuid.uuid4())
+        # The current API place of the connection: k9_api_slot_current, or for xAI k9_xai_slot_current with the owner
+        # of its agent; the seat is the connection's.
+        place = """(SELECT account_id,instance_uuid,owner_id,provider_key,access_method,agent_id,connection_id,
+                    account_generation FROM k9_api_slot_current UNION ALL
+                    SELECT x.account_id,x.instance_uuid,a.owner_person_id,x.provider_key,x.access_method,x.agent_id,
+                    x.connection_id,x.account_generation FROM k9_xai_slot_current x JOIN agent a ON a.id=x.agent_id)"""
+        with base.tx('root') as c:
+            c.execute("""INSERT IGNORE INTO owner_api_chat_consent(instance_uuid,owner_id,account_id,provider_key,
+                         access_method,revision,state,consent_version,consent_lang,consent_sha256,actor)
+                         SELECT s.instance_uuid,s.owner_id,s.account_id,s.provider_key,s.access_method,1,'granted',
+                         w.consent_version,w.consent_lang,w.consent_sha256,'k9-qa' FROM """ + place + """ s
+                         JOIN api_chat_consent_wording w ON w.access_method=s.access_method AND w.valid_to IS NULL
+                         WHERE s.connection_id=%s""", (cid,))
+            # A trigger of owner_message updates owner_thread: read the thread first (no INSERT ... SELECT, 1442).
+            c.execute("SELECT id FROM owner_thread WHERE thread_key='first'")
+            c.execute('INSERT INTO owner_message(thread_id,request_id,body) VALUES (%s,%s,%s)',
+                      (c.fetchone()['id'], selection, 'K9 QA chat'))
+            c.execute("""INSERT INTO k9_chat_target(id,message_id,provider_id,agent_id,seat_id,connection_id,
+                         connection_generation,account_id,account_generation,method,model,consent_version,
+                         consent_revision,state,claimed_at) SELECT %s,%s,st.provider_id,s.agent_id,st.id,
+                         s.connection_id,%s,s.account_id,s.account_generation,s.access_method,'',c.consent_version,
+                         c.revision,'calling',UTC_TIMESTAMP(3) FROM """ + place + """ s JOIN readiness_connection rc
+                         ON rc.connection_id=s.connection_id JOIN seat st ON st.id=rc.seat_id
+                         JOIN owner_api_chat_consent c ON c.account_id=s.account_id
+                         AND c.revision=k9_chat_consent_revision(s.account_id) WHERE s.connection_id=%s""",
+                      (selection, c.lastrowid, generation, cid))
+            c.execute('SELECT consent_revision FROM k9_chat_target WHERE id=%s', (selection,))
+            row = c.fetchone()
+        return dict(selection_id=selection, consent_revision=row['consent_revision'] if row else 1)
+
+    def work(self, data, chat=None):
+        """One work call of the broker with its chat selection (a fresh one unless given)."""
+        return self.b.work(dict(data, **(chat or self.chat(data['connection_id'], data['generation']))))
+
+    @staticmethod
+    def consent_row(account, state):
+        """The owner's next chat consent revision of the account in this state, with the wording of the last one."""
+        with base.tx('root') as c:
+            c.execute("""INSERT INTO owner_api_chat_consent(instance_uuid,owner_id,account_id,provider_key,
+                         access_method,revision,state,consent_version,consent_lang,consent_sha256,actor)
+                         SELECT instance_uuid,owner_id,account_id,provider_key,access_method,revision+1,%s,
+                         consent_version,consent_lang,consent_sha256,'k9-qa' FROM owner_api_chat_consent
+                         WHERE account_id=%s ORDER BY revision DESC LIMIT 1""", (state, account))
+
+    @staticmethod
+    def seat_rule(cid, rule):
+        """Sets the allowed rule of the connection's seat (None: the owner's rule no longer allows the API worker). The
+        readiness report of the broker may hold the seat meanwhile; a deadlock victim is retried."""
+        seat = scalar('SELECT seat_id FROM readiness_connection WHERE connection_id=%s', (cid,))
+        for attempt in range(20):
+            try:
+                with base.tx('root') as c:
+                    c.execute('UPDATE seat SET allowed_rule_id=%s WHERE id=%s', (rule, seat))
+                return
+            except base.pymysql.err.OperationalError as exc:
+                if exc.args[0] != 1213 or attempt == 19:
+                    raise
+                time.sleep(0.05)
 
     def connect(self, account, generation=1, rid=None, **extra):
         return self.b.connect(dict(action='connect', account_id=account, expected_generation=generation,
@@ -277,7 +360,7 @@ class BrokerSlot(unittest.TestCase):
             self.assertEqual(c.fetchone(), {'authenticated': 1, 'availability': 'ready', 'evidence': 'official_api'})
         generation = scalar('SELECT generation FROM readiness_connection WHERE connection_id=%s', (cid,))
         work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
-        self.refused(lambda d: self.b.work(d), work, 'api_not_allowed')
+        self.refused(self.work, work, 'api_not_allowed')
         self.assertEqual(self.trace[-1], ('probe', account, None))
         with base.tx('root') as c:
             c.execute("""SELECT s.id,s.provider_id,s.product FROM seat s JOIN readiness_connection rc
@@ -289,7 +372,7 @@ class BrokerSlot(unittest.TestCase):
             c.execute('UPDATE seat SET allowed_rule_id=%s WHERE id=%s', (c.lastrowid, seat['id']))
         before = scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,))
         time.sleep(0.01)
-        self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
+        self.assertEqual(self.work(work), {'text': 'QA'})
         self.assertEqual(self.trace[-1], ('work', account, cid))
         self.assertGreater(scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,)), before)
         # Contract K3 v4 point 7 (M-4): the model is fixed at admission. A change written while the call runs, before
@@ -298,19 +381,17 @@ class BrokerSlot(unittest.TestCase):
         for point, model in (('lease', 'qa-model-b'), ('answer', 'qa-model-c')):
             self.change_model = (point, account, model)
             try:
-                self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, point)
+                self.assertEqual(self.work(work), {'text': 'QA'}, point)
             finally:
                 self.change_model = None
             self.assertNotEqual(self.models[-1], model, point)
-            self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, point)
+            self.assertEqual(self.work(work), {'text': 'QA'}, point)
             self.assertEqual(self.models[-1], model, point)
         last = scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,))
         self.revoke_during_work = True
-        try:
-            answer = self.b.work(dict(work))
-        except self.wire.Refused as exc:
-            answer = {'error': exc.code}
-        self.assertIn(answer, ({'error': 'not_found'}, {'error': 'conflict'}))
+        # The provider answered before the revocation took effect: the text is withheld and the call ends unavailable
+        # (unknown for the chat, contract 2001341), never as a refusal that says the provider was not called.
+        self.assertEqual(self.work(work), {'error': 'unavailable'})
         self.assertEqual(self.trace[-1], ('work', account, cid))
         self.assertEqual(scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,)), last)
 
@@ -376,7 +457,7 @@ class BrokerSlot(unittest.TestCase):
             place = c.fetchone()
         work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
         self.assertEqual(scalar('SELECT COUNT(*) FROM owner_k9_api_slots WHERE account_id=%s', (account,)), 1)
-        self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
+        self.assertEqual(self.work(work), {'text': 'QA'})
         self.assertEqual(self.trace[-1], ('work', account, cid))
         for column, foreign in (('instance_uuid', str(uuid.uuid4())), ('owner_id', other)):
             calls = len(self.trace)
@@ -384,12 +465,69 @@ class BrokerSlot(unittest.TestCase):
                 c.execute('UPDATE k9_api_slot SET %s=%%s WHERE account_id=%%s' % column, (foreign, account))
             self.assertEqual(scalar('SELECT COUNT(*) FROM owner_k9_api_slots WHERE account_id=%s', (account,)), 0,
                              column)
-            self.refused(lambda d: self.b.work(d), dict(work), 'conflict')
+            self.refused(self.work, dict(work), 'conflict')
             self.assertEqual(len(self.trace), calls, column)
             with base.tx('root') as c:
                 c.execute('UPDATE k9_api_slot SET %s=%%s WHERE account_id=%%s' % column, (place[column], account))
-            self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, column)
+            self.assertEqual(self.work(work), {'text': 'QA'}, column)
             self.assertEqual((len(self.trace), self.trace[-1]), (calls + 1, ('work', account, cid)), column)
+
+    def test_the_chat_gate_admits_a_claimed_selection_once(self):
+        """Contract 2001341 point 5a on the database of unit 0097: a work call needs the claimed chat selection of
+        exactly this connection and generation with the owner's current chat consent revision and open wording, while
+        the owner's rule allows the API worker, once. A refusal at the admission is api_not_allowed without a ticket or a
+        worker call; a revocation of the consent or of the rule after the admission refuses the lease, so the worker
+        never reads the key."""
+        account = self.store()
+        cid = self.binding(account)[0]['connection_id']
+        self.assertEqual(self.verified(account)['state'], 'ready')
+        generation = scalar('SELECT generation FROM readiness_connection WHERE connection_id=%s', (cid,))
+        end = time.monotonic() + 10     # the probe reports right after ready; let it finish first
+        while time.monotonic() < end and not scalar('SELECT COUNT(*) FROM readiness_report WHERE connection_id=%s',
+                                                    (cid,)):
+            time.sleep(0.025)
+        with base.tx('root') as c:
+            c.execute("""SELECT s.provider_id,s.product FROM seat s JOIN readiness_connection rc ON rc.seat_id=s.id
+                         WHERE rc.connection_id=%s""", (cid,))
+            seat = c.fetchone()
+            c.execute("""INSERT INTO provider_rule(provider_id,product,usage_mode,decision,source_url,
+                         source_checked_at,source,created_by) VALUES (%s,%s,'api_worker','allowed',
+                         'https://example.invalid',UTC_TIMESTAMP(),'qa','qa')""", (seat['provider_id'], seat['product']))
+            rule = c.lastrowid
+        self.seat_rule(cid, rule)
+        work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
+        chat = self.chat(cid, generation)
+        self.assertEqual(chat['consent_revision'], 1)
+        self.assertEqual(self.work(work, chat), {'text': 'QA'})
+        self.assertEqual(scalar('SELECT work_admitted_at IS NOT NULL FROM k9_chat_target WHERE id=%s',
+                                (chat['selection_id'],)), 1)
+        calls = len(self.trace)
+        self.refused(lambda d: self.work(d, chat), work, 'api_not_allowed')        # the same selection again
+        stale = self.chat(cid, generation)
+        self.consent_row(account, 'revoked')
+        self.refused(lambda d: self.work(d, stale), work, 'api_not_allowed')       # revoked before the call
+        self.consent_row(account, 'granted')
+        self.refused(lambda d: self.work(d, stale), work, 'api_not_allowed')       # a new grant does not revive it
+        closed = self.chat(cid, generation)
+        with base.tx('root') as c:
+            c.execute('UPDATE api_chat_consent_wording SET valid_to=UTC_TIMESTAMP(3) WHERE consent_version=%s',
+                      (qa.CHAT_WORDING,))
+        self.refused(lambda d: self.work(d, closed), work, 'api_not_allowed')      # the wording was closed
+        with base.tx('root') as c:
+            c.execute('UPDATE api_chat_consent_wording SET valid_to=NULL WHERE consent_version=%s', (qa.CHAT_WORDING,))
+        self.assertEqual(len(self.trace), calls)
+        for name, change, undo in (('consent', lambda a: self.consent_row(a, 'revoked'),
+                                    lambda: self.consent_row(account, 'granted')),
+                                   ('rule', lambda a: self.seat_rule(cid, None), lambda: self.seat_rule(cid, rule))):
+            self.at_lease = change
+            try:
+                self.assertEqual(self.work(work), {'error': 'api_not_allowed'}, name)
+            finally:
+                self.at_lease = None
+            self.assertEqual(self.trace[-1], ('refused', account, 'api_not_allowed'), name)
+            undo()
+            self.assertEqual(self.work(work), {'text': 'QA'}, name)
+            self.assertEqual(self.trace[-1], ('work', account, cid), name)
 
 
 if __name__ == '__main__':

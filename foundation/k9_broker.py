@@ -77,7 +77,7 @@ FIELDS = {
     'connect': ({'action', 'account_id', 'expected_generation', 'request_id', 'actor'}, {'identity_confirm'}),
     'identity_text': ({'action'}, set()),
     'result': ({'action', 'request_id'}, set()),
-    'work': ({'action', 'connection_id', 'generation', 'model', 'prompt'}, set()),
+    'work': ({'action', 'connection_id', 'generation', 'model', 'prompt', 'selection_id', 'consent_revision'}, set()),
     'balance': ({'action', 'connection_id', 'generation'}, set()),
     'wallet_grant': ({'action', 'connection_id', 'generation', 'expected_generation', 'wallet_scope', 'request_id',
                       'actor'}, {'expires_in_days'}),
@@ -466,6 +466,7 @@ class Broker:
         self.guard = threading.Condition()
         self.tickets = {}
         self.redeemed = set()
+        self.gate_refused = set()   # work tickets whose lease the chat gate refused (contract 2001341 point 5a)
         self.leases = {}
         # Last journal line about lease files not removed (at most one a minute while the retries go on).
         self.reported = float('-inf')
@@ -569,14 +570,40 @@ class Broker:
             return wire.Refused(code)
         return wire.Refused(code, {'record': self.record(self.targeted(cur, row))})
 
-    def admitted(self, action, account, model, origin, spec, rid=None):
+    def admitted(self, action, account, model, origin, spec, rid=None, selection=None):
         """The journal line of an admitted verify or work (contract K3 point 7 step 5): the model the worker gets, its
         origin and the catalogue revision. Never a prompt, a key, anything derived from one, an answer or consent."""
         line = 'k9-broker: admit action=%s account=%s model=%s origin=%s catalog=%s' % (
             action, account, model or 'unknown', origin, catalog_of(spec)['revision'] or '-')
         if rid is not None:
             line += ' request=%s' % rid
+        if selection is not None:
+            line += ' selection=%s' % selection
         print(line, file=sys.stderr, flush=True)
+
+    @staticmethod
+    def chat_refused(selection, code):
+        """The journal of a refused chat call: only the selection and the code (contract 2001341 point 5a)."""
+        print('k9-broker: refuse action=work selection=%s code=%s' % (selection, code), file=sys.stderr, flush=True)
+
+    def chat_gate(self, cur, selection, connection, generation, revision, admit):
+        """Contract 2001341 point 5a, unit 0097: the claimed K9 chat selection admits this call. k9_chat_work_gate checks
+        the selection (calling, this connection and generation, admitted when leasing) and the owner's current chat
+        consent revision; k9_chat_work_admit also marks the selection admitted, exactly once. The broker has EXECUTE
+        on both and no right on the tables. Any database refusal counts as no."""
+        import pymysql
+        try:
+            if admit:
+                cur.execute('CALL k9_chat_work_admit(%s,%s,%s,%s,@k9_chat_ok)', (selection, connection, generation,
+                                                                                 revision))
+                cur.execute('SELECT @k9_chat_ok AS ok')
+            else:
+                cur.execute('SELECT k9_chat_work_gate(%s,%s,%s,%s,1) AS ok', (selection, connection, generation,
+                                                                             revision))
+            row = cur.fetchone()
+        except pymysql.MySQLError:
+            return False
+        return row is not None and row['ok'] is not None and int(row['ok']) == 1
 
     def overlay(self):
         state = self.vault.state()
@@ -1547,15 +1574,20 @@ class Broker:
         wire.require(model == '' or (isinstance(model, str) and wire.MODEL.fullmatch(model) is not None))
         prompt = data['prompt']
         wire.require(isinstance(prompt, str) and 1 <= len(prompt) <= MAX_PROMPT)
+        selection, revision = wire.chat_call(data['selection_id'], data['consent_revision'])
         self.vault.ready()
         with self.db.transaction() as cur:
             row = self.admit(cur, connection, generation)
             cur.execute('SELECT api_allowed FROM k9_work_api_rule WHERE connection_id=%s', (connection,))
             rule = cur.fetchone()
             wire.require(rule is not None and int(rule['api_allowed']) == 1, 'api_not_allowed')
+            # Contract 2001341 point 5a: the claimed chat selection admits this call, once, in this transaction.
+            if not self.chat_gate(cur, selection, connection, generation, revision, admit=True):
+                self.chat_refused(selection, 'api_not_allowed')
+                raise wire.Refused('api_not_allowed')
             model, model_origin, spec = self.work_model(row, model)
-        ticket = self.ticket(row, 'work', connection, generation)
-        self.admitted('work', row['account_id'], model, model_origin, spec)
+        ticket = self.ticket(row, 'work', connection, generation, chat=(selection, revision))
+        self.admitted('work', row['account_id'], model, model_origin, spec, selection=selection)
         try:
             answer = wire.rpc(self.worker_socket(row), {'action': 'work', 'ticket': ticket,
                                                         'account_id': row['account_id'], 'connection_id': connection,
@@ -1565,12 +1597,25 @@ class Broker:
             answer = {'error': exc.code}
         finally:
             redeemed = self.drop_ticket(ticket)
+            with self.guard:
+                gated = ticket in self.gate_refused
+                self.gate_refused.discard(ticket)
+        if gated:
+            # The chat gate refused the lease: no key was read and the provider was not called.
+            return {'error': 'api_not_allowed'}
         reply = utc_now()
         if set(answer) == {'text'} and isinstance(answer['text'], str) and redeemed:
-            # 2001341: a grant revoked or changed between the worker's answer and this return withholds the text.
-            with self.db.transaction() as cur:
-                current = self.admit(cur, connection, generation)
-            wire.require(all(current[k] == row[k] for k in GRANT_FIELDS), 'conflict')
+            # 2001341: a grant revoked or changed between the worker's answer and this return withholds the text. The
+            # provider was called by then, so this ends as unavailable (unknown for the chat), never as a refusal
+            # before the adapter. A consent revoked meanwhile is k9_chat_finish's to discard.
+            try:
+                with self.db.transaction() as cur:
+                    current = self.admit(cur, connection, generation)
+                held = all(current[k] == row[k] for k in GRANT_FIELDS)
+            except wire.Refused:
+                held = False
+            if not held:
+                return {'error': 'unavailable'}
             self.report(row['account_id'], row['generation'], reply)
             return {'text': answer['text']}
         code = answer.get('error')
@@ -1779,11 +1824,12 @@ class Broker:
         return {'revision': hashlib.sha256(json.dumps([release, seq, material]).encode()).hexdigest()}
 
     # ---- tickets and leases (readers socket) ---------------------------------------------------------------
-    def ticket(self, row, purpose, connection=None, generation=None):
+    def ticket(self, row, purpose, connection=None, generation=None, chat=None):
         value = str(uuid.uuid4())
         with self.guard:
             self.tickets[value] = {'row': dict(row), 'purpose': purpose, 'connection': connection,
-                                   'generation': generation, 'expires': time.monotonic() + TICKET_SECONDS}
+                                   'generation': generation, 'chat': chat,
+                                   'expires': time.monotonic() + TICKET_SECONDS}
         return value
 
     def drop_ticket(self, ticket):
@@ -1874,6 +1920,14 @@ class Broker:
                 else:
                     admitted = self.admit(cur, entry['connection'], entry['generation'])
                     wire.require(all(admitted[k] == row[k] for k in GRANT_FIELDS), 'conflict')
+                    chat = entry.get('chat')
+                    if chat is not None and not self.chat_gate(cur, chat[0], entry['connection'],
+                                                               entry['generation'], chat[1], admit=False):
+                        # Contract 2001341 point 5a: checked again at the lease; the work call returns api_not_allowed.
+                        with self.guard:
+                            self.gate_refused.add(ticket)
+                        self.chat_refused(chat[0], 'api_not_allowed')
+                        raise wire.Refused('api_not_allowed')
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}
             # Below the database the vault lost the owner's key in a restore (Codex condition 3): the older restored
