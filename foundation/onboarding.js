@@ -91,14 +91,24 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
     return response.json();
   }
   function selectionChanged(){
+    holderNotice('Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.');
+  }
+  async function refreshHolder(){
+    const rev=generation+1;
+    await refresh();
+    if(rev!==generation || !panel.isConnected || panel.closest('[hidden]'))return;
+    const status=controls.querySelector('[data-login-state],p[role="status"]');
+    (status || mode).focus();
+  }
+  function holderNotice(text){
     stopWatching();
     ++generation;
     displayed=null;taskView=false;
     controls.replaceChildren();results.replaceChildren();accountStatus.textContent='';
-    const notice=add(controls,'p','Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.');
+    const notice=add(controls,'p',text);
     notice.setAttribute('role','status');
     notice.tabIndex=-1;
-    action(controls,'Obnoviť stav',()=>refresh());
+    action(controls,'Obnoviť stav',refreshHolder);
     if(!panel.closest('[hidden]'))notice.focus();
   }
   function action(box,label,fn) {
@@ -815,10 +825,11 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
         const waiting=(sameChoice && previous) || add(controls,'p');
         waiting.textContent=denied(e)?e.message:'Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
         waiting.setAttribute('role','status');
+        if(holder)waiting.tabIndex=-1;
         if(holder && denied(e)){
           controls.replaceChildren(waiting);
           results.replaceChildren();
-          action(controls,'Obnoviť stav',()=>refresh());
+          action(controls,'Obnoviť stav',refreshHolder);
           return;
         }
         watchLogin(rev,selected,null,waiting);
@@ -842,6 +853,7 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
     const message=add(controls,'p',step || loginText[state]);
     message.setAttribute('role','status');
     if(device)message.dataset.loginState=state;
+    if(holder)message.tabIndex=-1;
     const actions = document.createElement('div');
     actions.className = 'nx-provider-actions';
     if(name==='kimi' && !session.ready)add(controls,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
@@ -852,7 +864,7 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
         if(rev!==generation || !panel.isConnected)return;
         taskView=false;
         if(!holder){await call({action:'disconnect',...selected});await refresh();return;}
-        if(!session.connection_id){await refresh();return;}
+        if(typeof session.connection_id!=='string' || !session.connection_id.trim()){selectionChanged();return;}
         stopWatching();
         let problem;
         try {
@@ -860,9 +872,8 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
         } catch(e) {problem=e;}
         if(rev!==generation || !panel.isConnected)return;
         if(problem && denied(problem)){
-          controls.replaceChildren();results.replaceChildren();
-          action(controls,'Obnoviť stav',()=>refresh());
-          throw problem;
+          holderNotice(problem.message);
+          return;
         }
         if(problem?.code==='agent_connection_changed'){selectionChanged();return;}
         await refresh();
@@ -912,7 +923,7 @@ function showOnboarding(parent,chat,providerKey,filteredMount=false) {
       });
     }
     controls.append(actions);
-    action(actions,'Obnoviť stav',()=>refresh());
+    action(actions,'Obnoviť stav',holder?refreshHolder:()=>refresh());
     if(challenge)controls.append(challenge);
     if(device)watchLogin(rev,selected,state,message);
     displayed={snapshot,session,selected,rev,state,choice,device};

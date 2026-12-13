@@ -125,8 +125,9 @@ def _line(conn, *, first_login=False):
 
 
 class Attempt:
-    def __init__(self, owner, cid, generation, conn, challenge, seconds):
+    def __init__(self, owner, cid, generation, conn, challenge, seconds, *, creator=None):
         self.owner, self.cid, self.generation, self.conn = owner, cid, generation, conn
+        self.creator = creator  # local call identity only, never included in the challenge
         self.id = secrets.token_urlsafe(16)
         self.challenge = challenge
         self.deadline = time.monotonic() + seconds
@@ -186,6 +187,15 @@ class HolderLogin:
                 attempt.close()
             return attempt
         return None
+
+    def retire(self, owner, cid, generation, *, creator):
+        """A failed post-login read can retire only the attempt this call started."""
+        with self.lock:
+            attempt = self.attempt
+            if (attempt is not None and creator is not None and attempt.creator is creator
+                    and attempt.matches(owner, cid, generation)):
+                self.attempt = None
+                attempt.close()
 
     def cancel(self, cid=None):
         """Ends the running attempt; with a CID only an attempt for exactly that connection (R7 F2)."""
@@ -262,7 +272,7 @@ class HolderLogin:
             login_state = 'expired'
         return {'ready': verified, 'login_state': login_state, 'holder_verified': verified}
 
-    def begin(self, owner, cid, generation, *, observed=_UNOBSERVED):
+    def begin(self, owner, cid, generation, *, observed=_UNOBSERVED, creator=None):
         with self.lock:
             self._expire()
             attempt = self.attempt
@@ -284,7 +294,7 @@ class HolderLogin:
                 if set(event) == {'error'} and str(event['error']).startswith('nepripravene'):
                     raise Unavailable(self.prefix + 'holder_not_ready')
                 raise Unavailable(self.prefix + 'device_login_failed')
-            attempt = Attempt(owner, cid, generation, conn, found, event['seconds'])
+            attempt = Attempt(owner, cid, generation, conn, found, event['seconds'], creator=creator)
             self.attempt = attempt
             threading.Thread(target=self._finish, args=(attempt,), daemon=True).start()
             return self._public(attempt)

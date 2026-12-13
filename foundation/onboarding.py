@@ -536,6 +536,20 @@ class Onboarding:
             raise SetupConflict('agent_connection_changed')
         return cid, generation
 
+    @staticmethod
+    def _begin_checked(holder, owner, cid, generation, observed, read_binding):
+        # Never nest the DB and login locks. Even the same owner, CID and
+        # generation can have a newer attempt by the time the read completes.
+        creator = object()
+        try:
+            state = holder.begin(owner, cid, generation, observed=observed, creator=creator)
+            if read_binding() != (cid, generation):
+                raise SetupConflict('agent_connection_changed')
+            return state
+        except Exception:
+            holder.retire(owner, cid, generation, creator=creator)
+            raise
+
     def holder_device(self, action, data, owner_session):
         """Grok device login and state of the holder's persistent profile through the bridge launcher."""
         if not isinstance(owner_session, str) or not owner_session:
@@ -549,15 +563,15 @@ class Onboarding:
         if action == 'status':
             state = self.holder_login.status(owner_session, cid, generation, observed=observed)
             if state.get('holder_verified') is True:
-                if self.holder_binding(data) != (cid, generation):
+                if self.holder_binding(data, optional=True) != (cid, generation):
                     raise SetupConflict('agent_connection_changed')
                 # The card shows "Relácia je pripravená." – the console takes the selection over the same way.
                 self._adopt_grok_from_card(cid)
+            if self.holder_binding(data, optional=True) != (cid, generation):
+                raise SetupConflict('agent_connection_changed')
         else:
-            state = self.holder_login.begin(owner_session, cid, generation, observed=observed)
-        # The launcher may have blocked while the owner changed the selection.
-        if self.holder_binding(data) != (cid, generation):
-            raise SetupConflict('agent_connection_changed')
+            state = self._begin_checked(self.holder_login, owner_session, cid, generation, observed,
+                                        lambda: self.holder_binding(data))
         return {'provider': 'grok', 'mode': 'subscription', **state, 'connection_id': cid}
 
     def holder_select(self, data):
@@ -711,11 +725,11 @@ class Onboarding:
                     raise SetupConflict('agent_connection_changed')
                 # R6a-CX: the card has just read OVERENE for the selected CID: take the selection over.
                 self._adopt_from_card('codex', cid)
+            if self.codex_binding() != (cid, generation):
+                raise SetupConflict('agent_connection_changed')
         else:
-            state = self.codex_holder_login.begin(owner_session, cid, generation, observed=observed)
-        # The launcher may have blocked while the owner changed the selection.
-        if self.codex_binding() != (cid, generation):
-            raise SetupConflict('agent_connection_changed')
+            state = self._begin_checked(self.codex_holder_login, owner_session, cid, generation, observed,
+                                        self.codex_binding)
         return {'provider': 'codex', 'mode': 'subscription', **state, 'connection_id': cid}
 
     def holder_disconnect(self, data):

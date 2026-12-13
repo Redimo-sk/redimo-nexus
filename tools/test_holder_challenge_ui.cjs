@@ -53,6 +53,11 @@ async function main(){
       p.on('pageerror',()=>errors.push('page error'));
       const refresh=p.getByRole('button',{name:'Obnoviť stav'});
       const challenge=p.locator('[data-challenge]');
+      const focusedState=async()=>{
+        const status=p.locator('[data-login-state]');
+        await status.waitFor();
+        assert.ok(await status.evaluate(el=>document.activeElement===el && el.tabIndex===-1));
+      };
       const recover=async(label,expected)=>{
         const notice=p.locator('[role=status]').filter({hasText:'Vybraný účet sa medzitým zmenil'});
         await notice.waitFor();
@@ -66,6 +71,7 @@ async function main(){
         await p.keyboard.press('Enter');
         await p.evaluate(()=>tick());
         assert.equal(await notice.count(),0);
+        await focusedState();
         assert.equal(await p.evaluate(()=>calls.at(-1)),'status');
         assert.deepEqual(await p.evaluate(()=>writes.at(-1)),[label,expected]);
         checks.push(provider+' '+label+' conflict focus and manual refresh');
@@ -126,12 +132,14 @@ async function main(){
       await refresh.click();
       await step('denial and snapshot failure');
       assert.equal(await p.evaluate(()=>timers.size),0);
+      assert.ok(await p.getByRole('status').filter({hasText:'no access'}).evaluate(el=>document.activeElement===el));
       const login=p.getByRole('button',{name:provider==='codex'?'Prihlásiť cez ChatGPT':'Prihlásiť sa u poskytovateľa'});
       const setIdle=async()=>{
         await p.evaluate(()=>{snapshot=null;current={ready:false,login_state:'idle',connection_id:'X'};});
         await refresh.click();await login.waitFor();
       };
       await setIdle();
+      await focusedState();
       await p.evaluate(()=>{queue.push(()=>send({...make('Z'),connection_id:null}));});
       await login.click();
       await step('login without connection');
@@ -156,6 +164,36 @@ async function main(){
       await disconnect.click();
       await step('late disconnect of B cannot remove C');
       await recover('disconnect','B');
+      const before=await p.evaluate(()=>writes.length);
+      for(const status of [401,403]){
+        await p.evaluate(s=>{queue.push(()=>send({},s));},status);
+        await disconnect.click();
+        const note=p.getByRole('status').filter({hasText:'no access'});
+        await note.waitFor();
+        assert.equal(await note.innerText(),'no access');
+        assert.ok(await note.evaluate(el=>el===document.activeElement && el.tabIndex===-1));
+        assert.equal(await disconnect.count(),0);
+        assert.equal(await p.evaluate(()=>timers.size),0);
+        await p.keyboard.press('Tab');
+        assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+        await p.keyboard.press('Enter');
+        await focusedState();
+        assert.equal(await note.count(),0);
+        checks.push(provider+' disconnect '+status+' visible notice, Tab and recovery focus');
+      }
+      assert.deepEqual(await p.evaluate(n=>writes.slice(n),before),[['disconnect','C'],['disconnect','C']]);
+      await p.evaluate(()=>{current={ready:true};});
+      await refresh.click();
+      await focusedState();
+      const count=await p.evaluate(()=>calls.length);
+      await disconnect.click();
+      await step('disconnect without connection warns');
+      assert.equal(await p.evaluate(()=>calls.length),count);
+      const missing=p.getByRole('status').filter({hasText:'Vybraný účet sa medzitým zmenil'});
+      assert.ok(await missing.evaluate(el=>el===document.activeElement));
+      await p.evaluate(()=>{current={...make('C'),ready:true};});
+      await refresh.click();
+      await focusedState();
       await p.evaluate(()=>{current={ready:false,login_state:'idle'};queue.push(()=>send({ready:false,removed:true}));});
       await disconnect.click();
       await step('disconnect exactly C');
@@ -165,7 +203,8 @@ async function main(){
       await p.evaluate(()=>{queue.push(()=>send({...make('Z')}));});
       await login.click();
       await step('reject login answer for another connection');
-      assert.deepEqual(await p.evaluate(()=>writes.slice(2)),[['login','X'],['disconnect','B'],['disconnect','C'],['login',null],['login','D']]);
+      assert.deepEqual(await p.evaluate(()=>writes.slice(2)),[['login','X'],['disconnect','B'],
+        ['disconnect','C'],['disconnect','C'],['disconnect','C'],['login',null],['login','D']]);
       await ctx.close();
     }
     assert.deepEqual(errors,[]);
