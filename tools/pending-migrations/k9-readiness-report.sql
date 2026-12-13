@@ -42,14 +42,20 @@ BEGIN NOT ATOMIC
 END//
 DELIMITER ;
 
--- The expression of owner_readiness_scope.api_allowed (agent-readiness.sql), word for word, per bound K9 connection.
-CREATE OR REPLACE SQL SECURITY DEFINER VIEW k9_work_api_rule AS
-SELECT c.connection_id,
- EXISTS (SELECT 1 FROM provider_rule pr WHERE pr.id=seat.allowed_rule_id AND pr.provider_id=p.id
+-- The value of owner_readiness_scope.api_allowed (agent-readiness.sql) per bound K9 connection: the same conditions
+-- on the same rows. provider_rule joins in the main block (LEFT JOIN on its primary key, at most one row), not in a
+-- nested EXISTS, and the view merges: a locking read of this view (LOCK IN SHARE MODE, FOR UPDATE) reads and locks the
+-- committed rows of readiness_connection, seat, provider and provider_rule, also after an earlier consistent read of
+-- the same transaction (REPEATABLE READ), and a change of them waits for its commit (contract 2001341, freshness of
+-- the decision). A plain read stays a snapshot: the K9 broker decides only by a locking read. The EXISTS on
+-- k9_connection only names bound connections; such a row is never deleted.
+CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY DEFINER VIEW k9_work_api_rule AS
+SELECT c.connection_id,IF(pr.id IS NULL,0,1) AS api_allowed
+FROM readiness_connection c JOIN seat ON seat.id=c.seat_id JOIN provider p ON p.id=seat.provider_id
+LEFT JOIN provider_rule pr ON pr.id=seat.allowed_rule_id AND pr.provider_id=p.id
  AND pr.product=seat.product AND pr.decision='allowed' AND pr.usage_mode='api_worker' AND pr.is_active=1
  AND pr.valid_from<=CURRENT_TIMESTAMP(3) AND (pr.valid_to IS NULL OR pr.valid_to>CURRENT_TIMESTAMP(3))
- AND pr.source_url IS NOT NULL AND pr.source_checked_at IS NOT NULL) AS api_allowed
-FROM readiness_connection c JOIN seat ON seat.id=c.seat_id JOIN provider p ON p.id=seat.provider_id
+ AND pr.source_url IS NOT NULL AND pr.source_checked_at IS NOT NULL
 WHERE EXISTS (SELECT 1 FROM k9_connection b WHERE b.connection_id=c.connection_id);
 
 DELIMITER //

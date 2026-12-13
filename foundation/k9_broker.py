@@ -158,6 +158,11 @@ def expected_of(data, key=None):
 # call is admitted, and a change written while the call runs leaves the running call and its answer alone; the next
 # call gets the new model (contract K3 v4 point 7, measurement M-4).
 GRANT_FIELDS = ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider')
+# The owner's rule for the API worker of a connection (unit 0096), read with a lock at the admission and at the lease
+# of a work call (contract 2001341, freshness of the decision): the view joins seat and provider_rule in its main
+# block, so this read sees the rule as committed also after an earlier consistent read of the same transaction, and a
+# change of the rule waits for this transaction's commit. No change of the isolation level, no new grant.
+API_RULE = 'SELECT api_allowed FROM k9_work_api_rule WHERE connection_id=%s LOCK IN SHARE MODE'
 
 
 def revision_of(data):
@@ -677,7 +682,10 @@ class Broker:
         grok/xai_vault_api the target is issued first and only on the owner's identity approval (approval_rid).
         keep=True (store, rotate): a k9_slot_* refusal undoes this step only (savepoint) and the key stays saved
         without a binding, its code goes to the journal. keep=False (connect): the refusal ends the transaction with
-        its code. readiness_personal_transition is never called. Returns the bound connection id or None."""
+        its code. An unbound answer without a refusal (issued=0 or bound=0: an unavailable target) is the refusal
+        conflict and takes the same way back (R7 of unit 0095 v2, R2-6): a procedure may have written before it
+        answered, and connect never records a request that bound nothing. readiness_personal_transition is never
+        called. Returns the bound connection id or None."""
         if (provider, method) == XAI and approval_rid is None:
             return None
         proposed = str(uuid.uuid4())
@@ -686,20 +694,18 @@ class Broker:
             if (provider, method) == XAI:
                 issued = self.call(cur, 'CALL k9_xai_slot_issue(%s,%s,%s,%s,%s)',
                                    (account, generation, consent_rid, approval_rid, proposed))
-                if not issued or int(issued.get('issued') or 0) != 1 or not issued.get('connection_id'):
-                    cur.execute('ROLLBACK TO SAVEPOINT k9_slot')
-                    return None
+                wire.require(bool(issued) and int(issued.get('issued') or 0) == 1
+                             and bool(issued.get('connection_id')), 'conflict')
                 proposed = issued['connection_id']
             bound = self.call(cur, 'CALL k9_api_slot_bind(%s,%s,%s,%s,%s,%s,%s)',
                               (account, generation, provider, method, self.vault.cluster_id, proposed, consent_rid))
+            wire.require(bool(bound) and int(bound.get('bound') or 0) == 1 and bool(bound.get('connection_id')),
+                         'conflict')
         except wire.Refused as exc:
             if not keep:
                 raise
             cur.execute('ROLLBACK TO SAVEPOINT k9_slot')
             note('binding', exc.code)
-            return None
-        if not bound or int(bound.get('bound') or 0) != 1 or not bound.get('connection_id'):
-            cur.execute('ROLLBACK TO SAVEPOINT k9_slot')
             return None
         return bound['connection_id']
 
@@ -1526,6 +1532,15 @@ class Broker:
             self.check_xai_target(cur, row['account_id'], connection)
         return row
 
+    @staticmethod
+    def api_rule(cur, connection):
+        """The owner's rule for the API worker of this connection (api_allowed of unit 0096) as committed, held to
+        the commit of this transaction: the admission and the lease of a work call. Not allowed is api_not_allowed:
+        no ticket at the admission, no key at the lease, no provider call."""
+        cur.execute(API_RULE, (connection,))
+        rule = cur.fetchone()
+        wire.require(rule is not None and int(rule['api_allowed']) == 1, 'api_not_allowed')
+
     def work_model(self, row, requested):
         """(S, origin, spec) of an admitted work (contract K3 point 7 steps 1-4), in the admission transaction: a broken
         list closes the method, a model of the caller other than E is conflict, an unpinned account with nothing or
@@ -1550,9 +1565,7 @@ class Broker:
         self.vault.ready()
         with self.db.transaction() as cur:
             row = self.admit(cur, connection, generation)
-            cur.execute('SELECT api_allowed FROM k9_work_api_rule WHERE connection_id=%s', (connection,))
-            rule = cur.fetchone()
-            wire.require(rule is not None and int(rule['api_allowed']) == 1, 'api_not_allowed')
+            self.api_rule(cur, connection)
             model, model_origin, spec = self.work_model(row, model)
         ticket = self.ticket(row, 'work', connection, generation)
         self.admitted('work', row['account_id'], model, model_origin, spec)
@@ -1873,6 +1886,9 @@ class Broker:
                         self.check_xai_target(cur, account, current['connection_id'])
                 else:
                     admitted = self.admit(cur, entry['connection'], entry['generation'])
+                    if entry['purpose'] == 'work':
+                        # The rule again at the lease: a rule withdrawn after the admission leases no key.
+                        self.api_rule(cur, entry['connection'])
                     wire.require(all(admitted[k] == row[k] for k in GRANT_FIELDS), 'conflict')
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}

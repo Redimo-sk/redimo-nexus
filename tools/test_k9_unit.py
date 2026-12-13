@@ -1566,6 +1566,30 @@ class K3Recover(unittest.TestCase):
             ('r-2', {'account_id': 'a-2', 'state': 'failed', 'reason': 'provider_unreachable'})])
 
 
+class K3RefusalShape(unittest.TestCase):
+    """Contract K3 v4 D2 (R7 of unit 0095 v2, R2-5): unit 0095 exempts a rotation that the model check refused only by
+    the stored answer of its request, so that answer's shape is binding. conflict is exactly {"error": "conflict"};
+    stale_model has exactly the keys error and record, and the record carries the account_id and the account
+    generation as an integer. A change here needs the same change of unit 0095 (otherwise 2001446 comes back)."""
+
+    def test_stored_rotation_refusals_keep_the_shape_unit_0095_reads(self):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.unreconciled = set()
+        broker.targeted = lambda cur, row: row
+        broker.model_fields = lambda row: {'model': 'm-1', 'model_origin': 'pinned'}
+        row = {'account_id': str(uuid.uuid4()), 'provider': 'deepseek', 'access_method': 'deepseek_vault_api',
+               'label': 'QA', 'state': 'ready', 'reason': None, 'generation': 3, 'model_revision': 1,
+               'connection_id': 'c-1', 'target_agent': 17, 'target_generation': 2}
+        stored = {code: json.loads(json.dumps(k9_broker.refusal_answer(broker.refusal(None, row, code)),
+                                              ensure_ascii=False, separators=(',', ':')))
+                  for code in ('conflict', 'stale_model')}
+        self.assertEqual(stored['conflict'], {'error': 'conflict'})
+        self.assertEqual(sorted(stored['stale_model']), ['error', 'record'])
+        self.assertEqual(stored['stale_model']['error'], 'stale_model')
+        self.assertEqual(stored['stale_model']['record']['account_id'], row['account_id'])
+        self.assertIs(type(stored['stale_model']['record']['account_generation']), int)
+        self.assertEqual(stored['stale_model']['record']['account_generation'], 3)
+
 class Provision(unittest.TestCase):
     def test_earlier_broker_tokens_by_mark_or_policy(self):
         """Codex R7 24e4ac10, finding 2: the provision revokes every earlier token that can act as the broker, the

@@ -315,6 +315,75 @@ class ReadinessReport(unittest.TestCase):
         self.assertEqual((result['state'], result['quota'], result['dispatchable'], result['connection_id']),
                          ('ready', 'unpublished_verified', True, cid))
 
+    def test_rule_read_by_a_lock_is_the_committed_one_and_held_to_the_commit(self):
+        """Contract 2001341, freshness of the decision (the race Codex showed in 2bd5f576). In REPEATABLE READ a plain
+        read keeps the snapshot of the transaction's first read. A locking read of k9_work_api_rule reads seat and
+        provider_rule as committed, for both withdrawals (provider_rule.is_active = 0, seat.allowed_rule_id = NULL),
+        and holds them: a withdrawal waits for the reader's commit. The K9 broker decides only by such a read
+        (k9_broker.API_RULE); the view merges, so the lock reaches its base rows."""
+        r, row = bound()
+        cid = row['connection_id']
+        query = 'SELECT api_allowed FROM k9_work_api_rule WHERE connection_id=%s'
+
+        def allowed():
+            with tx('qak9') as c:
+                return one(c, query, (cid,))['api_allowed']
+
+        def write(change, value, key, wait=None):
+            with tx() as w:
+                if wait:
+                    w.execute('SET SESSION innodb_lock_wait_timeout=%s', (wait,))
+                w.execute(change, (value, key))
+
+        def reader():
+            db = pymysql.connect(unix_socket=str(DB.sock), user='qak9', database='nexus', autocommit=False,
+                                 cursorclass=pymysql.cursors.DictCursor, read_timeout=30, write_timeout=30)
+            with db.cursor() as c:
+                c.execute('SET ROLE nexus_k9')
+            return db
+
+        with tx() as c:
+            slot = one(c, """SELECT s.seat_id,st.provider_id,st.product FROM k9_api_slot s JOIN seat st ON st.id=s.seat_id
+                             WHERE s.account_id=%s""", (r[0],))
+            c.execute("""INSERT INTO provider_rule(provider_id,product,usage_mode,decision,source_url,source_checked_at,
+                         source,created_by) VALUES(%s,%s,'api_worker','allowed','https://example.invalid',
+                         UTC_TIMESTAMP(),'fixture','fixture')""", (slot['provider_id'], slot['product']))
+            rule = c.lastrowid
+            c.execute('UPDATE seat SET allowed_rule_id=%s WHERE id=%s', (rule, slot['seat_id']))
+        self.assertEqual(allowed(), 1)
+        for change, off, on, key in (('UPDATE provider_rule SET is_active=%s WHERE id=%s', 0, 1, rule),
+                                     ('UPDATE seat SET allowed_rule_id=%s WHERE id=%s', None, rule, slot['seat_id'])):
+            db = reader()
+            try:
+                with db.cursor() as c:
+                    self.assertEqual(one(c, query, (cid,))['api_allowed'], 1)  # this transaction's snapshot
+                    write(change, off, key)  # another transaction withdraws the rule and commits
+                    self.assertEqual(one(c, query, (cid,))['api_allowed'], 1, change)  # a plain read: the snapshot
+                    for lock in (' LOCK IN SHARE MODE', ' FOR UPDATE'):
+                        self.assertEqual(one(c, query + lock, (cid,))['api_allowed'], 0, change + lock)
+            finally:
+                db.rollback()
+                db.close()
+            write(change, on, key)
+            db = reader()
+            try:
+                with db.cursor() as c:
+                    self.assertEqual(one(c, query + ' LOCK IN SHARE MODE', (cid,))['api_allowed'], 1)
+                    with self.assertRaises(pymysql.MySQLError) as waited:
+                        write(change, off, key, wait=1)
+                    self.assertEqual(waited.exception.args[0], 1205, change)
+            finally:
+                db.commit()
+                db.close()
+            self.assertEqual(allowed(), 1, change)  # the withdrawal did not land
+            write(change, off, key, wait=1)  # after the reader's commit it lands at once
+            self.assertEqual(allowed(), 0, change)
+            write(change, on, key)
+            self.assertEqual(allowed(), 1, change)
+        with tx() as c:
+            self.assertEqual(one(c, """SELECT ALGORITHM FROM information_schema.VIEWS WHERE TABLE_SCHEMA='nexus'
+                                       AND TABLE_NAME='k9_work_api_rule'""")['ALGORITHM'], 'MERGE')
+
     def test_p1_xai_target_reports_and_loses_it_with_the_target(self):
         with tx('qak9') as c:
             r = account(c, 'grok', 'storing', done=False)
