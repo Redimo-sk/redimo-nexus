@@ -73,25 +73,28 @@ class Routed(unittest.TestCase):
             futures=[pool.submit(x.run_once) for x in (a,b)]
             self.assertEqual([f.result(10) for f in futures],[1,1])
 
-    def test_api_api_two_targets_one_prompt_then_only_b(self):
+    def closed(self, link):
+        """The code a refused step of this link raises."""
+        with self.assertRaises(bridge_link.BridgeError) as caught: link.run_once()
+        return caught.exception.code
+
+    def no_intent(self, s):
+        """No recorded intent and no unknown outcome for this connection's offers."""
+        path=self.root/'meta-bridge'/s.connection_id/'state.json'
+        text=path.read_text() if path.exists() else ''
+        return 'started' not in text and 'unknown' not in text
+
+    def test_vault_route_closed_before_ack_and_without_k9(self):
+        # meta_vault_api goes through the K9 chat route (contract 2001341 point 7). This link refuses a vault target
+        # before the ack and before any recorded intent, so an offer never ends as an unknown provider outcome.
         a,ba,la=self.context(11,m.VAULT); b,bb,lb=self.context(22,m.VAULT)
-        barrier=threading.Barrier(2); keys={a.connection_id:'A',b.connection_id:'B'}
-        def work(cid,generation,model,prompt):
-            self.assertEqual(generation,self.store.rows[cid].generation); self.assertEqual(model,MODEL)
-            if prompt=='first': barrier.wait(4)
-            self.work.append((cid,prompt));return {'text':keys[cid]+' '+prompt}
-        with patch.object(m.k9_client,'work',work):
-            ba.deliver(10,'first'); bb.deliver(10,'first'); self.both(la,lb)
-            self.assertEqual(ba.replies,{'10':'A first'}); self.assertEqual(bb.replies,{'10':'B first'})
-            la.disconnect(); ba.deliver(11,'stale'); bb.deliver(12,'second')
-            with self.assertRaises(bridge_link.BridgeError):la.run_once()
-            with self.assertRaises(bridge_link.BridgeError):self.open(ba,a)
-            self.assertEqual(lb.run_once(),1);self.assertEqual(bb.replies,{'10':'B first','12':'B second'})
-            self.assertNotIn('11',ba.acked);self.assertEqual(len(self.work),3)
-            lb.close(); self.assertEqual(self.open(bb,b).run_once(),0); self.assertEqual(len(self.work),3)
-            for s,last in ((a,1),(b,2)):
-                saved=json.loads((self.root/'meta-bridge'/s.connection_id/'state.json').read_text())
-                self.assertIn(s.session,str(saved));self.assertIn(f'{s.session}:{last}',str(saved))
+        with patch.object(m.k9_client,'work') as k9:
+            for s,bridge,link in ((a,ba,la),(b,bb,lb)):
+                bridge.deliver(10,'first')
+                for _ in range(2):   # a second step still refuses and records nothing
+                    self.assertEqual(self.closed(link),'meta_connection_unavailable')
+                self.assertFalse(bridge.acked); self.assertFalse(bridge.replies); self.assertTrue(self.no_intent(s))
+        k9.assert_not_called()
 
     def test_device_device_and_mixed_no_billing_fallback(self):
         a,ba,la=self.context(11,m.DEVICE); b,bb,lb=self.context(22,m.DEVICE); c,bc,lc=self.context(33,m.VAULT)
@@ -106,15 +109,16 @@ class Routed(unittest.TestCase):
             return ('A ' if subscription_home==ha else 'B ')+prompt
         with patch.object(m.native,'available',return_value=True), patch('meta_subscription.evidence',return_value=True), \
              patch.object(m.native,'_run',side_effect=turn), patch('meta_subscription.subprocess.run') as cmd, \
-             patch.object(m.k9_client,'work',return_value={'text':'C second'}) as k9:
+             patch.object(m.k9_client,'work') as k9:
             cmd.return_value.returncode=0; ba.deliver(1,'first');bb.deliver(1,'first');self.both(la,lb);k9.assert_not_called()
             self.assertEqual(ba.replies['1'],'A first');self.assertEqual(bb.replies['1'],'B first');la.disconnect()
-            self.assertFalse(Path(ha).exists());self.assertTrue(Path(hb).is_dir());bc.deliver(2,'second');bb.deliver(2,'second');self.both(lb,lc)
-            self.assertEqual(bc.replies['2'],'C second');self.assertEqual(bb.replies['2'],'B second');k9.assert_called_once_with(c.connection_id,c.generation,MODEL,'second')
+            self.assertFalse(Path(ha).exists());self.assertTrue(Path(hb).is_dir());bc.deliver(2,'second');bb.deliver(2,'second')
+            self.assertEqual(lb.run_once(),1);self.assertEqual(self.closed(lc),'meta_connection_unavailable')
+            self.assertFalse(bc.replies);self.assertFalse(bc.acked);self.assertEqual(bb.replies['2'],'B second');k9.assert_not_called()
             with patch('meta_subscription.evidence',return_value=False):
                 lb.device._last_check=0;bb.deliver(3,'stale');
                 with self.assertRaises(bridge_link.BridgeError): lb.run_once()
-            self.assertNotIn('3',bb.acked);self.assertEqual(k9.call_count,1);lb.disconnect()
+            self.assertNotIn('3',bb.acked);k9.assert_not_called();lb.disconnect()
 
     def test_unknown_selection_and_duplicate_holder_fail_before_any_ack(self):
         s,b,l=self.context(11,m.VAULT)
@@ -146,20 +150,16 @@ class Routed(unittest.TestCase):
         self.assertFalse(ba.acked)
 
     def test_owner_revocation_between_ack_and_work_does_not_redirect(self):
-        a,ba,la=self.context(11,m.VAULT)
-        b,bb,lb=self.context(22,m.VAULT)
-        def ack_and_revoke(mid):
-            original(mid)
-            del self.store.rows[a.connection_id]
-        original=ba.ack
+        # A vault target never reaches an ack any more: a revoked one and a live one are both refused before it and
+        # no offer moves to another target. Revocation after an ack is handled on the K9 chat route (k9_chat_finish).
+        a,ba,la=self.context(11,m.VAULT); b,bb,lb=self.context(22,m.VAULT)
         ba.deliver(1,'approved until ack');bb.deliver(2,'own assignment')
-        with patch.object(ba,'ack',side_effect=ack_and_revoke), patch.object(m.k9_client,'work',return_value={'text':'B'}) as work:
-            with self.assertRaises(bridge_link.BridgeError):
-                la.run_once()
-            self.assertFalse(ba.replies)
-            work.assert_not_called()
-            self.assertEqual(lb.run_once(),1)
-            work.assert_called_once_with(b.connection_id,b.generation,MODEL,'own assignment')
+        del self.store.rows[a.connection_id]
+        with patch.object(m.k9_client,'work') as work:
+            self.assertEqual(self.closed(la),'meta_connection_unavailable')
+            self.assertEqual(self.closed(lb),'meta_connection_unavailable')
+        self.assertFalse(ba.acked);self.assertFalse(bb.acked);self.assertFalse(ba.replies);self.assertFalse(bb.replies)
+        work.assert_not_called()
 
     def test_stale_wizard_cannot_remove_other_selected_account(self):
         import agent_dispatch
@@ -188,11 +188,14 @@ class Routed(unittest.TestCase):
             self.assertNotIn('meta',wizard.dispatch.sessions)
             self.assertEqual(store.provider_lock.call_count,1)
 
-    def test_broker_rejects_stale_generation_without_fallback(self):
+    def test_vault_route_has_no_billing_fallback(self):
         s,b,l=self.context(81,m.VAULT);b.deliver(4,'original')
-        with patch.object(m.k9_client,'work',return_value={'error':'conflict'}) as k9, \
-             patch('meta_subscription.SubscriptionSession.plan') as alternative, self.assertRaises(bridge_link.BridgeError):l.run_once()
-        k9.assert_called_once_with(s.connection_id,s.generation,MODEL,'original');alternative.assert_not_called();self.assertFalse(b.replies)
+        with patch.object(m.k9_client,'work') as k9, patch('meta_subscription.SubscriptionSession.plan') as alternative:
+            self.assertEqual(self.closed(l),'meta_connection_unavailable')
+        k9.assert_not_called();alternative.assert_not_called();self.assertFalse(b.replies);self.assertTrue(self.no_intent(s))
+
+    def test_meta_link_never_calls_k9_work(self):
+        self.assertNotIn('k9_client.work(',(ROOT/'foundation'/'meta_bridge.py').read_text())
 
 
 if __name__=='__main__': unittest.main()

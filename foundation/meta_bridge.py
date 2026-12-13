@@ -13,7 +13,7 @@ import threading
 
 import agent_readiness
 import bridge_link
-import k9_client
+import k9_client   # no call: the checks assert that no K9 request leaves this module
 import meta_api_native as native
 from meta_sessions import DEVICE, DIRECT, VAULT, sessions
 from provider_application import UUID, private_directory
@@ -258,6 +258,10 @@ class MetaLink:
     # bridge_link.Link calls these in order, even when recovering a cached reply.
     def read(self, after):
         self._check(True)
+        if self.route == VAULT:
+            # meta_vault_api goes through the K9 chat route (contract 2001341 point 7), never through this link.
+            # Refused before the ack and before Link records an intent, so no offer ends as an unknown outcome.
+            denied()
         if self.account is not None and not self.account.ready():
             denied()
         return self.bridge.read(after)
@@ -281,11 +285,7 @@ class MetaLink:
                 return self.device.plan(prompt)   # checks the paid allowance of only this tmpfs home
             if self.route == DIRECT:
                 return self.account.plan(prompt, model=s.model)
-            result = k9_client.work(s.connection_id, s.generation, s.model, prompt)
-            if set(result) == {'text'} and isinstance(result['text'], str) and result['text'].strip():
-                return result['text']
-            if result.get('error') in ('not_found','conflict','vault_locked','consent_required'):
-                denied()
+            denied()   # the vault route is closed (read refuses it first); no K9 call and no provider call
         except bridge_link.BridgeError:
             raise
         except Exception:
