@@ -85,6 +85,8 @@ class BrokerSlot(unittest.TestCase):
         self.trace = []
         self.revoke_during_work = False
         self.flip = None
+        self.change_model = None
+        self.models = []
 
         def offline_rpc(path, data, **options):
             if path.name == 'lease-files.sock':
@@ -92,9 +94,16 @@ class BrokerSlot(unittest.TestCase):
             if data['action'] == 'stop':
                 return {'stopped': True}
             worker = options['expect_uid']
+            if (data['action'] == 'work' and self.change_model
+                    and self.change_model[:2] == ('lease', data['account_id'])):
+                self.apply_model(data['account_id'], self.change_model[2])
             assert b.reader(worker, dict(action='lease', ticket=data['ticket']))['ref'].endswith(':' + data['account_id'])
             assert b.reader(worker, dict(action='consume', ticket=data['ticket'])) == {'released': True}
             self.trace.append((data['action'], data['account_id'], data.get('connection_id')))
+            self.models.append(data.get('model'))
+            if (data['action'] == 'work' and self.change_model
+                    and self.change_model[:2] == ('answer', data['account_id'])):
+                self.apply_model(data['account_id'], self.change_model[2])
             if data['action'] == 'probe' and self.flip == data['account_id']:
                 # The owner changes the model A -> B -> A while the probe runs (as model_apply writes it: the model and
                 # its revision, never the generation or the state).
@@ -117,6 +126,13 @@ class BrokerSlot(unittest.TestCase):
         identity = b.identity_text({'action': 'identity_text'})
         assert hashlib.sha256(identity['text'].encode()).hexdigest() == identity['sha256']
         self.confirm = dict(version=identity['version'], lang=identity['lang'], sha256=identity['sha256'])
+
+    @staticmethod
+    def apply_model(account, model):
+        """The owner's model change as model_apply writes it: the model and its revision, never the generation."""
+        with base.tx('root') as c:
+            c.execute('UPDATE k9_account SET model=%s,model_revision=model_revision+1 WHERE account_id=%s',
+                      (model, account))
 
     def refused(self, call, data, code):
         try:
@@ -265,6 +281,18 @@ class BrokerSlot(unittest.TestCase):
         self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
         self.assertEqual(self.trace[-1], ('work', account, cid))
         self.assertGreater(scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,)), before)
+        # Contract K3 v4 point 7 (M-4): the model is fixed at admission. A change written while the call runs, before
+        # the worker leases the key or after it answered, leaves the running call and its answer alone, and the next
+        # call gets the new model. 2001341 withholds an answer for a changed grant only (account, key, method).
+        for point, model in (('lease', 'qa-model-b'), ('answer', 'qa-model-c')):
+            self.change_model = (point, account, model)
+            try:
+                self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, point)
+            finally:
+                self.change_model = None
+            self.assertNotEqual(self.models[-1], model, point)
+            self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, point)
+            self.assertEqual(self.models[-1], model, point)
         last = scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,))
         self.revoke_during_work = True
         try:

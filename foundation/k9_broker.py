@@ -153,8 +153,11 @@ def expected_of(data, key=None):
     return value
 
 
-# The account row a work or balance lease and a returned work answer stay bound to (Codex 2001341, c611ec60).
-GRANT_FIELDS = ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider', 'model')
+# The account row a work or balance lease and a returned work answer stay bound to (Codex 2001341, c611ec60): the
+# account, its key (generation, version, reference), the method and the provider. Not the model: it is fixed when the
+# call is admitted, and a change written while the call runs leaves the running call and its answer alone; the next
+# call gets the new model (contract K3 v4 point 7, measurement M-4).
+GRANT_FIELDS = ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider')
 
 
 def revision_of(data):
