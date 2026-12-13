@@ -159,7 +159,7 @@ const server=http.createServer((req,res)=>{
         lighting:document.documentElement.dataset.rdLight==='on', motion:document.querySelector('redimo-optics').enabled,
         music:document.querySelector('[data-rd-hudba-tlacidlo]').getAttribute('aria-pressed')}));
       assert.equal(evidence.lighting,true);assert.equal(evidence.music,'true');assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
-      assert.deepEqual(evidence.decoded.map(x=>x[0]).sort((a,b)=>a-b),[751431,935437]);
+      assert.deepEqual(evidence.decoded.map(x=>x[0]).sort((a,b)=>a-b),[751431,935412]);
       if (mode === 'file' || mode === 'http') {
         // The handbook header no longer repeats the console's guide links; follow the article's own link.
         await page.locator('article#obsah a[href="KLUCE.html"]').first().click();

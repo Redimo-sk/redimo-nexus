@@ -257,7 +257,7 @@ k9_vault.py
 kimi_acp.py
 kimi_native.py
 klavir-banka-v1.json
-klavir-banka-v1.mp3 092153b603144cc4e3ee54053d73c2552c01dae90ec2dce78f88f09d96323128
+klavir-banka-v1.mp3 82efa9344c098942f97332523c4cd5f28b8b154b8a8f6d17666a4a828351a3b8
 kurzor-sklo-akcia.svg
 kurzor-sklo.svg
 l0-decisions.sql
