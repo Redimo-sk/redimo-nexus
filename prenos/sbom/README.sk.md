@@ -40,7 +40,8 @@ chýbajúcom súbore alebo nesúlade skončí s návratovým kódom 2. Prepína�
    `názov==verzia --hash=sha256:…`. NPM licencia sa preberá z poľa `license`.
    Ak ju lock neuvádza, výsledok je `NOASSERTION`. Samostatne sa pridajú
    komponenty doložené `THEME-NOTICES.txt`: Instrument Sans, Versilian
-   Community Sample Library a vzorky Splendid Grand Piano.
+   Community Sample Library a vzorky Splendid Grand Piano (licenciu vzoriek
+   klavíra určuje tabuľka overených licencií nižšie).
 3. **Inštalované alebo sťahované balíky.** V súboroch vydania s názvom
    `setup*`, `install*`, `instalovat*` alebo `*installer*` sa rozpoznajú
    literalné balíky `apt install`, balíky z jednoduchých shellových polí,
@@ -52,6 +53,39 @@ chýbajúcom súbore alebo nesúlade skončí s návratovým kódom 2. Prepína�
    nájdené v inventarizovaných skúšobných skriptoch. Majú typ `container`,
    `redimo:usage=test` a `redimo:container-scope=len skúšky`. Ak taký obraz
    vo vydaní nie je, komponent typu `container` sa nevytvorí.
+5. **Klient, ktorý si adaptér sťahuje sám.** Meta „muse“ z `meta_native.py`
+   sa zapíše s pripnutou verziou, veľkosťou, SHA-256 a adresou stiahnutia
+   (`redimo:download-url`). Licencia ostáva `NOASSERTION` s poznámkou, že ho
+   sťahuje server používateľa a platia podmienky Meta.
+
+Inštalátor, ktorý si verziu berie z adaptéra (`--pin` a `read -r version`),
+dostane hodnotu konštanty `VERSION` z adaptéra. Verzia, ktorú sa offline
+nepodarí určiť, sa ako verzia nezapíše. Komponent dostane
+`redimo:version-unresolved` s pôvodným textom. Názov skriptu a názov
+stiahnutého produktu sa zlúčia do jedného komponentu (`gemini-cli`,
+`groq-code-cli`, `kimi-code`, `qwen-code`).
+
+### Overené licencie (posudok Právnika 2001182)
+
+Tabuľka `VERIFIED_LICENCES` obsahuje licencie, ktoré Právnik prečítal
+13. 12. 2026 z primárnych zdrojov. Patria sem klienti Gemini CLI, Qwen Code,
+Kimi Code, Groq Code CLI a groq-mcp-server, modely Whisper turbo a MiniLM,
+Grok CLI, Antigravity, Meta muse a vzorky klavíra. Hodnota platí len pre
+presne tú verziu, pre ktorú bola overená. Komponent potom dostane licenciu,
+`redimo:licence-review`, `redimo:licence-evidence` (zdroj a začiatok jeho
+SHA-256) a prípadne `redimo:licence-note`. Iná verzia ponechá
+`NOASSERTION` a dostane `redimo:licence-verified-version`. Pri zmene pinu sa
+preto licencia musí overiť znova a tabuľka sa musí doplniť.
+
+- Grok CLI ostáva `NOASSERTION`: zdroj je Apache-2.0, podmienky binárky nie
+  sú overené.
+- Antigravity má `LicenseRef-Google-Antigravity-Terms`, teda podmienky
+  Google.
+- Vzorky Splendid Grand Piano majú `LicenseRef-PublicDomain-claimed` s
+  citáciou upstream README, nie CC0. Hodnota „Public Domain“ z locku sa
+  tiež zapíše ako `LicenseRef-PublicDomain-claimed`, nie ako CC0.
+- Pri modeli Whisper turbo je pôvodný model OpenAI uvedený ako
+  `pedigree.ancestors`.
 
 Každý komponent má `redimo:usage`:
 

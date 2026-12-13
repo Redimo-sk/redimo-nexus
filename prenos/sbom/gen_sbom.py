@@ -22,8 +22,71 @@ from urllib.parse import quote, urlsplit
 
 
 TOOL_NAME = "gen_sbom.py"
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.1.0"
 NOASSERTION = "NOASSERTION"
+
+# Licences of downloaded clients, models and bundled samples read from their primary sources (posudok Právnika
+# 2001182, POSUDOK-licencie-klientov-v1-final-20261213; copies of the sources kept with it). A value applies only to
+# the exact (type, name, version) it was read for: another version keeps NOASSERTION and names the verified version.
+LICENCE_REVIEW = "posudok Právnika 2001182 (13. 12. 2026)"
+VERIFIED_LICENCES: dict[tuple[str, str], dict[str, Any]] = {
+    ("application", "gemini-cli"): {
+        "version": "0.72.1", "licenses": ("Apache-2.0",), "purl": "pkg:github/google-gemini/gemini-cli@v0.72.1",
+        "evidence": "https://raw.githubusercontent.com/google-gemini/gemini-cli/v0.72.1/LICENSE (sha256 58d1e17f…)",
+        "note": "usage statistics are on by default in the client (privacy.usageStatisticsEnabled)",
+    },
+    ("application", "qwen-code"): {
+        "version": "0.29.2", "licenses": ("Apache-2.0",), "purl": "pkg:github/QwenLM/qwen-code@v0.29.2",
+        "evidence": "https://raw.githubusercontent.com/QwenLM/qwen-code/v0.29.2/LICENSE (sha256 55367b61…)",
+    },
+    ("application", "kimi-code"): {
+        "version": "2.8.1", "licenses": ("MIT",),
+        "evidence": "https://github.com/MoonshotAI/kimi-code tag @moonshot-ai/kimi-code@2.8.1, LICENSE (sha256 23cc68e1…)",
+        "note": "licence of the source at the tag; further terms of the binary from code.kimi.com unverified",
+    },
+    ("application", "groq-code-cli"): {
+        "version": "1.0.2", "licenses": ("MIT",), "purl": "pkg:npm/groq-code-cli@1.0.2",
+        "evidence": "https://registry.npmjs.org/groq-code-cli/1.0.2 (license MIT); LICENSE at commit f754c095 (sha256 b10e694a…)",
+    },
+    ("library", "groq-mcp-server"): {
+        "version": "34da4ef1f97c362eff5f02d297cee3aece112fb0", "licenses": ("MIT",),
+        "purl": "pkg:github/groq/groq-mcp-server@34da4ef1f97c362eff5f02d297cee3aece112fb0",
+        "evidence": "https://raw.githubusercontent.com/groq/groq-mcp-server/34da4ef1f97c362eff5f02d297cee3aece112fb0/LICENSE (sha256 a12bebe6…)",
+    },
+    ("library", "dropbox-dash/faster-whisper-large-v3-turbo"): {
+        "version": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf", "licenses": ("MIT",),
+        "purl": "pkg:huggingface/dropbox-dash/faster-whisper-large-v3-turbo@0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+        "evidence": "Hugging Face model card at 0a363e91 (license: mit, metadata only; no LICENSE file in the repository)",
+        "ancestor": {"type": "library", "name": "openai/whisper-large-v3-turbo", "licenses": ("MIT",),
+                     "evidence": "https://github.com/openai/whisper LICENSE (sha256 b5d65a59…)"},
+    },
+    ("library", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"): {
+        "version": "e8f8c211226b894fcb81acc59f3b34ba3efd5f42", "licenses": ("Apache-2.0",),
+        "purl": "pkg:huggingface/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2@e8f8c211226b894fcb81acc59f3b34ba3efd5f42",
+        "evidence": "Hugging Face model card at e8f8c211 (license: apache-2.0, metadata only; no LICENSE file in the repository)",
+    },
+    ("application", "grok"): {
+        "version": "1.0.98", "licenses": (NOASSERTION,),
+        "note": "source Apache-2.0 (xai-org/grok-build), binary terms unverified",
+    },
+    ("application", "Google Antigravity CLI"): {
+        "version": "1.5.26", "licenses": ("LicenseRef-Google-Antigravity-Terms",),
+        "evidence": "https://antigravity.google/terms and https://policies.google.com/terms",
+        "note": "Google program under Google's terms; downloaded by the user's server, not distributed by REDIMO",
+    },
+    ("library", "Splendid Grand Piano samples"): {
+        "version": "", "licenses": ("LicenseRef-PublicDomain-claimed",),
+        "evidence": "https://raw.githubusercontent.com/sfzinstruments/SplendidGrandPiano/master/README.md (sha256 441e881e…): "
+                    "\"Public Domain samples by AKAI\"; no LICENSE file upstream",
+        "note": "public domain as declared upstream, not CC0",
+    },
+    ("application", "muse"): {
+        "version": "1.4.25-R9361.1", "licenses": (NOASSERTION,),
+        "note": "downloaded by the user's server; Meta terms apply",
+    },
+}
+# One product of an installer under one name: the name of the installer script and the name of its download.
+PRODUCT_NAMES = {"gemini": "gemini-cli", "groq": "groq-code-cli", "kimi": "kimi-code", "qwen": "qwen-code"}
 
 SPDX_IDS = {
     "0BSD", "AGPL-1.0-only", "AGPL-1.0-or-later", "AGPL-3.0-only",
@@ -144,7 +207,7 @@ def normalize_license(value: Any) -> str:
         return NOASSERTION
     aliases = {
         "Apache 2.0": "Apache-2.0", "Apache-2": "Apache-2.0",
-        "BSD": "BSD-3-Clause", "Public Domain": "CC0-1.0",
+        "BSD": "BSD-3-Clause", "Public Domain": "LicenseRef-PublicDomain-claimed",
         "SIL Open Font License 1.1": "OFL-1.1",
     }
     return aliases.get(value, value)
@@ -161,7 +224,11 @@ def licence_flag(licenses: Iterable[str]) -> str | None:
 
 def license_objects(values: Iterable[str]) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
-    for value in sorted({normalize_license(item) for item in values}, key=str.casefold):
+    normalized = sorted({normalize_license(item) for item in values}, key=str.casefold)
+    # A LicenseRef is a valid SPDX expression of its own (CycloneDX takes one expression, not one beside licences).
+    if len(normalized) == 1 and re.fullmatch(r"LicenseRef-[A-Za-z0-9.-]+", normalized[0]):
+        return [{"expression": normalized[0]}]
+    for value in normalized:
         if value in SPDX_IDS:
             result.append({"license": {"id": value}})
         elif re.fullmatch(r"[A-Za-z0-9.+-]+(?:\s+(?:AND|OR|WITH)\s+[A-Za-z0-9.+-]+)+", value):
@@ -227,6 +294,7 @@ class ComponentStore:
             licenses = set(raw.pop("_licenses")) or {NOASSERTION}
             hashes = set(raw.pop("_hashes"))
             properties = set(raw.pop("_properties"))
+            licenses = apply_verified(raw, licenses, properties)
             flag = licence_flag(licenses)
             if flag:
                 flags[flag] += 1
@@ -246,6 +314,30 @@ class ComponentStore:
             item["type"], item["name"].casefold(), item.get("version", ""), item["bom-ref"]
         ))
         return output, flags
+
+
+def apply_verified(raw: dict[str, Any], licenses: set[str], properties: set[tuple[str, str]]) -> set[str]:
+    """The licence read from the primary source for exactly this version (VERIFIED_LICENCES), with its evidence."""
+    known = VERIFIED_LICENCES.get((raw["type"], raw["name"]))
+    if not known:
+        return licenses
+    if raw.get("version", "") != known["version"]:
+        properties.add(("redimo:licence-verified-version", known["version"] or "(bez verzie)"))
+        return licenses
+    if known.get("purl") and not raw.get("purl"):
+        raw["purl"] = known["purl"]
+    properties.add(("redimo:licence-review", LICENCE_REVIEW))
+    if known.get("evidence"):
+        properties.add(("redimo:licence-evidence", known["evidence"]))
+    if known.get("note"):
+        properties.add(("redimo:licence-note", known["note"]))
+    ancestor = known.get("ancestor")
+    if ancestor:
+        raw["pedigree"] = {"ancestors": [{
+            "type": ancestor["type"], "name": ancestor["name"], "licenses": license_objects(ancestor["licenses"]),
+            "properties": [{"name": "redimo:licence-evidence", "value": ancestor["evidence"]}],
+        }]}
+    return set(known["licenses"])
 
 
 def line_of(text: str, needle: str) -> int:
@@ -534,7 +626,22 @@ def installer_product_name(script_name: str, text: str, variable: str) -> str:
     name = re.sub(r"^(?:install[-_]?|setup[-_]?)", "", stem) or stem
     if name == "vault" and "openbao" in text.lower():
         return "openbao"
-    return name.replace("_", "-")
+    name = name.replace("_", "-")
+    return PRODUCT_NAMES.get(name, name)
+
+
+def adapter_pin_scalars(text: str, inventory_base: Path) -> dict[str, str]:
+    """An installer that reads its pin from its adapter (pin=$(python3 "$adapter" --pin); read -r version ... <<< "$pin")
+    gets the adapter's VERSION constant as that variable, so its download URL names the real version."""
+    adapter = re.search(r'adapter=.*?/([A-Za-z0-9_]+\.py)"', text)
+    read = re.search(r'read\s+-r\s+([A-Za-z_][A-Za-z0-9_]*)[^\n<]*<<<\s*"\$pin"', text)
+    if not adapter or not read or "--pin" not in text:
+        return {}
+    path = inventory_base / adapter.group(1)
+    if not path.is_file():
+        return {}
+    match = re.search(r'^VERSION\s*=\s*"([0-9][A-Za-z0-9.+-]*)"', path.read_text(encoding="utf-8", errors="ignore"), re.M)
+    return {read.group(1): match.group(1)} if match else {}
 
 
 def url_product(url: str) -> tuple[str, str | None] | None:
@@ -595,6 +702,8 @@ def collect_installers(
             continue
         source_path = release_label(root, path)
         scalars, arrays = shell_facts(text)
+        for variable, value in adapter_pin_scalars(text, inventory_base).items():
+            scalars.setdefault(variable, value)
         script_key = re.sub(r"^install[-_]?", "", Path(basename).stem.lower()).replace("_", "-")
         for lock_name, records in json_lock_records.items():
             lock_key = Path(lock_name).stem.lower().replace("_", "-").removesuffix(".lock")
@@ -650,11 +759,15 @@ def collect_installers(
                 product = url_product(url.rstrip(";,"))
                 if product:
                     name, version = product
+                    extra: tuple[tuple[str, str], ...] = ()
+                    # A version the generator cannot resolve offline is not written as if it were one.
+                    if version and "$" in version:
+                        extra, version = (("redimo:version-unresolved", version),), None
                     store.add(
                         component_type="library" if "huggingface.co" in url else "application",
                         name=name, version=version, usage="runtime",
                         licenses=(NOASSERTION,), source=f"{source_path}:{line_no}",
-                        properties=(("redimo:origin", "installer"), ("redimo:package-manager", "direct")),
+                        properties=(("redimo:origin", "installer"), ("redimo:package-manager", "direct")) + extra,
                     )
             if re.search(r"\bapt(?:-get)?\b", logical) and re.search(r"\binstall\b", logical):
                 try:
@@ -736,10 +849,40 @@ def collect_notice_components(store: ComponentStore, inventory_base: Path, root:
         if "Splendid Grand Piano" in text:
             store.add(
                 component_type="library", name="Splendid Grand Piano samples", usage="runtime",
-                licenses=("CC0-1.0",),
+                licenses=(NOASSERTION,),
                 source=f"{release_label(root, notice)}:{line_of(text, 'Splendid Grand Piano')}",
                 properties=(("redimo:origin", "bundled-notice"),),
             )
+
+
+MUSE_URL_RE = re.compile(r"https://lookaside\.facebook\.com/lookaside/muse/download/")
+
+
+def collect_adapter_downloads(store: ComponentStore, inventory_base: Path, root: Path, entries: list[tuple[str, str]]) -> None:
+    """A native client an adapter downloads itself (Meta muse in meta_native.py): its pinned version, size and hash."""
+    for rel, _ in entries:
+        if not rel.endswith(".py"):
+            continue
+        path = joined_inside(inventory_base, rel)
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if not MUSE_URL_RE.search(text):
+            continue
+        version = re.search(r'^VERSION\s*=\s*"([^"]+)"', text, re.M)
+        digest = re.search(r'^SHA256\s*=\s*"([0-9a-fA-F]{64})"', text, re.M)
+        size = re.search(r"^SIZE\s*=\s*([0-9]+)", text, re.M)
+        if not version:
+            continue
+        url = ("https://lookaside.facebook.com/lookaside/muse/download/"
+               f"?channel=muse&version={version.group(1)}&file=muse-x86-linux")
+        properties = [("redimo:origin", "adapter-download"), ("redimo:package-manager", "direct"),
+                      ("redimo:download-url", url), ("redimo:vendor", "Meta")]
+        if size:
+            properties.append(("redimo:size-bytes", size.group(1)))
+        store.add(
+            component_type="application", name="muse", version=version.group(1), usage="runtime",
+            licenses=(NOASSERTION,), source=f"{release_label(root, path)}:{line_of(text, 'lookaside.facebook.com')}",
+            hashes=(("SHA-256", digest.group(1)),) if digest else (), properties=properties,
+        )
 
 
 def collect_test_containers(store: ComponentStore, inventory_base: Path, root: Path, entries: list[tuple[str, str]]) -> None:
@@ -793,6 +936,7 @@ def build_bom(root_arg: Path, commit: str | None, verify_files: bool = True) -> 
         store, inventory_base, root, entries, lock_packages, npm_records, json_lock_records
     )
     collect_notice_components(store, inventory_base, root, entries)
+    collect_adapter_downloads(store, inventory_base, root, entries)
     collect_test_containers(store, inventory_base, root, entries)
     components, flags = store.finalize()
 
