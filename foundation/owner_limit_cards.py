@@ -419,7 +419,9 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
             for c in candidates:
                 ctx = c.get('context') if isinstance(c, dict) else None
                 if isinstance(ctx, dict) and 'registration_account' in ctx:
-                    registrations.setdefault(key.connection, set()).add(ctx.get('measured_at'))
+                    account = ctx.get('registration_account')
+                    registrations.setdefault(key.connection, set()).add(
+                        (ctx.get('measured_at'), account.get('label') if isinstance(account, dict) else None))
     with store.cursor(read_committed=True) as cur:
         if require_active_owner(cur) != thread or not authorized():
             raise InactiveOwner()
@@ -428,8 +430,9 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
         if current_thread != thread or not authorized():
             raise InactiveOwner()
         confirmed_registrations = {cid for cid, stamps in registrations.items()
-                                   if all(isinstance(at, str) and overview.grok_limits.registration_current(cur, cid, at)
-                                          for at in stamps)}
+                                   if all(isinstance(at, str) and isinstance(label, str)
+                                          and overview.grok_limits.registration_current(cur, cid, at, label)
+                                          for at, label in stamps)}
     services, selected = [], {}
     for key, candidates in delivered.items():
         row = current.get(key)

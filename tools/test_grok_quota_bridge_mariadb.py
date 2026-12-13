@@ -310,7 +310,7 @@ def run(prefix):
                                     " AND access_mode='subscription' LIMIT 1", (cid,))
                         agent_id = cur.fetchone()["agent_id"]
                         cur.execute(grok_limits._BINDING_SNAPSHOT, {"cid": cid, "thread": 0, "generation": 0, "owner": 0,
-                                                                    "project": 0, "agent": 0})
+                                                                    "project": 0, "agent": 0, "holder": "0" * 64})
                         snap = cur.fetchone()
                     check(snap is not None and snap["generations"] == 1 and type(snap["generation"]) is int
                           and snap["owners"] == 1 and snap["agents"] == 1 and snap["agent"] == agent_id

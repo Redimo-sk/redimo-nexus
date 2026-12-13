@@ -16,9 +16,11 @@ window, the binding of exactly the live bridge_grok_launch row and a synthetic r
   owner, agent and canonical thread stay; the window stays, the label disappears from studio_services and from the
   private snapshot, and no '@' is left.
 --mutant: the live part of the snapshot is replaced by a constant 1; the nález-1 checks must then fail.
+--mutant-holder: the holder reference is not compared; the check of another holder (kolo 2, nález 2) must fail.
 No network, no credentials, no native application.
 Run as an ordinary (non-root) user: python3 -B tools/test_grok_registration_live_binding_mariadb.py [--mariadb-prefix /usr] [--mutant]"""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,6 +75,11 @@ class DetailLauncher(FakeLauncher):
                 conn.sendall((json.dumps(answer) + "\n").encode())
 
 
+def holder_ref(login):
+    """The launcher's opaque holder reference (nexus_bridge_launcher.detail_binding), R7 2001247 kolo 2, nález 2."""
+    return hashlib.sha256(("nexus-holder/" + login).encode()).hexdigest()
+
+
 def run(prefix, mutant):
     from maria_owner import OwnerStore
     from onboarding import Onboarding
@@ -83,7 +90,10 @@ def run(prefix, mutant):
     import owner_limit_cards
     console = pwd.getpwuid(os.getuid()).pw_name
     assert os.getuid() != 0, "run as an ordinary user: the console account must not be root"
-    if mutant:
+    if mutant == "holder":
+        assert grok_limits._BINDING_SNAPSHOT.count(" AND BINARY l.holder_ref=BINARY %(holder)s") == 1
+        grok_limits._BINDING_SNAPSHOT = grok_limits._BINDING_SNAPSHOT.replace(" AND BINARY l.holder_ref=BINARY %(holder)s", "")
+    elif mutant:
         head, sep, _ = grok_limits._BINDING_SNAPSHOT.partition(",\n       (SELECT COUNT(*) FROM owner_grok_live_binding")
         assert sep, "live part not found"
         grok_limits._BINDING_SNAPSHOT = head + ",\n       1 AS live\n"
@@ -199,7 +209,7 @@ def run(prefix, mutant):
                           (binds[-2:], g, live))
                     gen, owner, project, thread, agent = map(int, live.split("|"))
                     binding = dict(connection=gcid, generation=gen, owner=owner, project=project, thread=thread,
-                                   agent=agent, mode="subscription")
+                                   agent=agent, mode="subscription", holder=holder_ref(HOLDER))
                     print(f"EVIDENCE live binding: {binding}", flush=True)
 
                     def detail():
@@ -230,7 +240,8 @@ def run(prefix, mutant):
                           launcher.asked[-4:])
                     with store.cursor() as cur:
                         cur.execute(grok_limits._BINDING_SNAPSHOT,
-                                    dict({k: binding[k] for k in grok_limits._BINDING_KEYS}, cid=gcid))
+                                    dict({k: binding[k] for k in grok_limits._BINDING_KEYS}, cid=gcid,
+                                         holder=binding["holder"]))
                         snap = cur.fetchone()
                     print(f"EVIDENCE console snapshot: {snap}", flush=True)
                     check(snap is not None and snap["live"] == 1 and snap["canonical"] == 1 and snap["agents"] == 1,
@@ -244,6 +255,28 @@ def run(prefix, mutant):
                     p = private()
                     check(len(p) == 1 and p[0].get("context", {}).get("registration_account", {}).get("label") == EMAIL,
                           "positive: owner_limit_cards keeps the label after its final confirmation", p)
+
+                    # --- R7 kolo 2, nález 2: the same context measured by another holder ---------------------------
+                    failed = base.RESULTS["FAIL"]
+                    binding["holder"] = holder_ref("other-holder")
+                    ob.dispatch.sessions.clear()
+                    ob.roster()
+                    c = card()
+                    windows = [w for w in (c or {}).get("windows", []) if w.get("status") == "measured"]
+                    print(f"EVIDENCE other holder card: windows={[w.get('window_id') for w in windows]} "
+                          f"context={sorted((c or {}).get('context', {}))}", flush=True)
+                    check(c is not None and "registration_account" not in c.get("context", {}) and "@" not in json.dumps(c),
+                          "kolo 2 nález 2: another holder's measurement of the same context shows no registration label", c)
+                    p = private()
+                    check(len(p) == 1 and "registration_account" not in p[0].get("context", {}) and "@" not in json.dumps(p),
+                          "kolo 2 nález 2: the private snapshot carries no label of another holder", p)
+                    holder_failures = base.RESULTS["FAIL"] - failed
+                    binding["holder"] = holder_ref(HOLDER)
+                    ob.dispatch.sessions.clear()
+                    ob.roster()
+                    c = card()
+                    check(c is not None and c.get("context", {}).get("registration_account", {}).get("label") == EMAIL,
+                          "the label returns with the live holder's own measurement", c)
 
                     # --- nález 1: the binding ends, the selection stays -------------------------------------------
                     before = sql(f"""USE nexus; SELECT CONCAT_WS('|',(SELECT COUNT(*) FROM readiness_selected WHERE connection_id='{gcid}'),
@@ -277,7 +310,7 @@ def run(prefix, mutant):
                 server.wait(timeout=60)
     print(f"RESULT PASS={base.RESULTS['PASS']} FAIL={base.RESULTS['FAIL']}", flush=True)
     if mutant:
-        caught = mutant_failures > 0
+        caught = (holder_failures if mutant == "holder" else mutant_failures) > 0
         print("MUTANT CAUGHT" if caught else "MUTANT NOT CAUGHT", flush=True)
         return 0 if caught else 1
     return 1 if base.RESULTS["FAIL"] else 0
@@ -286,6 +319,7 @@ def run(prefix, mutant):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mariadb-prefix", default="/usr")
-    parser.add_argument("--mutant", action="store_true")
+    parser.add_argument("--mutant", action="store_const", const="live")
+    parser.add_argument("--mutant-holder", dest="mutant", action="store_const", const="holder")
     args = parser.parse_args()
     sys.exit(run(Path(args.mariadb_prefix), args.mutant))

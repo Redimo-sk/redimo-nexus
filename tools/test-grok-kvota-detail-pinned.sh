@@ -108,7 +108,8 @@ PY
 chmod 644 "$test_dir/detail.py"
 detail() { runuser -u nexus-grok-bridge-registrar -- python3 -I -B "$test_dir/detail.py" "$test_dir/db.sock" "$grok" "$1"; }
 expected=$(db nexus -e "SELECT JSON_OBJECT('agent',agent_id,'connection',connection_id,'generation',generation,
-                        'mode',access_mode,'owner',owner_id,'project',project_id,'thread',thread_id)
+                        'mode',access_mode,'owner',owner_id,'project',project_id,'thread',thread_id,
+                        'holder',SHA2(CONCAT('nexus-holder/',login_name),256))
                         FROM bridge_grok_launch WHERE connection_id='$grok' AND thread_id=$thread")
 same() { python3 -I -B -c 'import json,sys; a,b=(json.loads(x) for x in sys.argv[1:]); assert a==b and a["mode"]=="subscription", (a,b)' "$1" "$2"; }
 same "$(detail "$thread")" "$expected"

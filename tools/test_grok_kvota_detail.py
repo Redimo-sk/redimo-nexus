@@ -28,8 +28,9 @@ OTHER = "9d8c7b6a-5d6a-4c2b-9e8f-1a2b3c4d5e6f"
 NOW_MS = 1_765_380_000_123
 END_MS = NOW_MS + 10 * 86_400_000
 WINDOW = {"kind": "credits", "used_pct": 12.5, "resets_at": 1_767_225_600, "source": "device_app"}
+HOLDER = "a1" * 32  # R7 kolo 2, nález 2: the opaque holder reference of the launcher
 BINDING = {"connection": CID, "generation": 41, "owner": 3, "project": 9, "thread": 17, "agent": 5,
-           "mode": "subscription"}
+           "mode": "subscription", "holder": HOLDER}
 DETAIL = {"plan": "SuperGrok", "start_ms": NOW_MS - 86_400_000, "end_ms": END_MS, "cycle": "monthly",
           "prepaidBalance": 250, "onDemandCap": 0, "onDemandUsed": 0, "monthlyLimit": 3000, "used": 120,
           "unified": True, "on_demand_enabled": False,
@@ -152,7 +153,9 @@ class SocketTest(Base):
     def test_foreign_or_malformed_binding_drops_everything(self):
         bad = [dict(BINDING, connection=OTHER), dict(BINDING, mode="api"), dict(BINDING, generation=0),
                dict(BINDING, owner=True), dict(BINDING, thread="17"), dict(BINDING, agent=2**64),
-               {k: v for k, v in BINDING.items() if k != "project"}, dict(BINDING, seat=1), None, []]
+               {k: v for k, v in BINDING.items() if k != "project"}, dict(BINDING, seat=1), None, [],
+               {k: v for k, v in BINDING.items() if k != "holder"}, dict(BINDING, holder="A1" * 32),
+               dict(BINDING, holder="a1" * 31), dict(BINDING, holder=1)]
         for binding in bad:
             with self.subTest(binding=binding):
                 self.tearDown()
@@ -215,7 +218,8 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue(grok_limits._binding_current(cur, CID)(dict(BINDING)))
         # R7 kolo 1, nález 1: the live binding is read for exactly the launcher's binding.
         self.assertEqual(cur.calls[0][1], {"cid": CID, "generation": 41, "owner": 3, "project": 9, "thread": 17,
-                                           "agent": 5})
+                                           "agent": 5, "holder": HOLDER})
+        self.assertIn("holder_ref", cur.calls[0][0])
         self.assertIn("owner_grok_live_binding", cur.calls[0][0])
 
     def test_every_difference_refuses(self):
@@ -227,7 +231,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertFalse(grok_limits._binding_current(None, CID)(dict(BINDING)), "no cursor, no detail")
         self.assertFalse(grok_limits._binding_current(Cursor(dict(SNAP)), OTHER)(dict(BINDING)))
         self.assertFalse(grok_limits._binding_current(Cursor(dict(SNAP)), CID)(dict(BINDING, mode="api")))
-        for key in ("generation", "owner", "project", "thread", "agent"):
+        for key in ("generation", "owner", "project", "thread", "agent", "holder"):
             with self.subTest(missing=key):
                 cur = Cursor(dict(SNAP))
                 self.assertFalse(grok_limits._binding_current(cur, CID)(dict(BINDING, **{key: None})))
@@ -250,6 +254,27 @@ class FinalConfirmationTest(Base):
         self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP)), CID, "not a time"))
         console._plan_sample = (CID, ms, {"plan": "SuperGrok"}, None)
         self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP)), CID, at), "a legacy read has no binding")
+
+    def test_label_must_be_the_sample_email(self):
+        """R7 kolo 2, nález 1: the kept label is the email of exactly the confirmed sample."""
+        stamp = datetime(2026, 12, 12, 18, 0, 0, 123000)
+        at, ms = grok_limits._utc(stamp), grok_limits._milliseconds(stamp)
+        console._plan_sample = (CID, ms, console.checked_detail(DETAIL), dict(BINDING))
+        self.assertTrue(grok_limits.registration_current(Cursor(dict(SNAP)), CID, at, "owner@example.test"))
+        self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP)), CID, at, "other@example.test"))
+
+    def test_login_during_the_final_statement_drops_the_label(self):
+        """R7 kolo 2, nález 1: a login that begins while the final snapshot runs (the statement still says live=1)."""
+        stamp = datetime(2026, 12, 12, 18, 0, 0, 123000)
+        at, ms = grok_limits._utc(stamp), grok_limits._milliseconds(stamp)
+        console._plan_sample = (CID, ms, console.checked_detail(DETAIL), dict(BINDING))
+
+        class LoginDuring(Cursor):
+            def execute(self, sql, params=None):
+                super().execute(sql, params)
+                console._forget_detail(CID)
+        self.assertFalse(grok_limits.registration_current(LoginDuring(dict(SNAP)), CID, at, "owner@example.test"))
+        self.assertIsNone(console._plan_sample)
 
 
 class NewLoginTest(Base):

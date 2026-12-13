@@ -7,6 +7,7 @@ database/contract errors discard the previous snapshot. No provider, key or cach
 """
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import re
 from uuid import UUID, uuid5
 
 
@@ -96,7 +97,7 @@ SELECT (SELECT COUNT(DISTINCT g.generation) FROM owner_limits_scope g
        (SELECT COUNT(*) FROM owner_grok_live_binding l
          WHERE BINARY l.connection_id=BINARY %(cid)s AND l.generation=%(generation)s AND l.owner_id=%(owner)s
            AND l.project_id=%(project)s AND l.thread_id=%(thread)s AND l.agent_id=%(agent)s
-           AND l.access_mode='subscription') AS live
+           AND l.access_mode='subscription' AND BINARY l.holder_ref=BINARY %(holder)s) AS live
 """
 _BINDING_KEYS = ('generation', 'owner', 'project', 'thread', 'agent')
 
@@ -105,11 +106,12 @@ def _binding_current(cursor, cid):
     """A check of the launcher's binding against one owner snapshot statement; False without a cursor."""
     def current(binding):
         if (cursor is None or binding.get('connection') != cid or binding.get('mode') != 'subscription'
-                or any(type(binding.get(k)) is not int for k in _BINDING_KEYS)):
+                or any(type(binding.get(k)) is not int for k in _BINDING_KEYS)
+                or type(binding.get('holder')) is not str or not re.fullmatch(r'[0-9a-f]{64}', binding['holder'])):
             return False
         # R7 kolo 1, nález 1: the live holder binding itself (owner_grok_live_binding) for exactly this connection,
         # generation, owner, project, thread, agent and mode, in the same statement as the selection.
-        cursor.execute(_BINDING_SNAPSHOT, dict({k: binding[k] for k in _BINDING_KEYS}, cid=cid))
+        cursor.execute(_BINDING_SNAPSHOT, dict({k: binding[k] for k in _BINDING_KEYS}, cid=cid, holder=binding['holder']))
         snap = cursor.fetchone()
         return (snap is not None and snap['generations'] == 1 and snap['generation'] == binding['generation']
                 and snap['owners'] == 1 and snap['owner'] == binding['owner'] and snap['canonical'] == 1
@@ -117,16 +119,20 @@ def _binding_current(cursor, cid):
     return current
 
 
-def registration_current(cursor, cid, measured_at):
+def registration_current(cursor, cid, measured_at, label=None):
     """R7 kolo 1, nález 1: the final confirmation of a private registration detail in the owner's last snapshot.
 
     True only when the held sample of exactly this observation still carries a binding that the live snapshot
-    confirms now; never raises."""
+    confirms now and the sample was not replaced or forgotten (a new login) during that check (R7 kolo 2, nález 1:
+    the same identity check as holder_detail), and when given, label is the email of that same sample; never
+    raises."""
     try:
         stamp = datetime.fromisoformat(measured_at.replace('Z', '+00:00')).astimezone(timezone.utc).replace(tzinfo=None)
-        from grok_holder_login import holder_binding
-        binding = holder_binding(cid, _milliseconds(stamp))
-        return binding is not None and _binding_current(cursor, cid)(binding) is True
+        from grok_holder_login import holder_detail
+        detail = holder_detail(cid, _milliseconds(stamp), _binding_current(cursor, cid))
+        if not isinstance(detail, dict) or 'registration' not in detail:
+            return False
+        return label is None or detail['registration'][1] == label
     except Exception:
         return False
 

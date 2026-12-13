@@ -47,7 +47,7 @@ QUOTA_PLAN_OP = 'kvota_plan'
 # Only {"error": "denied"} (an older launcher) falls back to kvota_plan and then kvota; every other error ends the read.
 QUOTA_DETAIL_OP = 'kvota_detail'
 QUOTA_DETAIL_LIMIT = 4096  # one reply line including the newline
-DETAIL_BINDING_KEYS = frozenset(('connection', 'generation', 'owner', 'project', 'thread', 'agent', 'mode'))
+DETAIL_BINDING_KEYS = frozenset(('connection', 'generation', 'owner', 'project', 'thread', 'agent', 'mode', 'holder'))
 DETAIL_INTS = ('prepaidBalance', 'onDemandCap', 'onDemandUsed', 'monthlyLimit', 'used')
 DETAIL_IDS = ('generation', 'owner', 'project', 'thread', 'agent')
 _plan_lock = threading.Lock()
@@ -145,7 +145,8 @@ def checked_detail(raw):
 def checked_binding(raw, cid):
     """2001247: the launcher's binding for exactly this connection in subscription mode, else None."""
     if (not isinstance(raw, dict) or set(raw) != DETAIL_BINDING_KEYS or raw['connection'] != cid
-            or raw['mode'] != 'subscription'
+            or raw['mode'] != 'subscription' or type(raw['holder']) is not str
+            or not re.fullmatch(r'[0-9a-f]{64}', raw['holder'])
             or not all(type(raw[key]) is int and 0 < raw[key] < 2**64 for key in DETAIL_IDS)):
         return None
     return dict(raw)
