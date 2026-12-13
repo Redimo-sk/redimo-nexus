@@ -418,6 +418,8 @@ V riadku **Adresát:** nad poľom na správu zaškrtni manažérov, ktorých chc
 
 Vo vlákne **Koordinácia ekosystému** napíš krátku správu a klikni na **Odoslať správu**. Tým sa pridá do lokálnej histórie. Otvor **Projekty**, vytvor **Moja prvá skúška**, do jeho vlákna napíš druhú správu. Zavri spojenie a otvor ho znova. Prvá správa musí byť v koordinačnom vlákne, druhá v príslušnom projekte. Po dohodnutom reštarte skúšobného servera over aj automatický štart, nové prihlásenie a obidve správy. Agent zapíše výsledok každej skúšky, overenú verziu a spôsob obnovy. Táto skúška overuje vlastnícku konzolu. Plné prevzatie ekosystému bude navyše vyžadovať živých L0+, prvé zadanie migrácie, prevzatie agend, obnovu a skúšky profilov 1/2/3 podľa ARCHITEKTURA.md.
 
+Pozor, vlákna sa volajú podobne. „Koordinácia ekosystému“ je tvoj prvý rozhovor, v ktorom robíš skúšku. Pracovná relácia Codexa je v rozhovore „Koordinácia“ s popisom „Systémové vlákno projektu REDIMO Nexus.“. Codexovi preto píš tam, samostatnou správou, v ktorej je jediným adresátom.
+
 | Ak vidíš | Ako pokračovať |
 |---|---|
 | SSH nepozná server alebo sa zmenil odtlačok | Porovnaj adresu a odtlačok cez konzolu správneho stroja. Po zmene servera nech jeho identitu potvrdí vlastník. |
