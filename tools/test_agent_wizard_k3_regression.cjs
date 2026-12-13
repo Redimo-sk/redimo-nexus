@@ -29,7 +29,8 @@ const hook=[
 
 const model='openai/gpt-oss-120b',other='llama-3.3-70b-versatile';
 const account_id='00000000-0000-4000-8000-000000000001';
-const initial={provider:'groq',access_method:'groq_vault_api',account_id,generation:8,label:'Test',
+// A bound account (K9 V2: connected only with its place, connection_id).
+const initial={provider:'groq',access_method:'groq_vault_api',account_id,connection_id:'00000000-0000-4000-8000-0000000000c1',generation:8,label:'Test',
   state:'ready',model,effective_model:{id:model,origin:'pinned',listed:true},
   confirmed_model:model,model_stale:false,model_unconfirmed:false};
 const legacy={...initial,model:null,confirmed_model:null,model_unconfirmed:true,
@@ -75,6 +76,8 @@ async function trial([name,start,verifyAnswer,now,receipt,expected]){
         case 'status':delivered.now=true;return answer(200,now);
         case 'list':delivered.now=true;return answer(200,{accounts:[now]});
         case 'methods':return answer(200,{methods:[]});
+        // A broker before interface V2 (2001358): K3 alone, no connect.
+        case 'identity_text':return answer(400,{error:'invalid_request'});
         case 'result':
           // Only the ID of this attempt has an answer; any other ID is a fault of the simulation.
           if(data.request_id!==rid){simErrors.push('result for another request_id '+data.request_id);return answer(404,{error:'unknown_request'});}

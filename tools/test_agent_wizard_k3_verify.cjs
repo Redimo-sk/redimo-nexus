@@ -28,7 +28,8 @@ const account_id='00000000-0000-4000-8000-000000000001';
 const MODEL_CHANGED=/^Model tohto účtu sa medzitým zmenil/;
 const CHANGED=/^Nastavenie sa medzitým zmenilo/;
 const NO_MODEL=/^Tento účet nemá zvolený model/;
-const initial={provider:'groq',access_method:'groq_vault_api',account_id,generation:8,label:'Test',state:'ready',model,
+// A bound account (K9 V2: connected only with its place, connection_id).
+const initial={provider:'groq',access_method:'groq_vault_api',account_id,connection_id:'00000000-0000-4000-8000-0000000000c1',generation:8,label:'Test',state:'ready',model,
   effective_model:{id:model,origin:'pinned',listed:true},confirmed_model:model,model_stale:false,model_unconfirmed:false};
 const legacy={...initial,model:null,confirmed_model:null,model_unconfirmed:true,effective_model:{...initial.effective_model,origin:'default'}};
 const swapped={...initial,model:other,confirmed_model:other,effective_model:{...initial.effective_model,id:other}};
@@ -120,7 +121,7 @@ async function suite(src){
 }
 const mutants=[
   ['the wait takes a status of another target',"      if(!sameTarget(answer,target)){await settle(id,host,mine,k9Errors.conflict,true);return;}\n",''],
-  ['a list ready without the receipt is taken',"ended?.state==='ready' && (ended.model ?? '')===target.model && onTarget(row,target)","row?.state==='ready'"],
+  ['a list ready without the receipt is taken',"ended?.state==='ready' && (ended.model ?? '')===target.model &&\n    (target.revision===null || ended.revision===target.revision) && onTarget(row,target)","row?.state==='ready'"],
   ['the receipt model is not compared',"(ended.model ?? '')===target.model && ",''],
   ['a stale model counts as ready',"item.model_stale!==true && ",''],
   ['verify sends no expected_model',"expected_model:target.model,",''],

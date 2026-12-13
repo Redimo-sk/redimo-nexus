@@ -60,6 +60,11 @@ async function shot(page,name){if(shots)await page.screenshot({path:path.join(sh
 
 // k9: null = no K9 route (404); otherwise a function (body,state) -> {status,json} or 'abort'.
 // consent: the answer to action consent_text, {status,json} or a function (state) -> {status,json}.
+function placed(json){
+  const place=a=>{if(a && typeof a==='object' && typeof a.account_id==='string' && !('connection_id' in a))a.connection_id='conn-'+a.account_id;};
+  if(Array.isArray(json?.accounts))json.accounts.forEach(place);
+  else if(json && typeof json.state==='string' && json.state!=='unknown' && !('bound' in json))place(json);
+}
 async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scale=1,clean=null,consent={json:CONSENT}}={}){
   const data=fixture();
   if(clean){data["/state"].l0_providers=clean.providers;data["/state"].provider_bootstrap=clean.projection;}
@@ -77,6 +82,9 @@ async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scal
           const c=typeof consent==='function' ? consent(k9state) : consent;return r.fulfill({status:c.status || 200,json:c.json});}
         const answer=await k9(ask,k9state);
         if(answer==='abort')return r.abort();
+        // Like broker V2 (2001358), where a saved non-xAI key gets its place with the store: the older fixtures name it
+        // (connection_id); the connect checks set k9state.noPlace and name places themselves.
+        if(!k9state.noPlace)placed(answer.json);
         return r.fulfill({status:answer.status || 200,json:answer.json});
       }
       if(u.pathname==='/provider'){
@@ -231,7 +239,7 @@ async function runMain(browser,width,failures,lang=null){
     check(verify && JSON.parse(verify.body).expected_generation===1,'verify without the generation from store');
     // Contract K3: the verify confirms the model K9 names (here none, ''), it never sends a model of its own.
     check(verify && JSON.parse(verify.body).expected_model==='' && !('model' in JSON.parse(verify.body)),'verify body is not K3 '+verify?.body);
-    const order=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body).action).filter(a=>a!=='list' && a!=='methods' && a!=='consent_text');
+    const order=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body).action).filter(a=>a!=='list' && a!=='methods' && a!=='consent_text' && a!=='identity_text');
     check(order.slice(0,3).join()==='store,status,verify','the model is not read before the verify: '+order);
     check((await page.evaluate(()=>window.__connected.length))>=1,'nx-agent-connected not sent');
     await shot(page,`wizard-2-${width}${lang?'-'+lang:''}.png`);
@@ -957,7 +965,7 @@ async function runRotate(browser,failures,mutate=null){
 const rotateMutants=[
   ['verify with the generation of the row',"const fresh=answer.body;","const fresh={...answer.body,generation:item.generation};"],
   ['one request_id for every submit',"const rotateId=crypto.randomUUID();","const rotateId=item.account_id+'-rotate';"],
-  ['rotate open while verifying or with the vault down',"if(item.state==='verifying' || vaultDown)again.disabled=true;",""],
+  ['rotate open while verifying or with the vault down',"if(item.state==='verifying' || vaultDown || item.connecting)again.disabled=true;",""],
   ['uncertain rotate not resolved by result',"if(unsure){","if(false){"],
   ['verify click leaves the row as it was',"update(item.account_id,{state:'verifying',reason:null});",""],
   ['an unsure row is unlocked without K9',"if(open)update(id,{state:'verifying',unsure:true});",""],
@@ -965,14 +973,14 @@ const rotateMutants=[
   ['an incomplete list unlocks the row',"const row=wholeList(list) ? list.find(item=>item.account_id===id) : undefined;","const row=list?.find(item=>item?.account_id===id);"],
   ['a duplicate account in the list is taken',"    if(ids.has(item.account_id))return false;\n",""],
   ['the receipt of a lost verify is not taken',"if(known && target && ended?.state==='ready'","if(false && known && target && ended?.state==='ready'"],
-  ['a list ready without the receipt is taken as this verify',"ended?.state==='ready' && (ended.model ?? '')===target.model && onTarget(row,target)","row?.state==='ready'"],
-  ['a refusal of K9 is said without its model words',"start.code==='stale_model' || start.code==='model_unconfirmed' ? MODEL_CHANGED :",""],
-  ['rotate sends the chosen model without expected_model',"if(picked){data.model=picked;data.expected_model=picked;}\n    secret='';","if(picked){data.model=picked;}\n    secret='';"],
+  ['a list ready without the receipt is taken as this verify',"ended?.state==='ready' && (ended.model ?? '')===target.model &&\n    (target.revision===null || ended.revision===target.revision) && onTarget(row,target)","row?.state==='ready'"],
+  ['a refusal of K9 is said without its model words',"['stale_model','model_unconfirmed','stale_revision'].includes(start.code) ? MODEL_CHANGED :",""],
+  ['rotate sends the chosen model without expected_model',"if(picked){data.model=picked;data.expected_model=picked;}\n    if(identity)data.identity_confirm=identity;\n    secret='';","if(picked){data.model=picked;}\n    if(identity)data.identity_confirm=identity;\n    secret='';"],
   ['the model of a rotate is verified without K9 naming it',"(picked && modelOf(fresh)!==picked)","false"],
   ['a second Zistiť stav while one runs',"if(settling.has(item.account_id) || ask.disabled)return;ask.disabled=true;",""],
   ['K9 adapter false ignored',"function adapterOff(id){return s.adapters?.get(id)===false;}","function adapterOff(id){return false;}"],
   ['K9 adapter null taken as missing',"function adapterOff(id){return s.adapters?.get(id)===false;}","function adapterOff(id){return Boolean(s.adapters) && s.adapters.get(id)!==true;}"],
-  ['row actions open without the adapter',"for(const b of line.querySelectorAll('button[data-act=rotate-open], button[data-act=verify]')){b.disabled=true;","for(const b of []){"],
+  ['row actions open without the adapter',"for(const b of line.querySelectorAll('button[data-act=rotate-open], button[data-act=verify], button[data-act=connect]')){b.disabled=true;","for(const b of []){"],
   ['a wait that ran out is taken as the state',"if(typeof answer?.state!=='string' || answer.state==='verifying'){await settle(id,host,mine,null);return;}",""],
   ['rotate answer replaces the row',"{...old,...item,provider:item.provider || old.provider || s.provider,state:'verifying'}","{...item,provider:item.provider || s.provider,state:'verifying'}"],
 ];
@@ -1002,6 +1010,20 @@ if q['op']=='shape':
     except wire.Refused as e:
         print(json.dumps({'code':e.code}))
     sys.exit()
+if q['op']=='identity':
+    print(json.dumps(b.identity_text()));sys.exit()
+if q['op']=='connect':
+    # The connect of the wizard as the console route passes it (actor added): the fields the broker takes and, for xAI,
+    # an identity confirmation the broker accepts as its current sentence (interface V2 points 1.3 and 2.1).
+    d=dict(q['data']);d['actor']='unix:1000:nexus-owner'
+    try:
+        b.shape(d)
+        if 'identity_confirm' in d:
+            b.identity_of(d,required=True)
+        print(json.dumps({'ok':True}))
+    except wire.Refused as e:
+        print(json.dumps({'code':e.code}))
+    sys.exit()
 d=dict(q['data']);d['actor']='unix:1000:nexus-owner'
 if q['op']=='old':
     lang,text=b.CONSENT_TEXTS['k9-pripojit-2']
@@ -1011,8 +1033,8 @@ try:
 except wire.Refused as e:
     print(json.dumps({'code':e.code,'status':c.STATUS.get(e.code)}))
 `;
-function broker(q){
-  const r=spawnSync(process.env.PYTHON || 'python3',['-I','-c',BROKER_PY,assets],{input:JSON.stringify(q),encoding:'utf8',timeout:30000});
+function broker(q,dir=assets){
+  const r=spawnSync(process.env.PYTHON || 'python3',['-I','-c',BROKER_PY,dir],{input:JSON.stringify(q),encoding:'utf8',timeout:30000});
   if(r.status!==0)throw Error('k9_broker did not answer: '+String(r.stderr || '').trim().split('\n').pop());
   return JSON.parse(r.stdout);
 }
@@ -1059,7 +1081,7 @@ async function runNoMethod(browser,failures){
     await page.waitForFunction(()=>/zatiaľ neponúka/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
     const f=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>n.matches(':disabled'));
     check(f,'key field active without a vault method');
-    check(!posts.some(p=>p.path==='/api-key-account' && !['list','methods'].includes(JSON.parse(p.body).action)),'a K9 write without a vault method');
+    check(!posts.some(p=>p.path==='/api-key-account' && !['list','methods','identity_text'].includes(JSON.parse(p.body).action)),'a K9 write without a vault method');
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -1074,7 +1096,7 @@ async function runNoK9(browser,failures){
     await page.waitForFunction(()=>/po aktualizácii trezoru/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
     const f=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>({disabled:n.matches(':disabled'),why:n.closest('fieldset')?.getAttribute('aria-describedby')}));
     check(f.disabled && f.why==='nx-wizard-k9-why','key field not shown inactive without K9 '+JSON.stringify(f));
-    check(!posts.some(p=>p.path==='/api-key-account' && !['list','methods'].includes(JSON.parse(p.body).action)),'a K9 write without K9');
+    check(!posts.some(p=>p.path==='/api-key-account' && !['list','methods','identity_text'].includes(JSON.parse(p.body).action)),'a K9 write without K9');
     await page.keyboard.press('Escape');await frames(page);
     const back=await page.evaluate(()=>({gone:!document.querySelector('dialog.nx-wizard'),focus:document.activeElement?.id}));
     check(back.gone && back.focus==='test-opener','Escape did not close cleanly '+JSON.stringify(back));
@@ -1302,10 +1324,12 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
     const of=(p,id)=>catalogue.providers[p].methods.find(m=>m.id===id);
     slots.find(p=>p.provider_key==='gemini').access.methods=[of('gemini','gemini_vault_api')];
     slots.push(slot('meta','Meta',[of('meta','meta_vault_api')]));
+    slots.push(slot('grok','Grok',[of('grok','xai_vault_api')]));
     const other={id:'test_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'Skúšobný spôsob'};
     slots.push(slot('cerebras','Cerebras',[of('cerebras','cerebras_vault_api')]),slot('mistral','Mistral',[of('mistral','mistral_vault_api')]),
       slot('groq','Groq',[of('groq','groq_vault_api'),other]));
-    const cases=[['gemini','gemini_vault_api','Presné ID modelu Gemini',['','gemini-','models/gemini-test','gemini-a b','gemini-'+'a'.repeat(112)],'gemini-test'],
+    const cases=[['grok','xai_vault_api','Presné ID modelu Grok',['','grok-','grok-.bad','groq-test','grok-qa/b','grok-qa b','grok-'+'x'.repeat(115)],'grok-'+'x'.repeat(114)],
+      ['gemini','gemini_vault_api','Presné ID modelu Gemini',['','gemini-','models/gemini-test','gemini-a b','gemini-'+'a'.repeat(112)],'gemini-test'],
       ['cerebras','cerebras_vault_api','Presné ID modelu Cerebras',['','-x','a b'],'llama3.1-8b'],
       ['mistral','mistral_vault_api','Presné ID modelu Mistral',['','a b'],'mistral-small-latest']];
     try{
@@ -1364,7 +1388,8 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           console.log('PASS Gemini exact ID and Meta adapter model list, empty choice blocked, explicit selection stored.');
         }finally{await ctx.close();}
       }
-      for(const [method,provider,bad,good] of [['gemini_vault_api','gemini','models/gemini-x','gemini-test'],['meta_vault_api','meta',null,'muse-ember']]){
+      for(const [method,provider,bad,good] of [['xai_vault_api','grok','grok-/bad','grok-4.1-Qa_2'],
+        ['gemini_vault_api','gemini','models/gemini-x','gemini-test'],['meta_vault_api','meta',null,'muse-ember']]){
         // An older account of a method with a model rule whose model K9 does not know (contract K3, M-12 point 2): it is
         // not verified and the row names "Zadať kľúč znova"; the new key needs the model given explicitly, nothing goes
         // out without it, the key field is emptied, and the chosen model goes as model and expected_model.
@@ -1449,6 +1474,273 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
       }
       console.log('PASS model rules: Cerebras and Mistral stop locally without a valid exact ID (key cleared, nothing sent) and send the typed ID; Groq offers exactly the K9 adapter models with nothing chosen, blocks an empty choice, gives the optional field back for another method and sends the chosen ID; consent_stale is said in words');
     }finally{await browser.close();}
+    return;
+  }
+  if(process.argv.includes('--connect')){
+    // K9 interface V2 (2001358): a saved key without its place offers "Pripojiť" (action connect); for xAI with the
+    // owner's identity confirmation, which goes only as the sentence K9 gave and only with the box checked. After a
+    // connect the verify of K3 follows once; "connected" only with connection_id; refusals in words, nothing resent.
+    const assert=require('node:assert/strict');
+    const xai={id:'xai_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'xAI API cez trezor'};
+    slots.push(slot('grok','Grok',[xai]));
+    const IDENT=consentEntry('k9-xai-identita-2','sk','Potvrdzujem, že tento kľúč xAI smiem používať (je môj alebo mi ho na to poskytla firma, za ktorú konám). Nexus z neho vytvorí softvérového agenta Grok API, ktorý bude konať len na môj pokyn a pod mojou správou. Kľúč nikomu inému nedávam k dispozícii. Volania s týmto kľúčom účtuje xAI na účet, ku ktorému kľúč patrí, a kľúč používam len v rozsahu, v akom ho smiem používať.');
+    const NEXT=consentEntry('k9-xai-identita-3','sk','Syntetické nové znenie potvrdenia identity pre skúšku.');
+    const W={unbound:'Kľúč je uložený, ale účet ešte nie je pripojený k agentovi. Pripojíš ho tlačidlom „Pripojiť“, potom sa spojenie overí.',
+      notConnected:'Účet ešte nie je pripojený, preto sa spojenie neoverovalo. Poskytovateľ nebol volaný. Najprv ho pripoj tlačidlom „Pripojiť“.',
+      missing:'Pri kľúči xAI najprv zaškrtni potvrdenie pri tlačidle „Pripojiť“. Nič sa nezapísalo.',
+      stale:'Znenie potvrdenia sa medzitým zmenilo. Nič sa nezapísalo. Prečítaj si nové znenie, potvrď ho a účet pripoj znova.',
+      instance:'Tento účet bol pripojený v inom trezore Nexusu (napríklad pred obnovou zo zálohy), preto ho tu nemožno pripojiť. Nič sa nezapísalo. Pridaj kľúč ako nový účet.',
+      consent:'K tomuto kľúču chýba platný záznam súhlasu z uloženia, preto sa účet nepripojil. Nič sa nezapísalo. Vlož kľúč znova cez „Zadať kľúč znova“.'};
+    const acc=(provider,extra={})=>({account_id:'acc-syntheticky-'+provider,provider,access_method:provider==='grok' ? 'xai_vault_api' : vaultApi.id,
+      label:'Syntetický '+provider,state:'key_saved',key_saved_at:'2026-12-13T09:00:00Z',generation:4,model:null,
+      effective_model:{id:'model-x',origin:'adapter',listed:null},confirmed_model:'model-x',model_stale:false,model_unconfirmed:false,...extra});
+    const isX=a=>a?.provider==='grok';
+    // A broker of interface V2 in the console route: identity_text, connect, result, list, status, verify and store.
+    const v2=(start,o={})=>(body,st)=>{
+      st.noPlace=true;st.receipts=st.receipts || {};
+      if(!st.seeded){st.seeded=true;if(start)st.accounts.push(structuredClone(start));}
+      const a=st.accounts.find(x=>x.account_id===body.account_id);const ident=st.ident || o.ident || IDENT;
+      if(body.action==='list')return {json:{accounts:st.accounts}};
+      if(body.action==='identity_text')return o.old ? {status:400,json:{error:'invalid_request'}} : {json:ident};
+      if(body.action==='result')return {json:st.receipts[body.request_id] || {state:'unknown'}};
+      if(body.action==='connect'){
+        st.connects=(st.connects || 0)+1;
+        if(o.staleOnce && st.connects===1){st.ident=NEXT;return {status:409,json:{error:'identity_confirm_stale'}};}
+        if(o.refuse)return {status:o.refuse[0],json:{error:o.refuse[1]}};
+        if(!a || a.connection_id || a.generation!==body.expected_generation)return {status:409,json:{error:'conflict'}};
+        if(isX(a)){
+          if(!body.identity_confirm)return {status:400,json:{error:'identity_confirm_required'}};
+          const c=body.identity_confirm;
+          if(c.version!==ident.version || c.lang!==ident.lang || c.sha256!==ident.sha256)return {status:409,json:{error:'identity_confirm_stale'}};
+        }else if('identity_confirm' in body)return {status:400,json:{error:'invalid_request'}};
+        a.connection_id='conn-'+a.account_id;
+        const answer={account_id:a.account_id,generation:a.generation,state:a.state,bound:true};
+        st.receipts[body.request_id]=answer;
+        if(o.abortConnect && st.connects===1)return 'abort';
+        return {json:answer};
+      }
+      if(body.action==='store'){
+        const n={...acc(body.provider),account_id:crypto.randomUUID(),access_method:body.access_method,label:body.label,generation:1};
+        if(body.model)Object.assign(n,{model:body.model,effective_model:{id:body.model,origin:'pinned',listed:null},confirmed_model:body.model});
+        if(isX(n) && body.identity_confirm){const c=body.identity_confirm;
+          if(c.sha256!==ident.sha256)return {status:409,json:{error:'identity_confirm_stale'}};n.connection_id='conn-'+n.account_id;}
+        st.accounts.push(n);
+        const answer={account_id:n.account_id,provider:n.provider,access_method:n.access_method,label:n.label,state:'key_saved',
+          key_saved_at:n.key_saved_at,generation:1};
+        st.receipts[body.request_id]=answer;return {json:answer};
+      }
+      if(body.action==='verify'){st.verifyCalls++;
+        if(o.verifyRefuse)return {status:409,json:{error:o.verifyRefuse}};
+        if(isX(a) && !a.connection_id)return {status:409,json:{error:'not_connected'}};
+        if('expected_revision' in body && body.expected_revision!==a.revision)return {status:409,json:{error:'stale_revision',revision:a.revision}};
+        // A -> B -> A while the probe runs: the same model again, a newer revision (K9 a2cdf688).
+        if(o.bumpRevision)a.revision++;
+        a.state='verifying';st.receipts[body.request_id]={account_id:a.account_id,state:'ready',model:a.effective_model.id,model_origin:'adapter',revision:body.expected_revision ?? null};
+        return {json:{account_id:a.account_id,state:'verifying'}};}
+      if(body.action==='status'){if(a.state==='verifying')a.state='ready';return {json:{...a,verified_at:'2026-12-13T09:00:05Z'}};}
+      return {status:400,json:{error:'invalid_request'}};
+    };
+    const sentOf=posts=>action=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action===action);
+    const said=page=>page.evaluate(()=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent || '');
+    const openRow=async(page,provider)=>{
+      await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+      await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+      await page.locator('.nx-wizard-providers button[data-provider="'+provider+'"]').click();
+      const row=page.locator('.nx-wizard-accounts li').first();await row.waitFor();return row;
+    };
+    const connected=page=>page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:15000});
+    const scenarios={
+      async plain(browser,mutate){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('gemini')),mutate});const sent=sentOf(posts);
+        try{
+          const row=await openRow(page,'gemini');
+          assert.ok((await row.textContent()).includes(W.unbound));
+          assert.equal(await row.locator('button[data-act=verify]').count(),0);
+          assert.equal(await row.locator('input[type=checkbox]').count(),0);
+          await row.locator('button[data-act=connect]').click();
+          await connected(page);
+          const c=sent('connect');assert.equal(c.length,1);
+          assert.deepEqual(Object.keys(c[0]).sort(),['account_id','action','expected_generation','request_id']);
+          assert.equal(c[0].expected_generation,4);
+          const v=sent('verify');assert.equal(v.length,1);
+          assert.deepEqual([v[0].expected_generation,v[0].expected_model,'model' in v[0]],[4,'model-x',false]);
+          assert.equal(await said(page),'Účet je pripojený.');assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      },
+      async xai(browser,mutate){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('grok')),mutate});const sent=sentOf(posts);
+        try{
+          const row=await openRow(page,'grok');
+          const box=row.locator('label.nx-wizard-identity');
+          assert.equal(await box.locator('span').textContent(),IDENT.text);
+          assert.equal(await box.locator('input[type=checkbox]').isChecked(),false);
+          await row.locator('button[data-act=connect]').click();
+          await page.waitForFunction(w=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent===w,W.missing,{timeout:5000});
+          assert.equal(sent('connect').length,0);
+          await page.locator('.nx-wizard-accounts li label.nx-wizard-identity input').check();
+          await page.locator('.nx-wizard-accounts li button[data-act=connect]').click();
+          await connected(page);
+          const c=sent('connect');assert.equal(c.length,1);
+          assert.deepEqual(c[0].identity_confirm,{version:IDENT.version,lang:IDENT.lang,sha256:IDENT.sha256});
+          assert.equal(sent('verify').length,1);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      },
+      async stale(browser,mutate){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('grok'),{staleOnce:true}),mutate});const sent=sentOf(posts);
+        try{
+          await openRow(page,'grok');
+          await page.locator('.nx-wizard-accounts li label.nx-wizard-identity input').check();
+          await page.locator('.nx-wizard-accounts li button[data-act=connect]').click();
+          await page.waitForFunction(w=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent===w,W.stale,{timeout:5000});
+          const box=page.locator('.nx-wizard-accounts li label.nx-wizard-identity');
+          await page.waitForFunction(t=>document.querySelector('.nx-wizard-accounts li label.nx-wizard-identity span')?.textContent===t,NEXT.text,{timeout:5000});
+          assert.equal(await box.locator('input').isChecked(),false);assert.equal(sent('verify').length,0);
+          await box.locator('input').check();
+          await page.locator('.nx-wizard-accounts li button[data-act=connect]').click();
+          await connected(page);
+          const c=sent('connect');assert.equal(c.length,2);assert.equal(c[1].identity_confirm.sha256,NEXT.sha256);
+          assert.notEqual(c[0].request_id,c[1].request_id);assert.equal(sent('verify').length,1);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      },
+      async refusals(browser,mutate){
+        for(const [code,words] of [['instance_changed',W.instance],['consent_required',W.consent]]){
+          const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('gemini'),{refuse:[code==='consent_required' ? 400 : 409,code]}),mutate});
+          const sent=sentOf(posts);
+          try{
+            const row=await openRow(page,'gemini');await row.locator('button[data-act=connect]').click();
+            await page.waitForFunction(w=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent===w,words,{timeout:5000});
+            assert.equal(sent('connect').length,1);assert.equal(sent('verify').length,0);
+            assert.equal(await page.evaluate(()=>(window.__connected || []).length),0);assert.equal(errors.length,0);
+          }finally{await ctx.close();}
+        }
+      },
+      async lost(browser,mutate){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('gemini'),{abortConnect:true}),mutate});const sent=sentOf(posts);
+        try{
+          const row=await openRow(page,'gemini');await row.locator('button[data-act=connect]').click();
+          await connected(page);
+          const c=sent('connect'),r=sent('result');
+          assert.equal(c.length,1);assert.ok(r.some(x=>x.request_id===c[0].request_id));
+          assert.equal(sent('verify').length,1);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      },
+      async old(browser,mutate){
+        // A broker before V2: no "Pripojiť"; a ready account without a place is never called connected.
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('gemini',{state:'ready'}),{old:true}),mutate});const sent=sentOf(posts);
+        try{
+          const row=await openRow(page,'gemini');
+          assert.equal(await row.locator('button[data-act=connect]').count(),0);
+          assert.equal(await row.locator('.nx-wizard-state').textContent(),'Kľúč je uložený v trezore');
+          await row.locator('button[data-act=verify]').click();
+          await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent!=='Overuje sa spojenie' &&
+            !/Overujem/.test(document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent || ''),null,{timeout:15000});
+          assert.equal(sent('verify').length,1);assert.equal(sent('connect').length,0);
+          assert.equal(await page.evaluate(()=>(window.__connected || []).length),0);
+          assert.notEqual(await said(page),'Účet je pripojený.');assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      },
+      async notConnected(browser,mutate){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc('grok',{state:'ready',connection_id:'conn-x'}),{verifyRefuse:'not_connected'}),mutate});
+        const sent=sentOf(posts);
+        try{
+          const row=await openRow(page,'grok');await row.locator('button[data-act=verify]').click();
+          await page.waitForFunction(w=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent===w,W.notConnected,{timeout:5000});
+          assert.equal(sent('verify').length,1);assert.equal(await page.evaluate(()=>(window.__connected || []).length),0);
+          assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      },
+      async revision(browser,mutate){
+        // K9 a2cdf688: the verify carries the revision of the row; a newer one at the end (A -> B -> A) is not this verify.
+        const start=acc('gemini',{state:'ready',connection_id:'conn-g',revision:3});
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(start,{bumpRevision:true}),mutate});const sent=sentOf(posts);
+        try{
+          const row=await openRow(page,'gemini');await row.locator('button[data-act=verify]').click();
+          await page.waitForFunction(()=>/^Nastavenie sa medzitým zmenilo/.test(document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent || ''),null,{timeout:15000});
+          const v=sent('verify');assert.equal(v.length,1);assert.equal(v[0].expected_revision,3);
+          assert.equal(await page.evaluate(()=>(window.__connected || []).length),0);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+        const {ctx:ctx2,page:page2,posts:posts2,errors:errors2}=await open(browser,1440,{k9:v2(start,{verifyRefuse:'stale_revision'}),mutate});
+        try{
+          const row=await openRow(page2,'gemini');await row.locator('button[data-act=verify]').click();
+          await page2.waitForFunction(()=>/^Model tohto účtu sa medzitým zmenil/.test(document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent || ''),null,{timeout:15000});
+          await page2.waitForTimeout(300);
+          assert.equal(sentOf(posts2)('verify').length,1);assert.equal(await page2.evaluate(()=>(window.__connected || []).length),0);
+          assert.equal(errors2.length,0);
+        }finally{await ctx2.close();}
+      },
+      async store(browser,mutate){
+        for(const confirm of [true,false]){
+          const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(null),mutate});const sent=sentOf(posts);
+          try{
+            await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+            await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+            await page.locator('.nx-wizard-providers button[data-provider="grok"]').click();
+            const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');await key.waitFor();
+            const box=page.locator('.nx-wizard-k9 form label.nx-wizard-identity');
+            assert.equal(await box.locator('span').textContent(),IDENT.text);
+            if(confirm)await box.locator('input').check();
+            await page.locator('.nx-wizard-k9 input[name=model]').fill('grok-4');
+            await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+            const s=()=>sent('store');
+            for(let i=0;i<100 && !s().length;i++)await page.waitForTimeout(50);
+            assert.equal(s().length,1);
+            if(confirm){
+              assert.deepEqual(s()[0].identity_confirm,{version:IDENT.version,lang:IDENT.lang,sha256:IDENT.sha256});
+              await connected(page);assert.equal(sent('verify').length,1);
+            }else{
+              assert.equal('identity_confirm' in s()[0],false);
+              await page.waitForFunction(w=>document.querySelector('.nx-wizard-way > .nx-wizard-status')?.textContent===w,W.unbound,{timeout:5000});
+              await page.locator('.nx-wizard-accounts li button[data-act=connect]').waitFor();
+              assert.equal(sent('verify').length,0);
+            }
+            assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+          }finally{await ctx.close();}
+        }
+      }
+    };
+    // K9_V2_SRC: the foundation directory of a K9 V2 broker (k9_broker.identity_text, shape, identity_of); the wizard then
+    // shows the broker's own sentence and each connect it sends is checked by the broker.
+    if(process.env.K9_V2_SRC)scenarios.contract=async(browser)=>{
+      const dir=process.env.K9_V2_SRC,live=broker({op:'identity'},dir);
+      for(const provider of ['grok','gemini']){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:v2(acc(provider),{ident:live})});const sent=sentOf(posts);
+        try{
+          const row=await openRow(page,provider);
+          if(provider==='grok'){assert.equal(await row.locator('label.nx-wizard-identity span').textContent(),live.text);
+            await row.locator('label.nx-wizard-identity input').check();}
+          await row.locator('button[data-act=connect]').click();await connected(page);
+          const c=sent('connect');assert.equal(c.length,1);
+          assert.deepEqual(broker({op:'connect',data:c[0]},dir),{ok:true});
+          if(provider==='grok')assert.equal(c[0].identity_confirm.version,live.version);
+          assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      }
+      console.log('connect contract with broker identity '+live.version);
+    };
+    const mutants=[
+      ['the local identity guard',"if(box && !confirm){","if(false){",'xai'],
+      ['connected without a place',"const isConnected=item=>item?.state==='ready' && bound(item);","const isConnected=item=>item?.state==='ready';",'old'],
+      ['identity not sent with connect',"if(confirm)data.identity_confirm=confirm;","",'xai'],
+      ['Pripojiť without K9 V2',"const connectable=item=>s.connect===true && !bound(item)","const connectable=item=>!bound(item)",'old'],
+      ['a key without a place verified after the store',"if(connectable(fresh)){","if(false){",'store'],
+      ['the revision not compared at the end',"  (target.revision===null || revisionOf(item)===target.revision);","  true;",'revision'],
+      ['expected_revision not sent',"if(revision!==null)data.expected_revision=revision;","",'revision'],
+      ['the identity sentence not read again',"s.identity=identity.why ? null : identity;","s.identity=s.identity || (identity.why ? null : identity);",'stale']];
+    const failures=[];
+    try{
+      for(const [name,run] of Object.entries(scenarios)){
+        try{await run(browser,null);console.log('PASS connect '+name);}catch(err){failures.push(name+': '+String(err.message || err).split('\n')[0]);}
+      }
+      const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');let caught=0;
+      for(const [name,from,to,scenario] of mutants){
+        if(src.split(from).length!==2){failures.push('mutant anchor missing: '+name);continue;}
+        try{await scenarios[scenario](browser,code=>code.replace(from,to));failures.push('mutant not caught: '+name);}
+        catch{caught++;}
+      }
+      console.log('connect mutants caught '+caught+'/'+mutants.length);
+    }finally{await browser.close();}
+    if(failures.length){console.error(failures.join('\n'));console.error('FAIL connect');process.exitCode=1;}
+    else console.log('PASS connect (K9 V2 2001358): Pripojiť only for a saved key without a place and only with K9 V2, xAI only with the checked identity sentence sent as {version, lang, sha256}, stale sentence read again and unchecked, refusals in words with nothing verified, a lost connect answer taken from its receipt, one K3 verify after connect, connected only with connection_id, store with and without the identity box');
     return;
   }
   if(process.argv.includes('--qwen')){
