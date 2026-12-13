@@ -16,6 +16,51 @@ const errors = {
   rate_limited: 'Nexus prijal priveľa požiadaviek. Skús to o chvíľu.',
   gateway_unavailable: 'Brána botov je dočasne nedostupná.'
 };
+// OAuth return addresses (2001291): the sentences of the wizard and of the 409 without an address.
+const redirectTexts = {
+  missing: 'Bot sa zatiaľ nemôže prihlásiť. Najprv nastav adresu návratu, ktorú ti dal poskytovateľ bota.',
+  // R2, R4, R5, R8, R9, R10: sentences of the console thread after its psychological review (2001344).
+  invalid: 'Túto adresu brána neprijme. Adresa musí začínať https:// a nesmie obsahovať meno a heslo, znaky # a *, ani medzery. Oprav ju a skús znova.',
+  failed: 'Skúška prihlásenia s {index}. adresou neprešla, nič sa neuložilo. Skontroluj túto adresu, najlepšie podľa aplikácie bota, a skús znova.',
+  duplicate: 'Adresa {index}. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.',
+  passed: 'Adresa návratu je uložená a brána na ňu presmeruje presne. Brána však nevie overiť, či na nej klient bota funguje. Ukáže sa to pri prvom pripojení bota.',
+  removed: 'Adresa návratu je odstránená.',
+  tooMany: 'Uložiť sa dá najviac 5 adries návratu. Niektorú odstráň a ulož znova.',
+  stale: 'Adresy návratu medzitým zmenil niekto iný, preto sa tvoja úprava neuložila. Nižšie je aktuálny zoznam a tvoja úprava ostala v poli. Porovnaj ich a ulož znova.',
+  nexusError: 'Adresy sa nepodarilo uložiť pre chybu v Nexuse. Nič sa nezmenilo. Skús uložiť znova. Ak sa chyba opakuje, skopíruj si adresy a až potom obnov stránku.',
+  unknown: 'Nevieme, či sa zmena uložila. Zoznam adries sa načíta znova.',
+  ownerMissing: 'Adresa návratu sa zatiaľ nedá uložiť, lebo brána botov ešte nemá zapísaný tvoj účet vlastníka. Doterajšie adresy a pripojení boti fungujú ďalej bez zmeny. Vlastníka doplní najbližšia inštalácia alebo aktualizácia brány; požiadaj správcu Nexusu, aby ju spustil.',
+  removeWarning: 'Bot sa potom cez túto adresu nebude môcť prihlásiť.',
+  canonical: 'Brána si adresu ukladá v jednotnom zápise, napríklad s lomkou na konci. Bot sa prihlási, len ak pošle adresu presne takto. Ak je to tá istá adresa, akú ti dal poskytovateľ bota, môžeš ju vložiť v tomto tvare:',
+  useCanonical: 'Vložiť túto adresu'
+};
+const redirectSources = {env: 'Nastavené v konfigurácii Nexusu. Tu sa nedá odstrániť.', wizard: 'Nastavené v sprievodcovi'};
+
+// The gateway stores an address only in its canonical form and names it in the field navrh of its refusal
+// (2001161). The wizard computes no form of its own: it offers the gateway's and never rewrites the field by
+// itself (2001291, 2001344, agreement of the console thread with Grok Boti).
+
+// The gateway's rule for a return address (exact match later, so nothing is normalised).
+function redirectValid(uri) {
+  if (typeof uri !== 'string' || !uri.length || uri.length > 2048 || /[\s*#\u0000-\u001f\u007f]/.test(uri) ||
+      !uri.startsWith('https://')) return false;
+  try {
+    const url = new URL(uri);
+    return url.protocol === 'https:' && Boolean(url.hostname) && !url.username && !url.password &&
+      !uri.slice(8).split('/')[0].includes('@');
+  } catch {
+    return false;
+  }
+}
+
+// The first position (0-based) whose address already occurs earlier in the list, or -1.
+function redirectRepeated(uris) {
+  return uris.findIndex((uri, index) => uris.indexOf(uri) !== index);
+}
+
+function redirectNumbered(text, index) {
+  return text.replace('{index}', String(index + 1));
+}
 
 function add(parent, tag, text = '') {
   const node = document.createElement(tag);
@@ -108,8 +153,51 @@ export function openBotConnect({opener, request}) {
   const addressError = add(gatewayStep, 'p');
   addressError.id = 'nx-bot-connect-address-error';
   addressError.setAttribute('role', 'alert');
+  // A Grok Bot without any return address cannot sign in; said before Pripojiť, the server answers 409 too.
+  const redirectHint = add(fields, 'p', redirectTexts.missing);
+  redirectHint.id = 'nx-bot-connect-redirect-hint';
+  redirectHint.hidden = true;
   const submit = button(fields, 'Pripojiť');
   submit.type = 'submit';
+
+  const redirectForm = add(body, 'form');
+  redirectForm.className = 'nx-bot-connect-form';
+  redirectForm.hidden = true;
+  redirectForm.setAttribute('aria-labelledby', 'nx-bot-connect-redirect-title');
+  const redirectFields = add(redirectForm, 'fieldset');
+  const redirectTitle = add(redirectFields, 'h3', 'Adresa návratu OAuth');
+  redirectTitle.id = 'nx-bot-connect-redirect-title';
+  redirectTitle.tabIndex = -1;
+  add(redirectFields, 'p', 'Adresu návratu ti dá poskytovateľ bota. Bot typu Grok Bot sa bez nej neprihlási.');
+  const redirectEmpty = add(redirectFields, 'p', 'Zatiaľ nie je nastavená žiadna adresa návratu.');
+  const redirectList = add(redirectFields, 'ul');
+  redirectList.className = 'nx-bot-connect-redirects';
+  redirectList.setAttribute('aria-labelledby', 'nx-bot-connect-redirect-title');
+  const redirectLabel = add(redirectFields, 'label');
+  add(redirectLabel, 'span', 'Nová adresa návratu');
+  const redirectInput = add(redirectLabel, 'input');
+  redirectInput.className = 'rd-form-input';
+  redirectInput.type = 'url';
+  redirectInput.inputMode = 'url';
+  redirectInput.autocomplete = 'off';
+  redirectInput.spellcheck = false;
+  redirectInput.maxLength = 2048;
+  redirectInput.required = true;
+  redirectInput.setAttribute('translate', 'no');
+  const redirectError = add(redirectFields, 'p');
+  redirectError.id = 'nx-bot-connect-redirect-error';
+  redirectError.setAttribute('role', 'alert');
+  const redirectProposal = add(redirectFields, 'div');
+  redirectProposal.className = 'nx-bot-connect-proposal';
+  redirectProposal.hidden = true;
+  const redirectProposalUri = add(redirectProposal, 'bdi');
+  redirectProposalUri.id = 'nx-bot-connect-redirect-proposal';
+  redirectProposalUri.dataset.userContent = '';
+  redirectProposalUri.setAttribute('translate', 'no');
+  const redirectUse = button(redirectProposal, redirectTexts.useCanonical);
+  redirectUse.setAttribute('aria-describedby', redirectError.id + ' ' + redirectProposalUri.id);
+  const redirectSubmit = button(redirectFields, 'Vyskúšať a uložiť');
+  redirectSubmit.type = 'submit';
 
   const status = add(body, 'p');
   status.className = 'nx-wizard-status';
@@ -181,6 +269,7 @@ export function openBotConnect({opener, request}) {
   let nextRow = 0, bots = [], catalog = '', gatewayPublic = false, typeInfo = new Map();
   let busy = false, reading = false, denied = false, revision = 0;
   let issued = null, issueVersion = 0, expiryTimer, deadline = 0;
+  let redirect = null, redirectSignature = '', redirectConfirm = null;
   let statusSource = 'poll';
   const live = () => dialog.open && !controller.signal.aborted && !denied;
 
@@ -319,11 +408,168 @@ export function openBotConnect({opener, request}) {
   }
   types.addEventListener('change', () => {
     showGatewayError();
+    updateRedirectHint();
     updateButtons();
   });
 
+  function wizardUris() {
+    return (redirect?.entries ?? []).filter(entry => entry.source === 'wizard').map(entry => entry.uri);
+  }
+
+  function showRedirectError(text, proposal = '') {
+    redirectError.textContent = text;
+    redirectProposalUri.textContent = proposal;
+    redirectProposal.hidden = !proposal;
+    if (text) {
+      redirectInput.setAttribute('aria-invalid', 'true');
+      redirectInput.setAttribute('aria-describedby', proposal ? redirectError.id + ' ' + redirectProposalUri.id : redirectError.id);
+    } else {
+      redirectInput.removeAttribute('aria-invalid');
+      redirectInput.removeAttribute('aria-describedby');
+    }
+  }
+  redirectInput.addEventListener('input', () => showRedirectError(''));
+  // Only the owner's click puts the canonical form into the field; saving stays on "Vyskúšať a uložiť".
+  redirectUse.addEventListener('click', () => {
+    redirectInput.value = redirectProposalUri.textContent;
+    showRedirectError('');
+    redirectInput.focus();
+  });
+
+  function updateRedirectHint() {
+    const selected = types.querySelector('input:checked')?.value;
+    redirectHint.hidden = !(redirect && selected === 'grok-bot' && !redirect.entries.length);
+    const described = [addressReady() ? '' : submit.getAttribute('aria-describedby') ?? '', redirectHint.hidden ? '' : redirectHint.id]
+      .join(' ').trim();
+    if (described) submit.setAttribute('aria-describedby', described);
+    else submit.removeAttribute('aria-describedby');
+  }
+
+  function renderRedirect(state) {
+    redirect = state;
+    redirectForm.hidden = !state;
+    updateRedirectHint();
+    if (!state) return;
+    const signature = JSON.stringify(state);
+    if (signature === redirectSignature) return;
+    redirectSignature = signature;
+    redirectConfirm = null;
+    redirectList.replaceChildren();
+    state.entries.forEach((entry, index) => {
+      const line = add(redirectList, 'li');
+      const uri = add(line, 'bdi', entry.uri);
+      uri.id = 'nx-bot-connect-redirect-' + index;
+      uri.dataset.userContent = '';
+      uri.setAttribute('translate', 'no');
+      add(line, 'span', redirectSources[entry.source] ?? '');
+      if (entry.source !== 'wizard') return;
+      const remove = button(line, 'Odstrániť');
+      remove.dataset.redirectRemove = entry.uri;
+      remove.setAttribute('aria-describedby', uri.id);
+    });
+    redirectEmpty.hidden = state.entries.length > 0;
+    updateButtons();
+  }
+
+  redirectList.addEventListener('click', event => {
+    const target = event.target.closest('button[data-redirect-remove]');
+    if (!target || busy) return;
+    const uri = target.dataset.redirectRemove;
+    if (redirectConfirm !== uri) {
+      // The second step says what removing means before it happens.
+      redirectList.querySelector('#nx-bot-connect-redirect-warning')?.remove();
+      for (const other of redirectList.querySelectorAll('button[data-redirect-remove]')) {
+        other.textContent = other === target ? 'Naozaj odstrániť' : 'Odstrániť';
+        other.setAttribute('aria-describedby', other.previousElementSibling.previousElementSibling.id);
+      }
+      const warning = add(target.parentElement, 'p', redirectTexts.removeWarning);
+      warning.id = 'nx-bot-connect-redirect-warning';
+      target.setAttribute('aria-describedby', target.getAttribute('aria-describedby') + ' ' + warning.id);
+      redirectConfirm = uri;
+      target.focus();
+      return;
+    }
+    const rest = wizardUris().filter(item => item !== uri);
+    if (redirectRepeated(rest) >= 0) {
+      showRedirectError(redirectNumbered(redirectTexts.duplicate, redirectRepeated(rest)));
+      return;
+    }
+    void act({action: 'redirect', uris: rest, revision: redirect.revision}, target);
+  });
+
+  redirectForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (busy || !redirect) return;
+    const uri = redirectInput.value;
+    if (!redirectValid(uri)) {
+      showRedirectError(redirectTexts.invalid);
+      redirectInput.focus();
+      return;
+    }
+    const uris = wizardUris();
+    if (redirect.entries.some(entry => entry.uri === uri)) {
+      redirectInput.value = '';
+      announce(redirectTexts.passed);
+      return;
+    }
+    if (uris.length >= 5) {
+      showRedirectError(redirectTexts.tooMany);
+      redirectInput.focus();
+      return;
+    }
+    // A repeated address is refused before sending; nothing is removed for the owner (2001344).
+    if (redirectRepeated([...uris, uri]) >= 0) {
+      showRedirectError(redirectNumbered(redirectTexts.duplicate, redirectRepeated([...uris, uri])));
+      redirectInput.focus();
+      return;
+    }
+    void act({action: 'redirect', uris: [...uris, uri], revision: redirect.revision}, redirectSubmit);
+  });
+
+  // A refused or lost redirect change: said at the field or in the status, the roster stays.
+  function redirectFailed(error, payload) {
+    const adding = payload.uris.length > wizardUris().length;
+    const index = Number.isInteger(error.index) && error.index >= 0 && error.index < payload.uris.length ? error.index : -1;
+    if (error.status === 400 && error.code === 'invalid_redirect') {
+      // The gateway's own canonical form (field navrh, 2001161) is only offered; without it the general sentence.
+      const proposal = index >= 0 && typeof error.navrh === 'string' && error.navrh !== payload.uris[index] &&
+        redirectValid(error.navrh) ? error.navrh : '';
+      if (index >= 0 && payload.uris.indexOf(payload.uris[index]) !== index)
+        showRedirectError(redirectNumbered(redirectTexts.duplicate, index));
+      else if (proposal) {
+        showRedirectError(redirectTexts.canonical, proposal);
+        redirectUse.focus();
+        return;
+      } else showRedirectError(redirectTexts.invalid);
+    } else if (error.status === 400 && error.code === 'too_many_redirects') showRedirectError(redirectTexts.tooMany);
+    else if (error.status === 422 && error.code === 'redirect_test_failed')
+      showRedirectError(index >= 0 ? redirectNumbered(redirectTexts.failed, index) : redirectTexts.nexusError);
+    else if (error.status === 409 && error.code === 'gateway_owner_missing') {
+      // The gateway refuses changes until its installer records the owner account (409, not 403: a 403 would
+      // close the whole panel as an unverified owner); nothing changed, nothing to read again.
+      announce(redirectTexts.ownerMissing);
+      return;
+    } else if (error.status === 409 && error.code === 'stale_revision') {
+      announce(redirectTexts.stale);
+      redirectSignature = '';
+      void poll();
+      return;
+    } else if (error.status === undefined || error.status >= 500) {
+      announce(redirectTexts.unknown);
+      redirectSignature = '';
+      void poll();
+      return;
+    } else {
+      // A definitive refusal the wizard cannot name (zla-poziadavka and others): nothing changed.
+      announce(redirectTexts.nexusError);
+      return;
+    }
+    if (adding) redirectInput.focus();
+  }
+
   function updateButtons() {
     fields.disabled = busy || denied;
+    redirectFields.disabled = busy || denied;
     shareFields.disabled = busy || denied;
     submit.disabled = busy || denied || !addressReady() || !types.querySelector('input:checked') || !level.value;
     for (const row of rows.values()) {
@@ -363,6 +609,8 @@ export function openBotConnect({opener, request}) {
     gatewayPublic = data.gateway.public === true;
     if (addressReady() || gatewayStep.hidden) showGatewayError();
     form.hidden = false;
+    renderRedirect(data.redirect && Array.isArray(data.redirect.entries) && typeof data.redirect.revision === 'string'
+      ? data.redirect : null);
     const b1 = data.b1;
     shareForm.hidden = !b1;
     if (b1) {
@@ -531,11 +779,17 @@ export function openBotConnect({opener, request}) {
       denied = true;
       clearInterval(pollTimer);
       form.hidden = true;
+      renderRedirect(null);
       // B1: the share form shows the holder's subscription setting; 403 hides it like the other data.
       shareForm.hidden = true;
       hideBots();
       announce('Nexus neoveril prístup vlastníka.', source);
       if (!dialog.contains(document.activeElement)) status.focus();
+      return;
+    }
+    if (error.status === 409 && error.code === 'bot_redirect_missing') {
+      announce(redirectTexts.missing, source);
+      if (!redirectForm.hidden) redirectInput.focus();
       return;
     }
     if (error.status === 409 || error.status === 503) hideBots();
@@ -629,10 +883,13 @@ export function openBotConnect({opener, request}) {
     if (busy || !live()) return;
     const key = JSON.stringify(payload);
     if (!requestIds.has(key)) requestIds.set(key, crypto.randomUUID());
-    const hadFocus = document.activeElement === trigger || form.contains(document.activeElement);
+    const hadFocus = document.activeElement === trigger || form.contains(document.activeElement) ||
+      redirectForm.contains(document.activeElement);
+    const redirecting = payload.action === 'redirect';
     busy = true;
     revision++;
     clearNameError();
+    showRedirectError('');
     clearTexts();
     showGatewayError();
     for (const row of rows.values()) setConfirmation(row, false);
@@ -653,6 +910,14 @@ export function openBotConnect({opener, request}) {
         void poll();
         return;
       }
+      if (redirecting) {
+        const added = payload.uris.length > wizardUris().length;
+        if (data?.test !== 'passed' || !Array.isArray(data.redirect?.entries)) throw Object.assign(Error(), {status: 503});
+        renderRedirect(data.redirect);
+        if (added) redirectInput.value = '';
+        announce(added ? redirectTexts.passed : redirectTexts.removed);
+        return;
+      }
       applyResult(data, payload);
       if (data.texts_already_issued) announce('Texty už boli vydané. Ak ich nemáš, použi Obnoviť.');
       else if (Array.isArray(data.texts) && data.texts.length) hasTexts = showTexts(data.texts, data.expires_at);
@@ -663,7 +928,8 @@ export function openBotConnect({opener, request}) {
       busy = false;
       updateButtons();
       announce('');
-      handleError(error);
+      if (redirecting && error.status !== 403) redirectFailed(error, payload);
+      else handleError(error);
     } finally {
       if (live()) {
         busy = false;

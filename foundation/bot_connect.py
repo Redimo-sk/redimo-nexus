@@ -5,6 +5,14 @@
 GET lists the bots and their connection state. POST {action: create | refresh | disconnect} creates a bot with its
 first connection, issues a new one-time address, or revokes the selected connection.
 
+OAuth return addresses (2001291, contract of the gateway 2001161 with the zdroj extension, me 419399): GET adds
+"redirect" {entries: [{uri, source: env | wizard}], revision} or null when the gateway is off or does not know the
+operation. POST {action: redirect, uris, revision} replaces the wizard's part (0 to 5 exact https addresses; the
+node configuration's part is never changed here). The gateway tries every new address (register, authorize S256,
+token) before it stores anything; only "skuska": "ok" counts as a passed test. A grok-bot create or refresh without
+any address answers 409 bot_redirect_missing; a gateway without its owner account (vlastnik-nenastaveny)
+answers 409 gateway_owner_missing.
+
 B1 "Grok v Nexuse" (type grok-nexus) runs inside this Nexus on the holder's Grok subscription: no public address, no
 texts, its connection is live at once. For these bots GET adds the limit state (a catalog sentence with the reset time
 and one step) and the profile versions; POST limits | weight | profile | profile_read | profile_restore change the
@@ -120,7 +128,17 @@ ERRORS = {
     "cudzia-uroven": (403, None),
     "nepovolena-operacia": (403, None),
     "bez-adresy": (409, "no_public_address"),
+    "bot_redirect_missing": (409, "bot_redirect_missing"),
+    "zmena-medzitym": (409, "stale_revision"),
+    "vela-redirect": (400, "too_many_redirects"),
+    # the gateway has no owner account recorded (NEXUS_BRANA_VLASTNIK_UID): not a refused owner, so no 403
+    "vlastnik-nenastaveny": (409, "gateway_owner_missing"),
 }
+# gateway errors of redirect_nastav that name the address (index into the sent list)
+INDEXED = {"zly-redirect": (400, "invalid_redirect"), "skuska-neprela": (422, "redirect_test_failed")}
+REDIRECT_MAX, REDIRECT_LEN = 5, 2048
+REVISION_RE = re.compile(r"^[0-9a-f]{16}$")
+SOURCES = {"env": "env", "sprievodca": "wizard"}
 
 
 class GatewayOff(Exception):
@@ -375,6 +393,90 @@ def _error(code):
     return status, ({"error": error} if error else {})
 
 
+def redirect_ok(uri):
+    """The gateway's rule for one return address: absolute https with a host, no userinfo, fragment, '*', blank or
+    control character, at most 2048 characters. Compared exactly later, so nothing is normalised here."""
+    if not isinstance(uri, str) or not 0 < len(uri) <= REDIRECT_LEN or "*" in uri or "#" in uri:
+        return False
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in uri) or not uri.startswith("https://"):
+        return False
+    try:
+        url = urlparse(uri)
+        url.port
+    except ValueError:
+        return False
+    return url.scheme == "https" and bool(url.hostname) and "@" not in url.netloc
+
+
+def _redirect(answer):
+    """{entries, revision} from a redirect_stav / redirect_nastav answer; anything else is GatewayUnavailable."""
+    rows, revision = answer.get("redirect"), answer.get("revizia")
+    if not isinstance(rows, list) or len(rows) > 2 * REDIRECT_MAX or not isinstance(revision, str) \
+            or not REVISION_RE.match(revision):
+        raise GatewayUnavailable()
+    entries = []
+    for row in rows:
+        if not (isinstance(row, dict) and set(row) == {"adresa", "zdroj"} and row["zdroj"] in SOURCES
+                and redirect_ok(row["adresa"])):
+            raise GatewayUnavailable()
+        entries.append({"uri": row["adresa"], "source": SOURCES[row["zdroj"]]})
+    if len({e["uri"] for e in entries}) != len(entries):
+        raise GatewayUnavailable()
+    return {"entries": entries, "revision": revision}
+
+
+def _redirect_state(uid):
+    """The gateway's return addresses, or None when the gateway is off, older than the operation (neznama-operacia)
+    or answers out of contract: the bot list still loads, the wizard part stays hidden (nothing can be changed)."""
+    try:
+        answer = gateway({"op": "redirect_stav", "za_uid": uid})
+    except (GatewayOff, GatewayUnavailable):
+        return None
+    if not answer["ok"]:
+        if answer.get("chyba") in ("nepovolene-uid", "cudzia-uroven"):
+            raise _Refused(answer.get("chyba"))
+        return None
+    try:
+        return _redirect(answer)
+    except GatewayUnavailable:
+        return None
+
+
+def _redirect_post(uid, data):
+    if set(data) != {"action", "request_id", "uris", "revision"}:
+        return 400, {}
+    uris, revision = data["uris"], data["revision"]
+    if not isinstance(uris, list) or not isinstance(revision, str) or not REVISION_RE.match(revision):
+        return 400, {}
+    if len(uris) > REDIRECT_MAX:
+        return 400, {"error": "too_many_redirects"}
+    for index, uri in enumerate(uris):
+        if not redirect_ok(uri) or uris.index(uri) != index:
+            return 400, {"error": "invalid_redirect", "index": index}
+    answer = gateway({"op": "redirect_nastav", "za_uid": uid, "redirect": uris, "revizia": revision})
+    if not answer["ok"]:
+        code = answer.get("chyba")
+        if code in INDEXED:
+            index = answer.get("index")
+            status, error = INDEXED[code]
+            if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(uris):
+                raise GatewayUnavailable()
+            body = {"error": error, "index": index}
+            # 2001344: the gateway's canonical form of a refused address (field navrh, 2001161) goes to the wizard
+            # only as an address that passes the same rule and differs from the one sent; the wizard only offers it.
+            navrh = answer.get("navrh")
+            if code == "zly-redirect" and isinstance(navrh, str) and navrh != uris[index] and redirect_ok(navrh):
+                body["navrh"] = navrh
+            return status, body
+        return _error(code)
+    state = _redirect(answer)
+    # Only a passed test of the gateway counts, and the wizard part must be exactly what was sent.
+    if answer.get("skuska") != "ok" or sorted(e["uri"] for e in state["entries"] if e["source"] == "wizard") \
+            != sorted(u for u in uris if u not in {e["uri"] for e in state["entries"] if e["source"] == "env"}):
+        raise GatewayUnavailable()
+    return 200, {"redirect": state, "test": "passed"}
+
+
 def _texts(value):
     if not isinstance(value, list) or not value:
         raise GatewayUnavailable()
@@ -428,7 +530,8 @@ def get(store, uid, query=""):
             latest[row["identita"]] = row
     bots = [_connection(latest[name], kinds[name], level["level_id"]) for name in sorted(latest)]
     body = {"version": 1, "gateway": {"public": public}, "types": TYPES[lang],
-            "levels": [{"level_id": level["level_id"], "name": level["level_name"], "default": True}], "bots": bots}
+            "levels": [{"level_id": level["level_id"], "name": level["level_name"], "default": True}], "bots": bots,
+            "redirect": _redirect_state(uid)}
     if any(kind == B1_TYPE for kind in kinds.values()):
         b1, states = b1_status(store, uid, lang)
         body["b1"] = b1 if b1 is not None else {"share_pct": None, "split_mode": None, "used_pct": None, "bots_used_pct": None}
@@ -440,7 +543,8 @@ def get(store, uid, query=""):
 
 def post(store, uid, data):
     action = data.get("action")
-    if action not in ("create", "refresh", "disconnect", "limits", "weight", "profile", "profile_read", "profile_restore"):
+    if action not in ("create", "refresh", "disconnect", "limits", "weight", "profile", "profile_read", "profile_restore",
+                      "redirect"):
         return 400, {}
     if not isinstance(data.get("request_id"), str) or not REQUEST_RE.match(data["request_id"]):
         return 400, {}
@@ -448,6 +552,8 @@ def post(store, uid, data):
     level, kinds = directory(store)
     if level is None:
         return 404, {}
+    if action == "redirect":
+        return _redirect_post(uid, data)
     if action in ("limits", "weight", "profile", "profile_read", "profile_restore"):
         if "name" in data and kinds.get(data["name"]) != B1_TYPE:
             return 422, {"error": "invalid_name"}

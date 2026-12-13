@@ -5,6 +5,8 @@
 .nx-wizard-bot-entry:not(:empty) { margin-block-start: 14px; }
 .nx-bot-connect-form { max-inline-size: 34rem; margin-block-start: 14px; }
 .nx-bot-connect-form > fieldset { display: grid; gap: 8px; }
+.nx-bot-connect-proposal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; overflow-wrap: anywhere; }
+.nx-bot-connect-proposal[hidden] { display: none; }
 .nx-bot-connect-form p { margin: 0; }
 .nx-bot-connect .nx-wizard-status:empty { display: block; margin: 0; }
 .nx-bot-connect-form [role="alert"]:empty { position: absolute; }

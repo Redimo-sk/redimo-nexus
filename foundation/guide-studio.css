@@ -2251,8 +2251,8 @@ dialog.nx-wizard::backdrop { background: rgb(4 12 18 / .55); }
 .nx-wizard-k9 input:not([type=checkbox]), .nx-wizard-k9 select { min-block-size: 44px; box-sizing: border-box; }
 .nx-wizard-consent { margin: 0; }
 .nx-wizard-rotate { flex-basis: 100%; }
-.nx-wizard-accounts { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
-.nx-wizard-accounts li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border: 1px solid var(--edge, #728b9a); border-radius: 10px; }
+.nx-wizard-accounts, .nx-bot-connect-redirects { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.nx-wizard-accounts li, .nx-bot-connect-redirects li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border: 1px solid var(--edge, #728b9a); border-radius: 10px; }
 .nx-wizard-state { font-weight: 600; }
 .nx-wizard-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block-start: 18px; }
 .nx-wizard button { min-block-size: 44px; min-inline-size: 44px; }
@@ -2359,6 +2359,8 @@ dialog[data-rd-studio-form] button.rd-btn:disabled::after { border-style: dashed
 .nx-wizard-bot-entry:not(:empty) { margin-block-start: 14px; }
 .nx-bot-connect-form { max-inline-size: 34rem; margin-block-start: 14px; }
 .nx-bot-connect-form > fieldset { display: grid; gap: 8px; }
+.nx-bot-connect-proposal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; overflow-wrap: anywhere; }
+.nx-bot-connect-proposal[hidden] { display: none; }
 .nx-bot-connect-form p { margin: 0; }
 .nx-bot-connect .nx-wizard-status:empty { display: block; margin: 0; }
 .nx-bot-connect-form [role="alert"]:empty { position: absolute; }

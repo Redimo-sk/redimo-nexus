@@ -361,3 +361,5 @@ if(require.main===module)(async()=>{
     else console.log(`PASS bot connect panel: 404 hides the entries; grok-bot 3 texts (text 1 hidden, exact copies, countdown, gone after it); mcp 1 text; repeated action keeps request_id (texts_already_issued); refresh replaces the row; disconnect asks twice (core pending); no public address keeps Pripojiť inactive; name_taken at the name; 409/503/403 hide the data (403 also the B1 share form); polling only while open; Tab inside, Escape back to the entry; AX names and states in words; dark and forced colours >= 4.5:1, targets >= 44 px; clicks grok-bot 6, mcp 4; 1440/375; mutants caught ${m.caught}/${mutants.length}`);
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+module.exports={F,open,panel,openPanel,statusText,contrastProbe};
