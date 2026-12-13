@@ -8,14 +8,16 @@
 -- Here each of them is read once: the member branches (m: setup and project managers, live manager threads;
 -- c: canonical managers) and the grouped holder-bridge pairs (b) form one derived table, and window functions over
 -- (thread, provider) give each row the bridge count (the readiness flag) and whether a canonical manager exists (the
--- bridge branch is kept only without one). Rows, columns, their order, types and values are those of 0087;
+-- bridge branch is kept only without one; as in 0087 its readiness flag is always 1). Rows, columns, their order,
+-- types and values are those of 0087;
 -- k9_xai_slot_issue (0095) still reads it FOR UPDATE. Only the view is replaced: no table, row or grant changes and
 -- nothing is removed (No-Delete).
 USE nexus;
 
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS
 SELECT w.thread_id,w.provider_key,w.display_name,
-       w.provider_key IN ('grok','codex') AND COALESCE(w.bridge_rows,0)=1 AS grok_bridge_ready
+       CASE WHEN w.src='b' THEN 1
+            ELSE w.provider_key IN ('grok','codex') AND COALESCE(w.bridge_rows,0)=1 END AS grok_bridge_ready
 FROM (
     SELECT u.thread_id,u.provider_key,u.display_name,u.src,u.n,u.eligible,
            MAX(CASE WHEN u.src='b' THEN u.n END) OVER (PARTITION BY u.thread_id,u.provider_id) AS bridge_rows,

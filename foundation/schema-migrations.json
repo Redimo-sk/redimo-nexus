@@ -809,7 +809,7 @@
   "id": "0091",
   "file": "owner-thread-members-lean.sql",
   "kind": "expand",
-  "sha256": "c92370a8c8fa7ffc105a96dde674ad48710a92a22229c800690f7a8ccfd193d2",
+  "sha256": "1e768d0538eb08b7c8b567f9e57407ccab232d644f6af06c5eb5aa771b74c996",
   "rerunnable": true,
   "rollback": "Re-run 0087 holder-bridge-codex.sql (CREATE OR REPLACE): owner_console_thread_members gets its previous definition back with the same columns and rows; readers notice only the larger expansion again. Nothing is removed (No-Delete): no table, row or grant is changed by 0091."
  }
