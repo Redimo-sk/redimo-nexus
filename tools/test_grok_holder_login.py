@@ -142,10 +142,16 @@ class CardTest(unittest.TestCase):
 
     def test_signed_in_is_verified_and_ready(self):
         ob = card(self.fx)
+        held = (CID, 1, {"plan": "SuperGrok"}, {"connection": CID})
+        console._plan_sample = held  # R7 2001247 nález 5: a detail held before the login
         first = ob.holder_device("login", {}, "owner-a")
+        self.assertIsNone(console._plan_sample, "starting a login ends the held detail")
+        console._plan_sample = held  # a read while the login is still pending
+
         self.assertEqual((first["url"], first["code"], first["login_state"]), (URL, MARKER, "pending"))
         self.assertEqual(first["connection_id"], CID)
         self.assertTrue(wait_for(lambda: ob.holder_login.attempt is None))
+        self.assertIsNone(console._plan_sample, "a verified login ends a detail read during it")
         state = ob.holder_device("status", {}, "owner-a")
         self.assertEqual((state["ready"], state["login_state"], state["holder_verified"]), (True, "ready", True))
         self.assertTrue(self.fx.auth().is_file())

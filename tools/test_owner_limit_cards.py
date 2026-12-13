@@ -179,8 +179,15 @@ class Private(unittest.TestCase):
             initial=cards.overview._scope(self.cur,1)
             public=cards.overview._provider_limits(self.cur,1,initial,1001,None)
             self.assertFalse(public['services'])
-            private=self.read()
+            # R7 2001247 kolo 1, nález 1: the private label only after the final snapshot confirms its binding.
+            with patch.object(cards.overview.grok_limits,'registration_current',return_value=True) as confirm:
+                private=self.read()
             self.assertIn('registration_account',private['provider_limits']['services'][0]['context'])
+            self.assertEqual(confirm.call_args.args[1:],(r['connection_id'],s['context']['measured_at']))
+            with patch.object(cards.overview.grok_limits,'registration_current',return_value=False):
+                private=self.read()
+            self.assertNotIn('registration_account',private['provider_limits']['services'][0]['context'])
+            self.assertNotIn('@',json.dumps(private['provider_limits']))
             authorization=iter([True,True,True,False])
             with self.assertRaises(cards.InactiveOwner):
                 self.read(lambda:next(authorization))
