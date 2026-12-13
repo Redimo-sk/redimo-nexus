@@ -430,7 +430,7 @@ async function runConsentView(browser,failures,width,height,scale){
 const mutants=[
   ['provider click goes on',"      go(1);\n    },'provider');","    },'provider');"],
   ['entry opens the key way',"way:options.way==='key' ? 'key' : null","way:null"],
-  ['cursor goes to the key',"if(!form.contains(document.activeElement))key.focus({preventScroll:false});",""],
+  ['cursor goes to the key',"if(!form.contains(at) && !(host.contains(at) && at!==host))key.focus({preventScroll:false});",""],
   ['only vault method taken by itself',"if(methods.length===1){","if(false){"],
   ['label proposed',"labelField.value=labelField.dataset.default=","labelField.dataset.default="],
 ];
@@ -1585,6 +1585,10 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           assert.deepEqual([v[0].expected_generation,v[0].expected_model,'model' in v[0]],[4,'model-x',false]);
           assert.equal(await said(page),'Účet je pripojený.');assert.equal(errors.length,0);
           // After the last redraw the focus is on the first active control of the account's row (round 2, finding 4).
+          // Wait for it explicitly (up to 3 s): the status text can be shown a frame before the focus moves (Integrátor,
+          // run without network 13. 12.); a focus that never arrives still fails below with the real target.
+          await page.waitForFunction(()=>{const a=document.activeElement;
+            return a?.dataset?.act==='verify' && a.closest('li')?.dataset.account==='acc-syntheticky-gemini';},null,{timeout:3000}).catch(()=>{});
           const focus=await page.evaluate(()=>{const a=document.activeElement;return [a?.dataset?.act || null,a?.closest('li')?.dataset.account || null,a?.tagName || null,a?.className || null];});
           assert.deepEqual(focus.slice(0,2),['verify','acc-syntheticky-gemini'],'focus '+JSON.stringify(focus));
         }finally{await ctx.close();}
@@ -1935,6 +1939,7 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
       ['the end of a closed wizard dropped',"    if(pendingConnect.get(id)?.rid===rid){","    if(live(mine) && pendingConnect.get(id)?.rid===rid){",'closed'],
       ['the account free before its verify ends',"      try{await verify(id,fresh.generation,host,mine,modelOf(fresh));}","      busy.delete(id);try{await verify(id,fresh.generation,host,mine,modelOf(fresh));}",'verifyHold'],
       ['the focus not kept after the verify',"keyFormRedraw(host);if(words)status(host,words,alert);keepFocus(host,id);","keyFormRedraw(host);if(words)status(host,words,alert);",'plain'],
+      ['the late consent text takes the focus back to the key',"if(!form.contains(at) && !(host.contains(at) && at!==host))key.focus","if(!form.contains(at))key.focus",'plain'],
       ['the receipt revision not compared',"(target.revision===null || ended.revision===target.revision) && onTarget(row,target)","onTarget(row,target)",'receiptRevision'],
       ['connect while a rotate runs',"if(go.disabled || off || busy.has(id))return;","if(go.disabled || off)return;",'overlap'],
       ['rotate open while connect runs',"if(item.state==='verifying' || vaultDown || locked || wait)again.disabled=true;","if(item.state==='verifying' || vaultDown)again.disabled=true;",'overlap'],

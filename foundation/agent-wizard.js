@@ -524,8 +524,11 @@ function keyForm(host){
     if(ct.why){why.textContent=ct.why;return;}
     showConsent(consent,ct);
     why.textContent='';fields.disabled=false;
-    // The cursor goes to the key unless the owner has already moved elsewhere in the form.
-    if(!form.contains(document.activeElement))key.focus({preventScroll:false});
+    // The cursor goes to the key unless the owner has already moved elsewhere in the form, or the focus already sits
+    // on an account row or the status of this way (keepFocus after a connect or verify): the consent text arrives
+    // later than that redraw and must not take the focus back (Integrátor, run without network 13. 12.).
+    const at=document.activeElement;
+    if(!form.contains(at) && !(host.contains(at) && at!==host))key.focus({preventScroll:false});
   });
   form.addEventListener('submit',async event=>{
     event.preventDefault();
