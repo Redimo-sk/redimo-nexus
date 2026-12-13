@@ -151,7 +151,8 @@ def run(prefix):
                     done = subprocess.run(["sh", str(FOUNDATION / "install-canonical-thread.sh"), str(sock), str(steps)],
                                           env=env, capture_output=True, text=True)
                     check(done.returncode == 0, "install-canonical-thread.sh succeeded", done.stderr[-800:])
-                    answer = ob.invoke(dict(CARD), owner_session="owner-a")
+                    # 3f9cd5e7: a login for an existing selection names it (else agent_connection_changed).
+                    answer = ob.invoke(dict(CARD, connection_id=cid), owner_session="owner-a")
                     check(binds[-1:] == [("codex", "bound")] and answer.get("connection_id") == cid,
                           "holder login: owner_codex_bridge_bind bound for the card's selection", (binds, answer))
 
