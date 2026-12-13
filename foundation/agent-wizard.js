@@ -77,10 +77,20 @@ function live(mine){return mine===run && dlg && dlg.open;}
 // makes a method inactive; true, null (K9 could not tell) and a broker without the action (400) leave it as it was, and
 // the broker still refuses a method without its adapter with unsupported_method before the vault (second guard).
 const UNSUPPORTED='Pripojenie kľúčom API pre tohto poskytovateľa Nexus zatiaľ nepodporuje.';
-// The K9 list does not name the model of an account, so for a method with a model rule the owner gives the model
-// again at every verify and every new key (an older account may have none; K9 keeps it with the new key).
-const NO_MODEL='Overenie aj práca s účtom používajú zvolený model. Nexus nevie zistiť, či ho účet už má, preto ho zvoľ pri každom overení. Bez modelu môže práca zlyhať, aj keď overenie prejde.';
+// Contract K3 (broker 6a60ddda, M-12 points 1-4): K9 names the model it runs for each account (effective_model, '' when
+// it does not know one). A verify sends no model of its own, only expected_model = that model and the generation, so
+// the owner confirms exactly the model the row shows; K9 refuses (409) when the account has changed in the meantime.
+const NO_MODEL='Tento účet nemá zvolený model, preto sa spojenie nedá overiť. Model zvolíš v kroku „Zadať kľúč znova“, kde treba kľúč vložiť ešte raz.';
+const MODEL_CHANGED='Model tohto účtu sa medzitým zmenil alebo ešte nebol potvrdený, preto sa spojenie neoverovalo. Poskytovateľ nebol volaný a nič sa neúčtovalo. Skontroluj model v riadku a spojenie over znova.';
 const modelOk=(rule,value)=>typeof value==='string' && (rule.options ? rule.options.some(option=>option.id===value) : rule.re.test(value));
+const modelOf=item=>typeof item?.effective_model?.id==='string' ? item.effective_model.id : '';
+// An adapter with a model rule refuses an empty model: an account whose model K9 does not know is never verified.
+const needsModel=item=>Boolean(modelRules[item?.access_method]) && !modelOf(item);
+// One verify has an exact target: this account, this generation and this model (Codex, K3 repro 13. 12.). A ready of
+// another generation, of another model or of a model K9 calls stale or unconfirmed is not the end of this verify.
+const sameTarget=(item,target)=>item?.generation===target.generation && modelOf(item)===target.model;
+const onTarget=(item,target)=>Boolean(item) && item.account_id===target.id && item.state==='ready' && sameTarget(item,target) &&
+  item.model_stale!==true && item.model_unconfirmed!==true;
 function adapterOff(id){return s.adapters?.get(id)===false;}
 // The catalogue has vault methods for the provider and K9 says none of them has its adapter.
 function keyUnsupported(key){
@@ -98,6 +108,9 @@ function readAdapters(answer){
 // Each verify and each check of K9's list claims the account; an answer to an older claim changes nothing, so a late
 // answer cannot overwrite a newer verify (R7 after R6c, finding 3). "Zistiť stav" runs once per account at a time.
 const claims=new Map(),settling=new Map();
+// The verify of each account whose end is not known yet: {id,generation,model,rid}. Only the receipt of that request_id
+// (action result) together with K9's list on the same target can still say it ended ready.
+const pendingVerify=new Map();
 function claim(id){const token={};claims.set(id,token);return token;}
 function current(id,token){return claims.get(id)===token;}
 // A list is K9's word only as a whole: every row an object with its own non-empty account_id (no duplicates) and a
@@ -141,11 +154,22 @@ async function loadAccounts(mine){
 // what the account is. A list that does not arrive either changes no row: the row stays verifying, so no key goes out
 // in a rotate the broker would refuse, says that its state is not known and offers "Zistiť stav" to ask K9 again.
 // Only an answer of K9 that the account no longer verifies unlocks the row (R7 R6c1 round 2, finding 1).
-async function settle(id,host,mine,why){
+// A refusal of K9 (refused=true) ends the verify for good: nothing was verified or billed, the list only shows the
+// account as it is now, apart from the words of the refusal, and nothing here can say it is connected.
+async function settle(id,host,mine,why,refused=false){
   const token=claim(id);settling.set(id,token);
-  let answer;
-  try{answer=await k9({action:'list'});}finally{if(settling.get(id)===token)settling.delete(id);}
+  if(refused)pendingVerify.delete(id);
+  const target=pendingVerify.get(id) || null;
+  let answer,receipt=null;
+  try{
+    // The receipt of this very verify, never a new verify and never the result of a store (Codex 13. 12.).
+    if(target)receipt=await k9({action:'result',request_id:target.rid});
+    answer=await k9({action:'list'});
+  }finally{if(settling.get(id)===token)settling.delete(id);}
   if(!live(mine) || !current(id,token))return;
+  const ended=receipt?.body?.account_id===id && typeof receipt.body.state==='string' && receipt.body.state!=='verifying' ?
+    receipt.body : null;
+  if(ended && pendingVerify.get(id)===target)pendingVerify.delete(id);
   const list=Array.isArray(answer.body?.accounts) ? answer.body.accounts : null;
   // Only a whole list that names this account is K9's word on it. An empty list, a list without the account, a list
   // with a duplicate account, a broken row or a state the wizard does not know keeps the row locked (R7 after R6c,
@@ -156,13 +180,15 @@ async function settle(id,host,mine,why){
   const open=!known || row?.state==='verifying';
   if(open)update(id,{state:'verifying',unsure:true});
   keyFormRedraw(host);
-  // K9 lists the account as ready: it is connected, also when the answer to verify or status did not arrive
-  // (R7 after R6c, finding 2). The earlier words are no longer true, so they are not shown.
-  if(known && row?.state==='ready'){
+  // Connected only when the receipt of this verify says ready for its model and K9's list shows the account ready on the
+  // same target, also when the answer to verify or status did not arrive (R7 after R6c, finding 2). A list that says
+  // ready without that receipt may be an earlier choice or generation (K3 repro 13. 12.): it is shown, never claimed.
+  if(known && target && ended?.state==='ready' && (ended.model ?? '')===target.model && onTarget(row,target)){
     s.connected=true;
     document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
     status(host,'Účet je pripojený.',false);return;
   }
+  if(known && ended?.state==='ready' && !why)why=k9Errors.conflict;
   const words=!known ? 'Stav overenia sa nepodarilo zistiť. Kým sa nepotvrdí, kľúč sa nedá zadať znova. Skús „Zistiť stav“.' :
     open ? 'Spojenie sa ešte overuje. Skús „Zistiť stav“ o chvíľu.' : null;
   const text=[why,words].filter(Boolean).join(' ');
@@ -439,7 +465,9 @@ function keyForm(host){
     const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,
       consent_version:consent.dataset.version,consent_lang:consent.lang,consent_sha256:shown,request_id:requestId};
     secret='';
-    if(field.value.trim())data.model=field.value.trim();
+    // A model the owner chose is pinned and confirmed with the store (contract K3 point 3): model and expected_model.
+    const picked=field.value.trim();
+    if(picked){data.model=picked;data.expected_model=picked;}
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
     const answer=await k9(data);
     data.credential='';
@@ -449,14 +477,14 @@ function keyForm(host){
     if(answer.uncertain){
       s.pending=requestId;
       note.textContent='Výsledok uloženia nie je istý. Kľúč neposielaj znova – over výsledok.';
-      btn(form,'Overiť výsledok uloženia',()=>result(requestId,host),'result');
+      btn(form,'Overiť výsledok uloženia',()=>result(requestId,host,picked),'result');
       return;
     }
     // A changed catalogue text: the form is drawn again with the new text and the owner decides once more.
     if(answer.code==='consent_stale'){keyFormRedraw(host);status(host,answer.error,true);return;}
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
     labelField.value='';model.value='';if(choice)choice.value='';
-    stored(answer.body,host);
+    stored(answer.body,host,picked);
   });
 }
 // A required choice of model with an empty first entry, so nothing is chosen for the owner.
@@ -478,15 +506,18 @@ function input(form,label,name,type){
   // Catalogue element of the Studio form dialog (rd-form-input).
   const node=add(wrap,'input');node.type=type;node.name=name;node.className='rd-form-input';return node;
 }
-async function result(requestId,host){
+// The receipt of an uncertain store or rotate (never of a verify): the key is in the vault, then the model is checked
+// and verified as after a direct answer.
+async function result(requestId,host,picked){
   const mine=run;
   const answer=await k9({action:'result',request_id:requestId});
   if(!live(mine))return;
-  if(answer.body?.account_id){s.pending=null;stored(answer.body,host);return;}
+  if(answer.body?.account_id){s.pending=null;stored(answer.body,host,picked);return;}
   status(host,answer.body?.state==='unknown' ? 'Nexus o tomto uložení nevie. Kľúč môžeš vložiť znova.' :
     answer.error || 'Výsledok sa nepodarilo overiť. Skús to o chvíľu.',true);
 }
-async function stored(item,host){
+// picked: the model the owner chose in this form ('' when none); it was pinned and confirmed with the key.
+async function stored(item,host,picked=''){
   const mine=run;
   // A rotate answer carries only the new state and generation: the row keeps its label, provider and method.
   // The row is verifying from now on, so "Zadať kľúč znova" stays inactive until K9 answers.
@@ -495,18 +526,42 @@ async function stored(item,host){
     {...old,...item,provider:item.provider || old.provider || s.provider,state:'verifying'}];
   keyFormRedraw(host);
   status(host,'Kľúč je uložený v trezore. Overujem spojenie…',false);
-  await verify(item.account_id,item.generation,host,mine);
+  // Store and rotate answers name no model. K9's status of the account says which model it runs now (contract K3
+  // point 8); only that model is verified, and only when it is still the model the owner chose here and the account
+  // has the generation of the answer (the confirmed model can change without a new generation, Codex 13. 12.).
+  const id=item.account_id,token=claim(id);
+  const now=await k9({action:'status',account_id:id});
+  if(!live(mine) || !current(id,token))return;
+  if(now.uncertain || now.status || now.error!=null || !now.body || typeof now.body.state!=='string'){
+    // The key is in the vault; without K9's word on the model nothing is verified. "Overiť spojenie" stays in the row.
+    update(id,{state:item.state || 'key_saved'});keyFormRedraw(host);
+    status(host,now.error || k9States.key_saved+'.',now.error!=null);return;
+  }
+  const fresh=now.body;
+  if(fresh.generation!==item.generation || (picked && modelOf(fresh)!==picked)){
+    update(id,{...fresh,state:fresh.state});keyFormRedraw(host);status(host,k9Errors.conflict,true);return;
+  }
+  if(needsModel(fresh)){update(id,{...fresh,state:fresh.state});keyFormRedraw(host);status(host,NO_MODEL,true);return;}
+  update(id,{...fresh,state:'verifying',reason:null});keyFormRedraw(host);
+  await verify(id,item.generation,host,mine,modelOf(fresh));
 }
 function keyFormRedraw(host){host.replaceChildren();keyForm(host);}
+// model: the model the row shows (effective_model of K9, '' when unknown). It goes as expected_model, never as model.
 async function verify(id,generation,host,mine,model){
-  const data={action:'verify',account_id:id,expected_generation:generation,request_id:crypto.randomUUID()};
-  if(model)data.model=model;
+  const target={id,generation,model:model || '',rid:crypto.randomUUID()};
+  const data={action:'verify',account_id:id,expected_generation:generation,expected_model:target.model,request_id:target.rid};
   const token=claim(id);
+  pendingVerify.set(id,target);
   const start=await k9(data);
   if(!live(mine) || !current(id,token))return;
   // The row was shown as verifying from the click; K9's own list says what it is now.
   if(start.uncertain){await settle(id,host,mine,'Odpoveď na overenie neprišla.');return;}
-  if(start.error!=null || start.status){await settle(id,host,mine,start.error || 'Overenie sa nepodarilo spustiť.');return;}
+  // A refusal is final for this verify (M-12 point 4): no second verify, no other model, nothing called connected.
+  if(start.error!=null || start.status){
+    const words=start.code==='stale_model' || start.code==='model_unconfirmed' ? MODEL_CHANGED :
+      start.error || 'Overenie sa nepodarilo spustiť.';
+    await settle(id,host,mine,words,true);return;
+  }
   let answer=start.body,wait=2000;
   for(let round=0;answer?.state==='verifying' && round<30;round++){
     await new Promise(r=>setTimeout(r,wait));
@@ -515,19 +570,25 @@ async function verify(id,generation,host,mine,model){
     if(!live(mine) || !current(id,token))return;
     // A sealed or unreachable vault (423, 424) or any other refusal ends the wait with words, not a silent loop.
     if(next.status || next.error!=null){await settle(id,host,mine,next.error || 'Stav overenia sa nepodarilo zistiť. Skús to o chvíľu.');return;}
-    if(next.body)answer=next.body;
+    if(next.body){
+      answer=next.body;
+      // Another generation or another model while waiting: the account changed, this verify does not end ready.
+      if(!sameTarget(answer,target)){await settle(id,host,mine,k9Errors.conflict,true);return;}
+    }
     wait=Math.min(wait*1.5,8000);
   }
   // An answer without a state, or a wait that ran out (also on status answers that did not arrive), is not K9's word.
   if(typeof answer?.state!=='string' || answer.state==='verifying'){await settle(id,host,mine,null);return;}
+  pendingVerify.delete(id);
   update(id,answer);
   keyFormRedraw(host);
   const state=answer?.state;
-  if(state==='ready'){
+  if(state==='ready' && onTarget({...answer,account_id:id},target)){
     s.connected=true;
     document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
     status(host,'Účet je pripojený.',false);
-  }else status(host,(k9States[state] || 'Stav neznámy')+'. '+(k9Reasons[answer?.reason] || ''),state!=='verifying');
+  }else if(state==='ready')status(host,k9Errors.conflict,true);
+  else status(host,(k9States[state] || 'Stav neznámy')+'. '+(k9Reasons[answer?.reason] || ''),state!=='verifying');
 }
 function update(id,patch){
   s.accounts=(s.accounts || []).map(item=>item.account_id===id ? {...item,...patch} : item);
@@ -556,23 +617,28 @@ function accountRow(list,item){
     },'verify-settle');
     if(settling.has(item.account_id))ask.disabled=true;
   }
+  // The model K9 runs for this account, as K9 names it; the verify confirms exactly this model (M-12 point 1).
+  const shown=modelOf(item);
+  if(shown){
+    const fact=add(line,'span');fact.className='nx-wizard-fact nx-wizard-model';
+    add(fact,'span','Model pre tento účet');fact.append(' ');add(fact,'bdi',shown).dataset.userContent='';
+  }
   if(item.state!=='verifying'){
-    // A method with a model rule verifies the model the owner gives here (a choice from its list or the exact ID by
-    // its pattern); the provider may bill the call.
     const rule=modelRules[item.access_method];
-    const model=rule ? (rule.options ? modelChoice(line,'Model na toto overenie',rule.options) : modelText(line,rule.label)) : null;
-    if(model)add(line,'p',NO_MODEL).className='nx-wizard-reason';
-    if(model && rule.verifyNote)add(line,'p',rule.verifyNote);
-    const verifyButton=btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
-      if(model && !modelOk(rule,model.value.trim())){model.focus();
-        status(line.closest('.nx-wizard-way'),rule.options ? 'Vyber model na overenie.' : 'Zadaj presné ID modelu na overenie.',true);return;}
-      const host=line.closest('.nx-wizard-way'),chosen=model?.value.trim(),mine=run;
-      // From the click the row is verifying: no second verify and no "Zadať kľúč znova" until K9 answers.
-      update(item.account_id,{state:'verifying',reason:null});
-      keyFormRedraw(host);
-      status(host,'Overujem spojenie…',false);
-      void verify(item.account_id,item.generation,host,mine,chosen);
-    },'verify');
+    // Without a known model an adapter that needs one is not asked: no verify, the way to choose a model is named.
+    if(needsModel(item))add(line,'p',NO_MODEL).className='nx-wizard-reason';
+    else{
+      // The provider may bill the call.
+      if(rule?.verifyNote)add(line,'p',rule.verifyNote);
+      btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
+        const host=line.closest('.nx-wizard-way'),mine=run;
+        // From the click the row is verifying: no second verify and no "Zadať kľúč znova" until K9 answers.
+        update(item.account_id,{state:'verifying',reason:null});
+        keyFormRedraw(host);
+        status(host,'Overujem spojenie…',false);
+        void verify(item.account_id,item.generation,host,mine,shown);
+      },'verify');
+    }
   }
   const again=btn(line,'Zadať kľúč znova',()=>rotateForm(line,item),'rotate-open');
   // K9 answers busy while it verifies and a sealed or unreachable vault takes no key, so the button is inactive then.
@@ -622,7 +688,9 @@ function rotateForm(line,item){
     const rotateId=crypto.randomUUID();
     const data={action:'rotate',account_id:item.account_id,credential:secret,expected_generation:item.generation,api_consent:true,
       consent_version:consent.dataset.version,consent_lang:consent.lang,consent_sha256:shown,request_id:rotateId};
-    if(model)data.model=model.value.trim();
+    // A chosen model goes with the new key and is confirmed with it (contract K3 point 3).
+    const picked=model ? model.value.trim() : '';
+    if(picked){data.model=picked;data.expected_model=picked;}
     secret='';
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
     const answer=await k9(data);
@@ -632,7 +700,7 @@ function rotateForm(line,item){
     if(unsure){
       s.pending=rotateId;
       note.textContent='Výsledok uloženia nie je istý. Kľúč neposielaj znova – over výsledok.';
-      btn(form,'Overiť výsledok uloženia',()=>result(rotateId,host),'result');
+      btn(form,'Overiť výsledok uloženia',()=>result(rotateId,host,picked),'result');
       return;
     }
     if(answer.code==='consent_stale'){keyFormRedraw(host);status(host,answer.error,true);return;}
@@ -643,7 +711,7 @@ function rotateForm(line,item){
     }
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
     const fresh=answer.body;
-    stored(fresh,host);
+    stored(fresh,host,picked);
   });
 }
 

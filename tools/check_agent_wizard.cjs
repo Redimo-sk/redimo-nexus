@@ -152,13 +152,31 @@ const secretSeen=(page,key)=>page.evaluate(k=>{
     JSON.stringify({...localStorage}),JSON.stringify({...sessionStorage})].join('\n');
   return all.includes(k);
 },key);
+// The model fields of broker K3 (contract K3 point 8) for an account pinned to model, or without a model.
+const modelFields=model=>({model:model || null,effective_model:{id:model || null,origin:model ? 'pinned' : 'adapter',listed:null},
+  confirmed_model:model || null,model_stale:false,model_unconfirmed:false});
+const modelOf=item=>item?.effective_model?.id || '';
 const happy=(body,st)=>{
   if(body.action==='list')return {json:{accounts:st.accounts}};
+  // Like broker K3: a chosen model is pinned and named in list and status (effective_model), never in the store answer.
   if(body.action==='store'){const a={account_id:crypto.randomUUID(),provider:body.provider,access_method:body.access_method,label:body.label,
-    state:'key_saved',key_saved_at:'2026-12-07T19:00:00Z',generation:1};st.accounts.push(a);st.last=a;return {json:a};}
-  if(body.action==='verify'){st.verifyCalls++;return {json:{account_id:body.account_id,state:'verifying'}};}
+    state:'key_saved',key_saved_at:'2026-12-07T19:00:00Z',generation:1};st.accounts.push(a);st.last=a;
+    // Like broker K3 result(request_id): the done answer of that request, as it was sent; a verify still running or an
+    // unknown request has no receipt that says ready.
+    st.receipts=st.receipts || {};if(body.request_id)st.receipts[body.request_id]=structuredClone(a);
+    st.models=st.models || new Map();st.models.set(a.account_id,modelFields(body.model));return {json:a};}
+  if(body.action==='status' && st.models?.has(body.account_id)){const a=st.accounts.find(x=>x.account_id===body.account_id);a.state='ready';
+    return {json:{...a,...st.models.get(body.account_id),verified_at:'2026-12-07T19:00:05Z'}};}
+  // K3: expected_model equal to the model K9 runs confirms it (confirmed_model, no longer unconfirmed); another is refused.
+  if(body.action==='verify'){st.verifyCalls++;
+    const a=st.accounts.find(x=>x.account_id===body.account_id);
+    if(a?.effective_model && 'expected_model' in body){
+      if((a.effective_model.id || '')!==body.expected_model)return {status:409,json:{error:'stale_model'}};
+      Object.assign(a,{confirmed_model:body.expected_model,model_unconfirmed:false,model_stale:false});
+    }
+    return {json:{account_id:body.account_id,state:'verifying'}};}
   if(body.action==='status'){const a=st.accounts.find(x=>x.account_id===body.account_id);a.state='ready';return {json:{...a,verified_at:'2026-12-07T19:00:05Z'}};}
-  if(body.action==='result')return {json:st.last || {state:'unknown'}};
+  if(body.action==='result')return {json:st.receipts?.[body.request_id] || {state:'unknown'}};
   return {status:400,json:{error:'invalid_request'}};
 };
 
@@ -211,6 +229,10 @@ async function runMain(browser,width,failures,lang=null){
     check(!urls.some(u=>u.includes(KEY)),'the key is in a URL');
     const verify=posts.find(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='verify');
     check(verify && JSON.parse(verify.body).expected_generation===1,'verify without the generation from store');
+    // Contract K3: the verify confirms the model K9 names (here none, ''), it never sends a model of its own.
+    check(verify && JSON.parse(verify.body).expected_model==='' && !('model' in JSON.parse(verify.body)),'verify body is not K3 '+verify?.body);
+    const order=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body).action).filter(a=>a!=='list' && a!=='methods' && a!=='consent_text');
+    check(order.slice(0,3).join()==='store,status,verify','the model is not read before the verify: '+order);
     check((await page.evaluate(()=>window.__connected.length))>=1,'nx-agent-connected not sent');
     await shot(page,`wizard-2-${width}${lang?'-'+lang:''}.png`);
     w=await wizard(page);check(w.overflow<=0 && w.bodyOverflow<=0,'horizontal overflow in step 2 '+JSON.stringify(w));
@@ -279,7 +301,7 @@ async function runVault(browser,failures){
   let plan=[];
   const k9=(body,st)=>{
     const next=plan.find(step=>step.action===body.action && !step.used);
-    if(next){next.used=true;return {status:next.status,json:next.json};}
+    if(next){next.used=true;if(next.pass)return happy(body,st);return {status:next.status,json:next.json};}
     if(body.action==='list')return {json:{accounts:st.accounts}};
     return happy(body,st);
   };
@@ -305,10 +327,11 @@ async function runVault(browser,failures){
         .catch(()=>check(false,`store ${status}: no message in words`));
       check((await page.locator('.nx-wizard-k9 input[name=credential]').inputValue())==='',`store ${status}: key field not empty`);
     }
-    // verify refused, then the status during the wait refused.
+    // verify refused, then the status during the wait refused (the first status after store, which reads the model of
+    // the account, is answered; contract K3).
     for(const [action,status,code] of [['verify',424,'vault_unavailable'],['status',423,'vault_locked']]){
       plan=action==='verify' ? [{action:'verify',status,json:{error:code}}] :
-        [{action:'verify',status:200,json:null},{action:'status',status,json:{error:code}}];
+        [{action:'verify',status:200,json:null},{action:'status',pass:true},{action:'status',status,json:{error:code}}];
       if(action==='status'){plan[0].used=true;}
       const before=posts.length;
       await send();
@@ -317,7 +340,7 @@ async function runVault(browser,failures){
         .some(node=>node.textContent.includes(w)),words,{timeout:9000}).then(()=>true).catch(()=>false);
       check(shown,`${action} ${status}: no message in words ${JSON.stringify(await say())}`);
       const asked=posts.slice(before).map(p=>JSON.parse(p.body).action);
-      check(action!=='status' || asked.filter(a=>a==='status').length===1,`${action} ${status}: the wait went on after the refusal ${asked}`);
+      check(action!=='status' || asked.filter(a=>a==='status').length===2,`${action} ${status}: the wait went on after the refusal ${asked}`);
     }
     const withKey=posts.filter(p=>p.body.includes(KEY)).map(p=>JSON.parse(p.body).action);
     check(withKey.length===4 && withKey.every(a=>a==='store'),'the key went into other or repeated requests: '+withKey);
@@ -551,6 +574,8 @@ function rotatingK9(start){
       if(a.state==='verifying')return {status:409,json:{error:'busy'}};
       if(body.expected_generation!==a.generation)return {status:409,json:{error:'conflict'}};
       a.generation++;a.state='key_saved';delete a.reason;
+      // A model with the new key pins it (contract K3); the rotate answer names no model, list and status do.
+      if(body.model)Object.assign(a,modelFields(body.model));
       const answer={account_id:a.account_id,state:'key_saved',key_saved_at:'2026-12-08T06:00:00Z',generation:a.generation};
       st.recorded[body.request_id]=answer;
       if(st.abortNext){st.abortNext=false;return 'abort';}
@@ -559,8 +584,11 @@ function rotatingK9(start){
     if(body.action==='result')return {json:st.recorded[body.request_id] || {state:'unknown'}};
     // Route contract 2: without st.methods the fixture is a broker of contract 1 (400 invalid_request).
     if(body.action==='methods')return st.methods ? {json:{methods:st.methods}} : {status:400,json:{error:'invalid_request'}};
-    if(body.action==='verify'){st.verifyGen.push(body.expected_generation);
-      if(st.verifyAbort){st.verifyAbort=false;return 'abort';}
+    if(body.action==='verify'){st.verifyGen.push(body.expected_generation);st.verifyBodies=[...(st.verifyBodies || []),body];
+      // receiptReady: K9 admitted and finished this verify, only its answer was lost; result names it by request_id.
+      if(st.verifyAbort){st.verifyAbort=false;
+        if(st.receiptReady)st.recorded[body.request_id]={account_id:a.account_id,state:'ready',model:modelOf(a) || null,model_origin:'adapter'};
+        return 'abort';}
       if(body.expected_generation!==a.generation)return {status:409,json:{error:'conflict'}};
       a.state='verifying';const started={json:{account_id:a.account_id,state:'verifying'}};
       return st.holdVerify ? st.holdVerify.then(()=>started) : started;}
@@ -678,14 +706,24 @@ async function runRotate(browser,failures,mutate=null){
   {
     // R7 R6c1 finding 3: after a rotate whose answers carry no metadata, the row keeps its label, its method and
     // so the model choice of that method.
-    const {ctx,page,errors,k9state}=await open(browser,1440,{k9:rotatingK9({...ACC,access_method:'groq_vault_api'}),mutate});
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9({...ACC,access_method:'groq_vault_api'}),mutate});
     try{
       k9state.lean=true;
-      await enterRow(page);await openRotate(page);await send(page);
+      await enterRow(page);await openRotate(page);
+      await page.locator('.nx-wizard-rotate select[name=model]').selectOption('openai/gpt-oss-120b');
+      await page.locator('.nx-wizard-rotate input[name=credential]').focus();await send(page);
+      for(let i=0;i<100 && rot(posts).length<1;i++)await page.waitForTimeout(50);
       await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li .nx-wizard-state')?.textContent==='Overenie zlyhalo',null,{timeout:15000}).catch(()=>{});
+      await page.waitForTimeout(300);
+      // K9's status names no model (lean): the chosen model is not confirmed, so nothing is verified; the row keeps its
+      // label and its method, whose model rule says that the model is not known.
       const row=await page.evaluate(()=>{const li=document.querySelector('.nx-wizard-accounts li');
-        return {state:li?.querySelector('.nx-wizard-state')?.textContent,label:li?.querySelector('bdi')?.textContent,models:li?.querySelectorAll('select option').length || 0};});
-      check(row.state==='Overenie zlyhalo' && row.label===ACC.label && row.models>1,'after a lean rotate the row lost its metadata '+JSON.stringify(row));
+        return {state:li?.querySelector('.nx-wizard-state')?.textContent,label:li?.querySelector('bdi')?.textContent,text:li?.textContent || '',
+          verify:!!li?.querySelector('button[data-act=verify]')};});
+      check(row.state==='Overenie zlyhalo' && row.label===ACC.label && /nemá zvolený model/.test(row.text) && !row.verify,
+        'after a lean rotate the row lost its metadata '+JSON.stringify(row));
+      check(rot(posts)[0]?.model==='openai/gpt-oss-120b' && rot(posts)[0]?.expected_model==='openai/gpt-oss-120b','rotate with a chosen model is not K3 '+JSON.stringify(rot(posts).map(r=>({model:r.model,expected:r.expected_model}))));
+      check(!(k9state.verifyBodies || []).length,'lean rotate: a verify went out without a confirmed model');
       check(!errors.length,'lean rotate: page errors: '+errors.join(' | '));
     }finally{await ctx.close();}
   }
@@ -779,18 +817,56 @@ async function runRotate(browser,failures,mutate=null){
     }finally{await ctx.close();}
   }
   {
-    // R7 after R6c, finding 2: K9 makes the account ready but the answer to verify does not arrive; the list says ready,
-    // so the wizard is connected and says so, without the transport words.
+    // R7 after R6c, finding 2: K9 makes the account ready but the answer to verify does not arrive; the receipt of that
+    // request_id says ready and the list shows the account ready on the same target, so the wizard is connected and says
+    // so, without the transport words.
+    const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
+    try{
+      await enterRow(page);
+      k9state.verifyAbort=true;k9state.receiptReady=true;k9state.accounts[0].state='ready';delete k9state.accounts[0].reason;
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
+      const ok=await connected(page).then(()=>true,()=>false);
+      const v=await rowView(page);
+      check(ok && v.state==='Pripojený' && /Účet je pripojený/.test(v.status) && !/neprišla/.test(v.status),
+        'lost verify answer, receipt and list ready: not connected '+JSON.stringify({ok,...v}));
+      const asked=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body));
+      const sent=asked.find(p=>p.action==='verify'),receipt=asked.find(p=>p.action==='result');
+      check(sent && receipt && receipt.request_id===sent.request_id && asked.filter(p=>p.action==='verify').length===1,
+        'lost verify answer: the receipt is not asked with the request_id of the verify '+JSON.stringify(asked.map(p=>p.action)));
+      check(!errors.length,'lost verify answer, list ready: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // K3 repro (Codex 13. 12.): the answer to verify does not arrive and K9 has no receipt of it; a list that says ready
+    // (an earlier verification) is shown, never taken as this verify: not connected, no second verify.
     const {ctx,page,errors,k9state}=await open(browser,1440,{k9:rotatingK9(ACC),mutate});
     try{
       await enterRow(page);
       k9state.verifyAbort=true;k9state.accounts[0].state='ready';delete k9state.accounts[0].reason;
       await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť znova'}).click();
-      const ok=await connected(page).then(()=>true,()=>false);
+      await page.waitForFunction(()=>/neprišla/.test([...document.querySelectorAll('.nx-wizard-status')].map(n=>n.textContent).join(' ')),null,{timeout:8000}).catch(()=>{});
+      const ok=await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:1500}).then(()=>true,()=>false);
       const v=await rowView(page);
-      check(ok && v.state==='Pripojený' && /Účet je pripojený/.test(v.status) && !/neprišla/.test(v.status),
-        'lost verify answer, list ready: not connected '+JSON.stringify({ok,...v}));
-      check(!errors.length,'lost verify answer, list ready: page errors: '+errors.join(' | '));
+      check(!ok && v.state==='Pripojený' && /neprišla/.test(v.status) && !/Účet je pripojený/.test(v.status),
+        'lost verify answer without a receipt, list ready: connected '+JSON.stringify({ok,...v}));
+      check(k9state.verifyGen.length===1,'lost verify answer without a receipt: verifies '+k9state.verifyGen.length);
+      check(!errors.length,'lost verify answer without a receipt: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  {
+    // M-12 point 4: a refusal (409 stale_model) is final. The list may still say ready from before; the words of the
+    // refusal stay, nothing is connected and no second verify goes out.
+    const {ctx,page,errors,k9state}=await open(browser,1440,{k9:(body,st)=>body.action==='verify' ?
+      (st.verifyGen=[...(st.verifyGen || []),body.expected_generation],{status:409,json:{error:'stale_model'}}) : rotatingK9({...ACC,state:'ready',reason:undefined})(body,st),mutate});
+    try{
+      await enterRow(page);
+      await page.locator('.nx-wizard-accounts li button',{hasText:'Overiť spojenie'}).click();
+      await page.waitForFunction(()=>/Model tohto účtu sa medzitým zmenil/.test([...document.querySelectorAll('.nx-wizard-status')].map(n=>n.textContent).join(' ')),null,{timeout:8000}).catch(()=>{});
+      const ok=await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:1500}).then(()=>true,()=>false);
+      const v=await rowView(page);
+      check(!ok && /Model tohto účtu sa medzitým zmenil/.test(v.status) && k9state.verifyGen.length===1,
+        'stale_model: not said, connected or verified again '+JSON.stringify({ok,...v,verifies:k9state.verifyGen.length}));
+      check(!errors.length,'stale_model: page errors: '+errors.join(' | '));
     }finally{await ctx.close();}
   }
   {
@@ -888,7 +964,11 @@ const rotateMutants=[
   ['a list that did not arrive empties the rows',"if(known){s.k9=true;s.accountsRead=true;s.accounts=list;}","s.accounts=list || [];"],
   ['an incomplete list unlocks the row',"const row=wholeList(list) ? list.find(item=>item.account_id===id) : undefined;","const row=list?.find(item=>item?.account_id===id);"],
   ['a duplicate account in the list is taken',"    if(ids.has(item.account_id))return false;\n",""],
-  ['ready from the list after a lost answer is not connected',"if(known && row?.state==='ready'){","if(known && row?.state==='ready' && !why){"],
+  ['the receipt of a lost verify is not taken',"if(known && target && ended?.state==='ready'","if(false && known && target && ended?.state==='ready'"],
+  ['a list ready without the receipt is taken as this verify',"ended?.state==='ready' && (ended.model ?? '')===target.model && onTarget(row,target)","row?.state==='ready'"],
+  ['a refusal of K9 is said without its model words',"start.code==='stale_model' || start.code==='model_unconfirmed' ? MODEL_CHANGED :",""],
+  ['rotate sends the chosen model without expected_model',"if(picked){data.model=picked;data.expected_model=picked;}\n    secret='';","if(picked){data.model=picked;}\n    secret='';"],
+  ['the model of a rotate is verified without K9 naming it',"(picked && modelOf(fresh)!==picked)","false"],
   ['a second Zistiť stav while one runs',"if(settling.has(item.account_id) || ask.disabled)return;ask.disabled=true;",""],
   ['K9 adapter false ignored',"function adapterOff(id){return s.adapters?.get(id)===false;}","function adapterOff(id){return false;}"],
   ['K9 adapter null taken as missing',"function adapterOff(id){return s.adapters?.get(id)===false;}","function adapterOff(id){return Boolean(s.adapters) && s.adapters.get(id)!==true;}"],
@@ -915,6 +995,13 @@ import k9_broker as b, k9_protocol as wire, k9_console as c
 q=json.load(sys.stdin)
 if q['op']=='text':
     print(json.dumps(b.consent_text()));sys.exit()
+if q['op']=='shape':
+    # The verify of the wizard has exactly the fields the broker takes, with an expected_model it accepts.
+    try:
+        b.shape(dict(q['data']));b.expected_of(q['data']);print(json.dumps({'ok':True}))
+    except wire.Refused as e:
+        print(json.dumps({'code':e.code}))
+    sys.exit()
 d=dict(q['data']);d['actor']='unix:1000:nexus-owner'
 if q['op']=='old':
     lang,text=b.CONSENT_TEXTS['k9-pripojit-2']
@@ -954,6 +1041,8 @@ async function runK9Contract(browser,failures){
       const old=broker({op:'old',data:sent});
       check(old.code==='consent_stale' && old.status===409,'the old wording k9-pripojit-2 is not 409 consent_stale '+JSON.stringify(old));
     }
+    const verifies=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='verify');
+    check(verifies.length===1 && broker({op:'shape',data:verifies[0]}).ok===true,'k9_broker.shape refuses the verify of the wizard '+JSON.stringify(verifies));
     check(!(await secretSeen(page,KEY)),'the key is visible after connecting');
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
@@ -1155,8 +1244,11 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
     const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
     const method=catalogue.providers.groq.methods.find(m=>m.id==='groq_vault_api');
     slots.push(slot('groq','Groq',[method]));
-    const rows=[3,8].map((generation,i)=>({provider:'groq',access_method:method.id,account_id:crypto.randomUUID(),
-      generation,label:'Fixture '+i,state:'ready'}));
+    // Contract K3: an account whose model K9 does not know (Fixture 0) is not verified and names the way to a model; an
+    // account whose model K9 names (Fixture 1, default of the list) shows it and the verify confirms exactly that model.
+    const rows=[[3,null,'adapter'],[8,'openai/gpt-oss-120b','default']].map(([generation,id,origin],i)=>({provider:'groq',access_method:method.id,
+      account_id:crypto.randomUUID(),generation,label:'Fixture '+i,state:'ready',model:null,effective_model:{id,origin,listed:id ? true : null},
+      confirmed_model:null,model_stale:false,model_unconfirmed:true}));
     const k9=(request,state)=>{
       if(request.action==='list' && state.accounts.length===0)state.accounts=structuredClone(rows);
       return happy(request,state);
@@ -1167,16 +1259,20 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
         await start(page);await choose(page,'groq');
         await page.locator('.nx-wizard-ways input[value="key"]').check();
         const calls=action=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action===action);
+        const unknown=page.locator('.nx-wizard-accounts li').filter({hasText:rows[0].label});
+        await unknown.waitFor();
+        assert.match(await unknown.textContent(),/Tento účet nemá zvolený model, preto sa spojenie nedá overiť\./);
+        assert.equal(await unknown.locator('button[data-act=verify]').count(),0);
+        assert.equal(await unknown.locator('select, input[name=model]').count(),0);
         const row=page.locator('.nx-wizard-accounts li').filter({hasText:rows[1].label});
-        assert.deepEqual(await choiceIds(row.getByRole('combobox')),await groqAdapterModels(),'wizard and Groq adapter models differ');
-        await row.getByRole('button',{name:'Overiť spojenie'}).click();
-        assert.equal(calls('verify').length,0);
-        await row.getByRole('combobox').selectOption(method.model_example);
+        assert.equal(await row.locator('.nx-wizard-model bdi').textContent(),'openai/gpt-oss-120b');
+        assert.equal(await row.locator('select, input[name=model]').count(),0);
+        assert.match(await row.textContent(),/Groq môže overenie modelu účtovať na tento účet\./);
         await row.getByRole('button',{name:'Overiť spojenie'}).click();
         await page.waitForFunction(()=>window.__connected?.length===1);
         const [checked]=calls('verify');
-        assert.deepEqual([checked.account_id,checked.expected_generation,checked.model],
-          [rows[1].account_id,8,'openai/gpt-oss-120b']);
+        assert.deepEqual([checked.account_id,checked.expected_generation,checked.expected_model,'model' in checked],
+          [rows[1].account_id,8,'openai/gpt-oss-120b',false]);
         assert.equal(calls('verify').length,1);assert.equal(calls('store').length,0);
         const form=page.locator('.nx-wizard-k9 form');
         const key=form.locator('input[name=credential]:not(:disabled)');
@@ -1188,9 +1284,11 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
         await page.waitForFunction(()=>window.__connected?.length===2);
         const [created]=calls('store');
         assert.equal(calls('store').length,1);assert.equal(created.api_consent,true);
-        assert.deepEqual([created.provider,created.access_method,created.model],['groq',method.id,method.model_example]);
+        assert.deepEqual([created.provider,created.access_method,created.model,created.expected_model],['groq',method.id,method.model_example,method.model_example]);
+        const second=calls('verify')[1];
+        assert.deepEqual([second.expected_model,'model' in second],[method.model_example,false]);
         assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
-        console.log('PASS Groq wizard: explicit model, existing account B generation 8, empty selection blocked, billed consent for a new account.');
+        console.log('PASS Groq wizard (K3): unknown model not verified with the way named, known model shown and confirmed by expected_model with generation 8, empty selection blocked, chosen model stored, confirmed and verified.');
       }finally{await ctx.close();}
     }finally{await browser.close();}
     return;
@@ -1267,8 +1365,9 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
         }finally{await ctx.close();}
       }
       for(const [method,provider,bad,good] of [['gemini_vault_api','gemini','models/gemini-x','gemini-test'],['meta_vault_api','meta',null,'muse-ember']]){
-        // An older account of a method with a model rule (K9 does not name its model): verify and a new key both need
-        // the model given explicitly; nothing goes out without it, and the key field is emptied.
+        // An older account of a method with a model rule whose model K9 does not know (contract K3, M-12 point 2): it is
+        // not verified and the row names "Zadať kľúč znova"; the new key needs the model given explicitly, nothing goes
+        // out without it, the key field is emptied, and the chosen model goes as model and expected_model.
         const start={account_id:'acc-syntheticky-'+provider,provider,access_method:method,label:'Starší účet',state:'ready',generation:2,
           key_saved_at:'2026-12-07T19:00:00Z'};
         const {ctx,page,posts,errors}=await open(browser,1440,{k9:rotatingK9(start)});
@@ -1280,13 +1379,9 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
           await page.locator('.nx-wizard-providers button[data-provider="'+provider+'"]').click();
           const row=page.locator('.nx-wizard-accounts li').first();await row.waitFor();
-          assert.match(await row.textContent(),/používajú zvolený model/);
-          const field=row.locator('[name=model]');
-          await row.locator('button[data-act=verify]').click();
-          assert.equal(sent('verify').length,0);assert.equal(await field.evaluate(m=>m===document.activeElement),true);
-          if(bad){await field.fill(bad);await row.locator('button[data-act=verify]').click();assert.equal(sent('verify').length,0);}
-          await give(field,good);await row.locator('button[data-act=verify]').click();
-          await until(()=>sent('verify').length===1);assert.equal(sent('verify')[0].model,good);
+          assert.match(await row.textContent(),/Tento účet nemá zvolený model, preto sa spojenie nedá overiť\. Model zvolíš v kroku „Zadať kľúč znova“, kde treba kľúč vložiť ešte raz\./);
+          assert.equal(await row.locator('button[data-act=verify]').count(),0);assert.equal(await row.locator('[name=model]').count(),0);
+          assert.equal(sent('verify').length,0);
           await page.waitForFunction(()=>document.querySelector('.nx-wizard-accounts li button[data-act=rotate-open]')?.disabled===false,null,{timeout:15000});
           await page.locator('.nx-wizard-accounts li button[data-act=rotate-open]').first().click();
           const form=page.locator('form.nx-wizard-rotate');
@@ -1297,9 +1392,13 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           assert.equal(await rotateModel.evaluate(m=>m===document.activeElement),true);
           if(bad){await rotateModel.fill(bad);await key.fill(KEY);await form.locator('[data-act=rotate]').click();assert.equal(sent('rotate').length,0);}
           await give(rotateModel,good);await key.fill(KEY);await form.locator('[data-act=rotate]').click();
-          await until(()=>sent('rotate').length===1);assert.equal(sent('rotate')[0].model,good);
+          await until(()=>sent('rotate').length===1);assert.equal(sent('rotate')[0].model,good);assert.equal(sent('rotate')[0].expected_model,good);
+          // K9 names the pinned model after the rotate: exactly that model is verified with the new generation.
+          await until(()=>sent('verify').length===1);
+          assert.deepEqual([sent('verify')[0].expected_model,sent('verify')[0].expected_generation,'model' in sent('verify')[0]],[good,3,false]);
+          await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:15000});
           assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
-          console.log('PASS older '+provider+' account without a known model: verify and a new key need the explicit model, nothing sent without it.');
+          console.log('PASS older '+provider+' account without a known model (K3): not verified, the way named; the new key needs the explicit model, sent as model and expected_model, then verified with it.');
         }finally{await ctx.close();}
       }
       const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
