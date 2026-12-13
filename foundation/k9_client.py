@@ -7,12 +7,19 @@ bound to a verified account (state ready, current generation, flow vault_worker_
 import k9_protocol as wire
 
 
-def work(connection_id, generation, model, prompt, socket_path=None):
-    """Returns {'text': str} or {'error': code}. Codes: not_found, conflict (stale generation or connection),
-    busy, vault_locked, vault_unavailable, unavailable, invalid_request and the adapter codes of
+def work(connection_id, generation, model, prompt, *, selection_id, consent_revision, socket_path=None):
+    """Returns {'text': str} or {'error': code}. selection_id is the claimed K9 chat selection, a canonical lowercase
+    UUID, and consent_revision the owner's chat consent revision claimed with it, an int >= 1; anything else is
+    invalid_request and the broker is not called (contract 2001341 point 5a). Codes: not_found, conflict (stale
+    generation or connection), api_not_allowed (the selection or the consent does not admit the call; the provider
+    was not called), busy, vault_locked, vault_unavailable, unavailable, invalid_request and the adapter codes of
     k9_protocol.ADAPTER_ERRORS."""
+    try:
+        wire.chat_call(selection_id, consent_revision)
+    except wire.Refused as exc:
+        return {'error': exc.code}
     message = {'action': 'work', 'connection_id': connection_id, 'generation': generation, 'model': model or '',
-               'prompt': prompt}
+               'prompt': prompt, 'selection_id': selection_id, 'consent_revision': consent_revision}
     try:
         answer = wire.rpc(socket_path or wire.RUN / 'console.sock', message, timeout=wire.TIMEOUT,
                           expect_uid=wire.uid_of(wire.BROKER))

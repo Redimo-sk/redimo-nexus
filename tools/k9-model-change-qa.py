@@ -45,7 +45,7 @@ SHA5 = '282a0a395f0bf58afb883b7a3a2a83695bdf5f2fae08eb8ec275e403c792907c'
 COUNTS = ('zmeny', 'ziadosti', 'suhlasy', 'ucty', 'trezor', 'poskytovatel', 'admit')
 ZERO = dict.fromkeys(COUNTS, 0)
 ADMIT = re.compile(r'k9-broker: admit action=(\w+) account=([0-9a-f-]{36}) model=(\S+) origin=(\w+) catalog=(\S+)'
-                   r'(?: request=([0-9a-f-]{36}))?$')
+                   r'(?: request=([0-9a-f-]{36}))?(?: selection=([0-9a-f-]{36}))?$')
 PREVIEW_KEYS = {'target', 'record', 'revision', 'models', 'selectable', 'model_change', 'changes'}
 APPLY_KEYS = {'request_id', 'target', 'record', 'revision', 'changes'}
 RECORD_KEYS = {'agent_id', 'connection_id', 'generation', 'account_id', 'provider', 'access_method', 'label', 'model',

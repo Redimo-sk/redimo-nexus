@@ -103,6 +103,30 @@ def z1b_standin():
             "NEW.allowed_rule_id)" % methods)
 
 
+CHAT_WORDING = 'k9-chat-qa-1'
+CHAT_TEXT = 'K9 QA: the owner allows the chat over the API key of this agent.'
+
+
+def chat_standin():
+    """The QA stand-in for the chat consent of Z1b in unit 0095 (contract 2001341 point 8 and O1) as K9 assumes it: the
+    consent table and the current wording of every method of the run, until unit 0095 brings them (IF NOT EXISTS keeps
+    theirs). Built at call time from OVERLAY, which the Qwen run replaces."""
+    methods = ' UNION ALL '.join("SELECT '%s' AS method" % method for method, _ in OVERLAY.values())
+    ascii_ = 'CHARACTER SET ascii COLLATE ascii_bin'
+    return ("CREATE TABLE IF NOT EXISTS owner_api_chat_consent (instance_uuid CHAR(36) {a} NOT NULL,"
+            "owner_id BIGINT UNSIGNED NOT NULL,account_id CHAR(36) {a} NOT NULL,provider_key VARCHAR(40) {a} NOT NULL,"
+            "access_method VARCHAR(64) {a} NOT NULL,revision INT UNSIGNED NOT NULL,state ENUM('granted','revoked') "
+            "NOT NULL,consent_version VARCHAR(40) {a} NOT NULL,consent_lang VARCHAR(8) {a} NOT NULL,consent_sha256 "
+            "CHAR(64) {a} NOT NULL,business_purpose_confirmed TINYINT(1) NULL,actor VARCHAR(190) {a} NOT NULL,"
+            "decided_at DATETIME(3) NOT NULL DEFAULT UTC_TIMESTAMP(3),PRIMARY KEY(account_id,revision)) ENGINE=InnoDB; "
+            "CREATE TABLE IF NOT EXISTS api_chat_consent_wording (access_method VARCHAR(64) {a} NOT NULL,"
+            "consent_version VARCHAR(40) {a} NOT NULL,consent_lang VARCHAR(8) {a} NOT NULL,consent_sha256 CHAR(64) {a} "
+            "NOT NULL,consent_text TEXT NOT NULL,valid_from DATETIME(3) NOT NULL,valid_to DATETIME(3) NULL,"
+            "PRIMARY KEY(access_method,consent_version,consent_lang)) ENGINE=InnoDB; ").format(a=ascii_) + (
+            "INSERT IGNORE INTO api_chat_consent_wording SELECT m.method,'%s','sk',SHA2('%s',256),'%s',"
+            "UTC_TIMESTAMP(3) - INTERVAL 1 DAY,NULL FROM (%s) m" % (CHAT_WORDING, CHAT_TEXT, CHAT_TEXT, methods))
+
+
 def sha(value):
     return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
 
@@ -489,7 +513,8 @@ def runtime_dirs():
 
 
 WORK = ('import json, sys\nsys.path.insert(0, sys.argv[1])\nimport k9_client\nd = json.loads(sys.stdin.read())\n'
-        'print(json.dumps(k9_client.work(d["c"], d["g"], d["m"], d["p"])))\n')
+        'print(json.dumps(k9_client.work(d["c"], d["g"], d["m"], d["p"], selection_id=d["s"], '
+        'consent_revision=d["r"])))\n')
 RPC = ('import json, sys\nsys.path.insert(0, sys.argv[1])\nimport k9_protocol as wire\n'
        'try:\n    print(json.dumps(wire.rpc(sys.argv[2], json.loads(sys.stdin.read()), timeout=20)))\n'
        'except wire.Refused as exc:\n    print(json.dumps({"refused": exc.code}))\n')
@@ -788,13 +813,113 @@ class Scenario:
         assert type(revision) is int and revision >= 1, (revision, answer)
         return answer
 
-    def work(self, connection, generation, prompt, model=''):
+    def chat(self, connection, generation, model=''):
+        """The claimed K9 chat selection a work call needs (contract 2001341 point 5a), made directly as the QA stand-in
+        for k9_chat_select and k9_chat_claim: the account's granted consent with the current wording (once), an owner
+        message and a selection in state calling. A connection without a current API place gets an unknown selection;
+        the broker refuses such a call before the gate."""
+        selection = str(uuid.uuid4())
+        if not (isinstance(connection, str) and UUID.fullmatch(connection) and type(generation) is int
+                and generation > 0 and self.sql("SELECT COUNT(*) FROM k9_api_slot_current WHERE connection_id='%s'"
+                                                % connection) == '1'):
+            return selection, 1
+        done = self.local('root', "INSERT IGNORE INTO owner_api_chat_consent(instance_uuid,owner_id,account_id,"
+                 "provider_key,access_method,"
+                 "revision,state,consent_version,consent_lang,consent_sha256,actor) SELECT s.instance_uuid,s.owner_id,"
+                 "s.account_id,s.provider_key,s.access_method,1,'granted',w.consent_version,w.consent_lang,"
+                 "w.consent_sha256,'k9-qa' FROM k9_api_slot_current s JOIN api_chat_consent_wording w ON "
+                 "w.access_method=s.access_method AND w.valid_to IS NULL WHERE s.connection_id='%s'; "
+                 "SET @k9_qa_thread=(SELECT id FROM owner_thread WHERE thread_key='first'); INSERT INTO "
+                 "owner_message(thread_id,request_id,body) VALUES (@k9_qa_thread,'%s','K9 QA chat'); "
+                 "INSERT INTO k9_chat_target(id,message_id,provider_id,agent_id,seat_id,"
+                 "connection_id,connection_generation,account_id,account_generation,method,model,consent_version,"
+                 "consent_revision,state,claimed_at) SELECT '%s',LAST_INSERT_ID(),st.provider_id,s.agent_id,s.seat_id,"
+                 "s.connection_id,%d,s.account_id,s.account_generation,s.access_method,'%s',c.consent_version,c.revision,"
+                 "'calling',UTC_TIMESTAMP(3) FROM k9_api_slot_current s JOIN seat st ON st.id=s.seat_id JOIN "
+                 "owner_api_chat_consent c ON c.account_id=s.account_id AND c.revision=k9_chat_consent_revision("
+                 "s.account_id) WHERE s.connection_id='%s'"
+                 % (connection, selection, selection, generation, model, connection), False)
+        assert done.returncode == 0, 'chat stand-in: ' + done.stderr[-400:]
+        revision = self.sql("SELECT consent_revision FROM k9_chat_target WHERE id='%s'" % selection)
+        return selection, (int(revision) if revision.isdigit() else 1)
+
+    def work(self, connection, generation, prompt, model='', chat=None):
+        selection, revision = chat or self.chat(connection, generation, model)
         result = subprocess.run(['runuser', '-u', 'nexus-console', '--', PYTHON, '-IB', '-c', WORK, str(QA.tree)],
-                                input=json.dumps({'c': connection, 'g': generation, 'm': model, 'p': prompt}),
+                                input=json.dumps({'c': connection, 'g': generation, 'm': model, 'p': prompt,
+                                                  's': selection, 'r': revision}),
                                 capture_output=True, text=True, timeout=400)
         QA.answers.append((result.stdout + result.stderr).encode())
         assert result.returncode == 0, result.stderr[-400:]
         return json.loads(result.stdout)
+
+    def chat_gate(self, connection, generation):
+        """Contract 2001341 point 5a: the broker admits a work call only for a claimed chat selection of exactly this
+        connection and generation with the owner's current chat consent revision and wording, and only once. Every
+        refusal is api_not_allowed before the adapter: the provider is not called and the journal names only the
+        selection and the code. A malformed selection never reaches the broker."""
+        calls = len(self.provider.seen())
+        journal = lambda: (QA.logs / 'broker.log').read_text(encoding='utf-8', errors='replace')
+        account, method = self.sql("SELECT CONCAT(account_id,' ',access_method) FROM k9_api_slot_current "
+                                   "WHERE connection_id='%s'" % connection).split()
+        grant = ("INSERT INTO owner_api_chat_consent(instance_uuid,owner_id,account_id,provider_key,access_method,"
+                 "revision,state,consent_version,consent_lang,consent_sha256,actor) SELECT instance_uuid,owner_id,"
+                 "account_id,provider_key,access_method,revision+1,'%s',consent_version,consent_lang,consent_sha256,"
+                 "'k9-qa' FROM owner_api_chat_consent WHERE account_id='" + account + "' ORDER BY revision DESC LIMIT 1")
+        refused = []
+
+        def refuse(prompt, chat):
+            assert self.work(connection, generation, prompt, chat=chat) == {'error': 'api_not_allowed'}, prompt
+            refused.append(chat[0])
+        # 1. Reserved, not claimed.
+        chat = self.chat(connection, generation)
+        self.sql("UPDATE k9_chat_target SET state='reserved',claimed_at=NULL WHERE id='%s'" % chat[0])
+        refuse('Nevybraný cieľ', chat)
+        # 2. One admission per selection: the first call answers, the same selection again is refused.
+        chat = self.chat(connection, generation)
+        prompt = 'Jeden výber, jedno volanie'
+        assert self.work(connection, generation, prompt, chat=chat) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.sql("SELECT work_admitted_at IS NOT NULL FROM k9_chat_target WHERE id='%s'" % chat[0]) == '1'
+        calls += 1
+        refuse(prompt + ' znova', chat)
+        # 3. Another consent revision than the claimed one.
+        chat = self.chat(connection, generation)
+        refuse('Iná revízia', (chat[0], chat[1] + 1))
+        # 4. A selection of another generation of the connection.
+        chat = self.chat(connection, generation)
+        self.sql("UPDATE k9_chat_target SET connection_generation=connection_generation+1000 WHERE id='%s'" % chat[0])
+        refuse('Iná generácia výberu', chat)
+        # 5. The owner revoked the consent after the claim; a new grant does not revive the old selection.
+        chat = self.chat(connection, generation)
+        self.sql(grant % 'revoked')
+        refuse('Odvolaný súhlas', chat)
+        self.sql(grant % 'granted')
+        refuse('Stará revízia po novom súhlase', chat)
+        # 6. The wording changed after the claim: the consent counts again only after the owner confirms it.
+        chat = self.chat(connection, generation)
+        self.sql("UPDATE api_chat_consent_wording SET valid_to=UTC_TIMESTAMP(3) WHERE access_method='%s' AND "
+                 "valid_to IS NULL; INSERT INTO api_chat_consent_wording VALUES('%s','k9-chat-qa-2','sk',"
+                 "SHA2('K9 QA: new wording',256),'K9 QA: new wording',UTC_TIMESTAMP(3),NULL)" % (method, method))
+        refuse('Zmenené znenie', chat)
+        self.sql("UPDATE api_chat_consent_wording SET valid_to=UTC_TIMESTAMP(3) WHERE access_method='%s' AND "
+                 "consent_version='k9-chat-qa-2'; UPDATE api_chat_consent_wording SET valid_to=NULL WHERE "
+                 "access_method='%s' AND consent_version='%s'" % (method, method, CHAT_WORDING))
+        prompt = 'Po návrate znenia'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        calls += 1
+        # 7. A malformed selection never reaches the broker.
+        works = lambda: sum(' action=work ' in line for line in journal().splitlines())
+        before = works()
+        for bad in (('NOT-A-UUID', 1), (chat[0].upper(), 1), (chat[0], 0), (chat[0], True), (chat[0], '1'),
+                    (chat[0], 2 ** 32)):
+            assert self.work(connection, generation, 'Zlý výber', chat=bad) == {'error': 'invalid_request'}, bad
+        assert works() == before, (works(), before)
+        assert len(self.provider.seen()) == calls, (len(self.provider.seen()), calls)
+        text = journal()
+        for selection in refused:
+            assert 'k9-broker: refuse action=work selection=%s code=api_not_allowed' % selection in text, selection
+        print('PASS chat gate: %d refusals before the adapter (unclaimed, second admission, other revision, other '
+              'generation, revoked, stale wording), malformed selections never reach the broker' % len(refused))
 
     def rpc_as(self, user, path, message):
         result = subprocess.run(['runuser', '-u', user, '--', PYTHON, '-IB', '-c', RPC, str(QA.tree), str(path)],
@@ -880,6 +1005,7 @@ class Scenario:
         # 0095 binds the K9 place of an account only then (2001358, V2 point 1.1), else store leaves it unbound.
         self.local('root', RISK_ACCEPTED)
         self.local('root', z1b_standin())
+        self.local('root', chat_standin())
 
     def route_basics(self):
         """Scenario 9: the route contract and every code a request alone can cause; nothing is stored."""
@@ -1937,6 +2063,7 @@ class Scenario:
         account_a, connection_a, generation_a = self.first_account()
         account_b, connection_b, generation_b = self.second_account(account_a, connection_a, generation_a)
         self.binding(account_a, connection_a, generation_a, account_b, connection_b, generation_b)
+        self.chat_gate(connection_b, generation_b)
         account_c, account_d = self.other_provider()
         connection, generation = self.rotation(account_a, connection_a, account_b, connection_b, generation_b)
         self.refusals(account_a, connection, generation)

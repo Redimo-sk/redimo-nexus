@@ -78,6 +78,17 @@ def identifier(value, code='invalid_request'):
     return value
 
 
+REVISION_MAX = 4294967295   # INT UNSIGNED of the owner's chat consent revision
+
+
+def chat_call(selection_id, consent_revision, code='invalid_request'):
+    """The K9 chat selection of a work call (contract 2001341 point 5a): a canonical lowercase UUID and the owner's
+    chat consent revision claimed with it, an int >= 1 (a bool is not one)."""
+    require(isinstance(selection_id, str) and UUID.fullmatch(selection_id) is not None
+            and type(consent_revision) is int and 1 <= consent_revision <= REVISION_MAX, code)
+    return selection_id, consent_revision
+
+
 def principal(provider):
     return 'nxv-' + provider
 

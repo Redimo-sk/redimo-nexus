@@ -24,6 +24,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'foundation'))
 import k9_broker  # noqa: E402
+import k9_client  # noqa: E402
 import k9_console  # noqa: E402
 import k9_protocol as wire  # noqa: E402
 import k9_runtime  # noqa: E402
@@ -2925,11 +2926,166 @@ class K3Admit(unittest.TestCase):
         with contextlib.redirect_stderr(journal):
             broker.admitted('verify', K3_ACCOUNT, K3_GPT, 'default', broker.methods['groq_vault_api'], K3_REQUEST)
             broker.admitted('work', K3_ACCOUNT, '', 'adapter', broker.methods['qwen_vault_api'])
+            broker.admitted('work', K3_ACCOUNT, '', 'adapter', broker.methods['qwen_vault_api'], selection=CHAT_SELECTION)
         revision = broker.methods['groq_vault_api']['catalog']['revision']
         self.assertEqual(journal.getvalue().splitlines(), [
             'k9-broker: admit action=verify account=%s model=%s origin=default catalog=%s request=%s'
             % (K3_ACCOUNT, K3_GPT, revision, K3_REQUEST),
-            'k9-broker: admit action=work account=%s model=unknown origin=adapter catalog=-' % K3_ACCOUNT])
+            'k9-broker: admit action=work account=%s model=unknown origin=adapter catalog=-' % K3_ACCOUNT,
+            'k9-broker: admit action=work account=%s model=unknown origin=adapter catalog=- selection=%s'
+            % (K3_ACCOUNT, CHAT_SELECTION)])
+
+
+CHAT_SELECTION = str(uuid.UUID(int=0x5e1))
+CHAT_CONNECTION = str(uuid.UUID(int=0xc0))
+
+
+class ChatGate(unittest.TestCase):
+    """Contract 2001341 point 5a: a work call names its claimed chat selection and consent revision; the broker admits it
+    once through k9_chat_work_admit and checks k9_chat_work_gate again at the lease. Every refusal is api_not_allowed
+    before a key is read, and the journal carries only the selection and the code."""
+
+    ROW = {'account_id': str(uuid.UUID(int=0xa1)), 'generation': 2, 'kv_version': 3, 'secret_ref': 'bao:qa',
+           'access_method': 'groq_vault_api', 'provider': 'groq', 'worker': 'nxv-groq', 'connection_id': CHAT_CONNECTION}
+
+    class Cursor:
+        def __init__(self, answer=None, error=None):
+            self.answer, self.error, self.seen = answer, error, []
+
+        def execute(self, sql, args=()):
+            self.seen.append((sql, args))
+            if self.error is not None:
+                raise self.error
+            if sql.startswith('SELECT api_allowed FROM k9_work_api_rule'):
+                self.answer = {'api_allowed': 1}
+
+        def fetchone(self):
+            return self.answer
+
+    class Database:
+        def __init__(self):
+            self.cursors = []
+
+        @contextlib.contextmanager
+        def transaction(self):
+            cur = ChatGate.Cursor()
+            self.cursors.append(cur)
+            yield cur
+
+    def broker(self, gate):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.guard = threading.Condition()
+        broker.leases, broker.tickets, broker.redeemed, broker.gate_refused = {}, {}, set(), set()
+        broker.workers = {1001: 'nxv-groq'}
+        broker.vault, broker.db = mock.Mock(), self.Database()
+        broker.account = lambda cur, account: dict(self.ROW)
+        broker.admit = lambda cur, connection, generation: dict(self.ROW)
+        broker.work_model = lambda row, model: ('m-1', 'adapter', {})
+        broker.admitted = lambda *args, **kwargs: None
+        broker.worker_socket = lambda row: 'worker.sock'
+        broker.worker_uid = lambda row: 1001
+        broker.acquire = lambda *args: None
+        self.released, self.gate = [], []
+        broker.release = lambda ticket=None, **kwargs: self.released.append(ticket) or True
+        broker.chat_gate = lambda cur, *args, admit: self.gate.append((args, admit)) or gate(admit)
+        return broker
+
+    def test_the_selection_of_a_work_call(self):
+        self.assertEqual(wire.chat_call(CHAT_SELECTION, 1), (CHAT_SELECTION, 1))
+        self.assertEqual(wire.chat_call(CHAT_SELECTION, wire.REVISION_MAX), (CHAT_SELECTION, wire.REVISION_MAX))
+        for bad in ((CHAT_SELECTION.upper(), 1), ('x', 1), (None, 1), (1, 1), (CHAT_SELECTION + ' ', 1),
+                    (CHAT_SELECTION, 0), (CHAT_SELECTION, True), (CHAT_SELECTION, '1'), (CHAT_SELECTION, 1.0),
+                    (CHAT_SELECTION, None), (CHAT_SELECTION, wire.REVISION_MAX + 1)):
+            with self.assertRaises(wire.Refused) as caught:
+                wire.chat_call(*bad)
+            self.assertEqual(caught.exception.code, 'invalid_request', bad)
+
+    def test_the_client_sends_the_selection_and_never_a_malformed_one(self):
+        sent = []
+
+        def rpc(path, message, **kwargs):
+            sent.append(message)
+            return {'text': 'ok'}
+        with mock.patch.object(k9_client.wire, 'rpc', rpc), mock.patch.object(k9_client.wire, 'uid_of', lambda name: 0):
+            for selection, revision in ((CHAT_SELECTION.upper(), 1), (CHAT_SELECTION, True), (CHAT_SELECTION, 0),
+                                        ('', 1), (CHAT_SELECTION, '2')):
+                self.assertEqual(k9_client.work(CHAT_CONNECTION, 1, '', 'p', selection_id=selection,
+                                                consent_revision=revision), {'error': 'invalid_request'})
+            self.assertEqual(sent, [])
+            self.assertEqual(k9_client.work(CHAT_CONNECTION, 1, '', 'p', selection_id=CHAT_SELECTION,
+                                            consent_revision=3), {'text': 'ok'})
+            with self.assertRaises(TypeError):
+                k9_client.work(CHAT_CONNECTION, 1, '', 'p')   # both keywords are required, without a default
+        self.assertEqual(sent, [{'action': 'work', 'connection_id': CHAT_CONNECTION, 'generation': 1, 'model': '',
+                                 'prompt': 'p', 'selection_id': CHAT_SELECTION, 'consent_revision': 3}])
+
+    def test_the_broker_refuses_a_work_call_without_its_selection(self):
+        broker = self.broker(lambda admit: True)
+        base = {'action': 'work', 'connection_id': CHAT_CONNECTION, 'generation': 7, 'model': '', 'prompt': 'p'}
+        for extra in ({}, {'selection_id': CHAT_SELECTION}, {'consent_revision': 1},
+                      {'selection_id': CHAT_SELECTION.upper(), 'consent_revision': 1},
+                      {'selection_id': CHAT_SELECTION, 'consent_revision': False}):
+            with self.assertRaises(wire.Refused) as caught:
+                broker.work(dict(base, **extra))
+            self.assertEqual(caught.exception.code, 'invalid_request', extra)
+        self.assertEqual(self.gate, [])
+
+    def test_the_gate_asks_the_database_and_counts_any_refusal_as_no(self):
+        import pymysql
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        cur = self.Cursor({'ok': 1})
+        self.assertTrue(broker.chat_gate(cur, CHAT_SELECTION, CHAT_CONNECTION, 7, 2, admit=True))
+        self.assertEqual(cur.seen, [('CALL k9_chat_work_admit(%s,%s,%s,%s,@k9_chat_ok)',
+                                     (CHAT_SELECTION, CHAT_CONNECTION, 7, 2)), ('SELECT @k9_chat_ok AS ok', ())])
+        cur = self.Cursor({'ok': 1})
+        self.assertTrue(broker.chat_gate(cur, CHAT_SELECTION, CHAT_CONNECTION, 7, 2, admit=False))
+        self.assertEqual(cur.seen, [('SELECT k9_chat_work_gate(%s,%s,%s,%s,1) AS ok',
+                                     (CHAT_SELECTION, CHAT_CONNECTION, 7, 2))])
+        for admit in (True, False):
+            for answer in ({'ok': 0}, {'ok': None}, None):
+                self.assertFalse(broker.chat_gate(self.Cursor(answer), CHAT_SELECTION, CHAT_CONNECTION, 7, 2,
+                                                  admit=admit), (answer, admit))
+            missing = pymysql.err.OperationalError(1305, 'FUNCTION nexus.k9_chat_work_gate does not exist')
+            self.assertFalse(broker.chat_gate(self.Cursor(error=missing), CHAT_SELECTION, CHAT_CONNECTION, 7, 2,
+                                              admit=admit))
+
+    def test_a_refused_admission_calls_no_worker(self):
+        broker = self.broker(lambda admit: False)
+        journal = io.StringIO()
+        with mock.patch.object(k9_broker.wire, 'rpc', side_effect=AssertionError('worker called')), \
+                contextlib.redirect_stderr(journal), self.assertRaises(wire.Refused) as caught:
+            broker.work({'action': 'work', 'connection_id': CHAT_CONNECTION, 'generation': 7, 'model': '',
+                         'prompt': 'K9-CHAT-PROMPT', 'selection_id': CHAT_SELECTION, 'consent_revision': 2})
+        self.assertEqual(caught.exception.code, 'api_not_allowed')
+        self.assertEqual(self.gate, [((CHAT_SELECTION, CHAT_CONNECTION, 7, 2), True)])
+        self.assertEqual(broker.tickets, {})
+        self.assertEqual(journal.getvalue(),
+                         'k9-broker: refuse action=work selection=%s code=api_not_allowed\n' % CHAT_SELECTION)
+
+    def test_the_lease_checks_the_gate_again_and_the_call_ends_as_api_not_allowed(self):
+        broker = self.broker(lambda admit: admit)   # admitted at the work call, refused at the lease
+        journal = io.StringIO()
+
+        def worker(path, message, **kwargs):
+            # The worker asks for its lease; the gate refuses it, so the worker answers with some error of its own.
+            with self.assertRaises(wire.Refused) as caught:
+                broker.reader(1001, {'action': 'lease', 'ticket': message['ticket']})
+            self.assertEqual(caught.exception.code, 'api_not_allowed')
+            return {'error': 'unavailable'}
+        with mock.patch.object(k9_broker.wire, 'rpc', worker), contextlib.redirect_stderr(journal):
+            answer = broker.work({'action': 'work', 'connection_id': CHAT_CONNECTION, 'generation': 7, 'model': '',
+                                  'prompt': 'K9-CHAT-PROMPT', 'selection_id': CHAT_SELECTION, 'consent_revision': 2})
+        self.assertEqual(answer, {'error': 'api_not_allowed'})
+        self.assertEqual(self.gate, [((CHAT_SELECTION, CHAT_CONNECTION, 7, 2), True),
+                                     ((CHAT_SELECTION, CHAT_CONNECTION, 7, 2), False)])
+        self.assertEqual(broker.gate_refused, set())
+        self.assertEqual(broker.tickets, {})
+        broker.vault.versions.assert_not_called()
+        broker.vault.issue.assert_not_called()
+        self.assertEqual(len(self.released), 2)   # the refused lease, then the ticket's end
+        self.assertEqual(journal.getvalue(),
+                         'k9-broker: refuse action=work selection=%s code=api_not_allowed\n' % CHAT_SELECTION)
+        self.assertNotIn('K9-CHAT-PROMPT', journal.getvalue())
 
 
 if __name__ == '__main__':
