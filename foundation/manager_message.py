@@ -492,10 +492,17 @@ def handle(onboarding, payload):
         raise SetupConflict("public_team_brief_required")
     try:
         _require_work_session(result, bridge)
-    except SetupConflict:
-        with store.cursor() as cur:
-            _require_work_session(result, bridge, cur, thread)
-        raise
+    except SetupConflict as refusal:
+        # Only the wording of the refusal is decided here; a store that fails to open keeps the general reason
+        # (R7 kolo 1: an error of the cursor must never replace the refusal).
+        try:
+            with store.cursor() as cur:
+                _require_work_session(result, bridge, cur, thread)
+        except SetupConflict:
+            raise
+        except Exception:
+            raise refusal from None
+        raise refusal
     if action == "preview":
         return {k:v for k,v in result.items() if k not in ("base_decision","route_digest")} if bridge else result
     if result["state"] in ("sent", "uncertain"):

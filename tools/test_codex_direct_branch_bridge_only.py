@@ -79,9 +79,14 @@ class Store:
     def __init__(self):
         self.sql = []
         self.coordination = []  # ids of owner_console_coordination_threads (canonical manager thread)
+        self.broken_after = None  # cursor() raises once this many cursors were opened
+        self.opened = 0
 
     @contextmanager
     def cursor(self):
+        self.opened += 1
+        if self.broken_after is not None and self.opened > self.broken_after:
+            raise OSError("store unavailable")
         yield Cursor(self)
 
     @contextlib.contextmanager
@@ -182,6 +187,15 @@ class WhichConversation(Base):
     def test_no_canonical_thread_keeps_general_reason(self):
         self.store.coordination = []
         self.refused(self.payload("preview"))
+
+    def test_store_failure_keeps_the_refusal(self):
+        # R7 kolo 1: the cursor for the wording fails to open; the refusal stays, never an OSError.
+        self.store.coordination = [3]
+        self.refused(self.payload("preview"), "codex_work_session_other_thread")
+        wording = self.store.opened          # the last cursor of that run is the one for the wording
+        self.store.opened, self.store.broken_after = 0, wording - 1
+        self.refused(self.payload("preview"))
+        self.assertEqual(self.store.opened, wording)
 
     def test_other_conversation_after_reread(self):
         self.store.coordination = [3]
