@@ -68,6 +68,15 @@ class Methods(unittest.TestCase):
         with self.assertRaises(wire.Refused):
             wire.method_for('claude', 'groq_vault_api', table)
 
+    def test_alive_methods_are_one_list(self):
+        """K9 alive (2001386): the broker checks only the places of wire.ALIVE_METHODS, and a runtime with the
+        alive action accepts exactly these methods once both are in one tree."""
+        self.assertTrue(wire.ALIVE_METHODS)
+        self.assertTrue(all(method.endswith('_vault_api') for method in wire.ALIVE_METHODS))
+        runtime = getattr(k9_runtime, 'ALIVE_METHODS', None)
+        if runtime is not None:
+            self.assertEqual(runtime, wire.ALIVE_METHODS)
+
 
 class Policies(unittest.TestCase):
     def setUp(self):

@@ -42,6 +42,12 @@ ERRORS = frozenset(('invalid_request', 'unsupported_method', 'consent_required',
                     'identity_confirm_stale'))
 ADAPTER_ERRORS = frozenset(('provider_rejected_key', 'provider_unreachable', 'model_unavailable',
                             'provider_timeout', 'provider_invalid_output', 'provider_failed'))
+# K9 alive (decision A of 2001367, interface V2 point 4): the methods whose adapter answers the action alive with one
+# GET of the provider's documented model list (no tokens) or, for Qwen (Q1), one capped completion of its cheapest
+# model. The broker checks only places of these methods; the runtime's list is the same. xai_vault_api joins both
+# with its adapter.
+ALIVE_METHODS = frozenset(('deepseek_vault_api', 'cerebras_vault_api', 'groq_vault_api', 'mistral_vault_api',
+                           'kimi_vault_api', 'meta_vault_api', 'gemini_vault_api', 'qwen_vault_api'))
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 ENV = re.compile(r'[A-Z][A-Z0-9_]{0,63}')
 MODEL = re.compile(r'[A-Za-z0-9._:/@-]{1,120}')

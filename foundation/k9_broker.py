@@ -34,6 +34,21 @@ LEASE_SECONDS = 10
 RENEW_QUICK = 3
 PROBE_TIMEOUT = 90
 WORK_TIMEOUT = 330
+# K9 alive (interface 2001367 V2 point 4, decision A of the architect, row 2001386): the place of a ready account
+# with a current active binding and api_allowed=1 is checked every ALIVE_EVERY seconds, half of fresh_seconds
+# (120 s) of unit 0096; not within ALIVE_EVERY after a successful work answer (the work reported itself) and not
+# for ALIVE_QUIET after a no-credit answer of work, until a work or a verify succeeds. ALIVE_REJECTED rejected keys
+# in a row fail the account without a report. At most ALIVE_PARALLEL checks run at once; each waits ALIVE_TIMEOUT
+# for the worker, whose runtime gives the adapter 20 s. A round starts every ALIVE_TICK seconds.
+ALIVE_EVERY = 60
+ALIVE_QUIET = 900
+ALIVE_REJECTED = 2
+ALIVE_PARALLEL = 4
+ALIVE_TIMEOUT = 40
+ALIVE_TICK = 5
+# The adapters' answer for no credit or no quota (402, 429 insufficient_quota or a spending limit). Proposed, not
+# yet in ADAPTER_ERRORS: until the protocol, the adapters and the chat route carry it, no answer has it.
+NO_CREDIT = frozenset(('provider_no_credit',))
 # model_apply (contract K3 v4 point 3): the account fence is awaited at most 30 s and a row lock at most 10 s, together
 # less than the 60 s the console waits, so a change is never written after the console gave its answer up.
 APPLY_FENCE_SECONDS = 30
@@ -163,6 +178,12 @@ GRANT_FIELDS = ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_
 # block, so this read sees the rule as committed also after an earlier consistent read of the same transaction, and a
 # change of the rule waits for this transaction's commit. No change of the isolation level, no new grant.
 API_RULE = 'SELECT api_allowed FROM k9_work_api_rule WHERE connection_id=%s LOCK IN SHARE MODE'
+# The places the alive loop checks (V2 point 4), read without a lock: each check admits its place again.
+ALIVE_PLACES = """SELECT w.connection_id,w.connection_generation,w.account_id FROM k9_work_scope w
+                  JOIN k9_account k ON k.account_id=w.account_id
+                  WHERE w.binding_state='active' AND w.is_current=1 AND w.is_active=1 AND w.access_mode='api'
+                  AND k.state='ready' AND k.generation=w.account_generation AND k.access_method IN (%s)
+                  ORDER BY w.connection_id"""
 
 
 def revision_of(data):
@@ -476,6 +497,10 @@ class Broker:
         self.reported = float('-inf')
         # Whether MariaDB and OpenBao were reconciled since the vault last answered ready (recover, housekeeping).
         self.reconciled = False
+        # K9 alive: per account the monotonic time of its next check and its rejected keys in a row; the
+        # connections whose check runs.
+        self.alive = {}
+        self.alive_running = set()
 
     def fence(self, account):
         return self.fences[uuid.UUID(account).int % len(self.fences)]
@@ -1262,6 +1287,8 @@ class Broker:
         if recorded:
             # V2 point 3.5: a successful probe reports the place's readiness (unit 0096) on its own.
             self.report(account, row['generation'], reply)
+            # A verified key: the next alive check in ALIVE_EVERY, also after a no-credit pause, none rejected.
+            self.alive_next(account, ALIVE_EVERY, rejected=0)
 
     def remove(self, data):
         shape(data)
@@ -1585,8 +1612,14 @@ class Broker:
                 current = self.admit(cur, connection, generation)
             wire.require(all(current[k] == row[k] for k in GRANT_FIELDS), 'conflict')
             self.report(row['account_id'], row['generation'], reply)
+            # The work reported the place: no alive check for ALIVE_EVERY, also after a no-credit pause.
+            self.alive_next(row['account_id'], ALIVE_EVERY)
             return {'text': answer['text']}
         code = answer.get('error')
+        if code in NO_CREDIT:
+            # No credit or no quota: no alive check for ALIVE_QUIET or until a work or a verify succeeds, so the
+            # report goes stale and the place is no longer dispatched (V2 point 4).
+            self.alive_next(row['account_id'], ALIVE_QUIET)
         return {'error': code if code in wire.ERRORS or code in wire.ADAPTER_ERRORS else 'unavailable'}
 
     def balance(self, data):
@@ -1791,6 +1824,117 @@ class Broker:
                 item.append(self.grant_effective(cur, grant, owner))
         return {'revision': hashlib.sha256(json.dumps([release, seq, material]).encode()).hexdigest()}
 
+    # ---- alive (interface 2001367 V2 point 4, row 2001386) ---------------------------------------------------
+    def alive_next(self, account, seconds, rejected=None):
+        """The account's next alive check this many seconds from now; rejected, when given, sets its rejected keys
+        in a row."""
+        with self.guard:
+            state = self.alive.setdefault(account, {'due': 0.0, 'rejected': 0})
+            state['due'] = time.monotonic() + seconds
+            if rejected is not None:
+                state['rejected'] = rejected
+
+    def alive_count(self, account, rejected):
+        """The rejected keys in a row of the account after an alive answer: one more for a rejected key, none after
+        any other answer."""
+        with self.guard:
+            state = self.alive.setdefault(account, {'due': 0.0, 'rejected': 0})
+            state['rejected'] = state['rejected'] + 1 if rejected else 0
+            return state['rejected']
+
+    def alive_loop(self, stop=None):
+        """The broker's alive thread: a round every ALIVE_TICK seconds. A failed round goes to the journal by its kind
+        only and the loop goes on."""
+        while stop is None or not stop.is_set():
+            try:
+                self.alive_round()
+            except Exception as exc:
+                note('alive round', type(exc).__name__)
+            time.sleep(ALIVE_TICK)
+
+    def alive_round(self):
+        """Start the alive checks that are due, at most ALIVE_PARALLEL at once, one per connection. A vault that is
+        not ready is unverified: no check, no report, no change of state (V2 point 3.5). The places are read without
+        a lock; each check admits its place again. Returns the connections whose check started."""
+        methods = sorted(m for m in wire.ALIVE_METHODS if m in self.methods)
+        if not methods or self.vault.state() != 'ready':
+            return []
+        with self.db.transaction() as cur:
+            cur.execute(ALIVE_PLACES % ','.join(['%s'] * len(methods)), methods)
+            places = cur.fetchall()
+        now, started = time.monotonic(), []
+        with self.guard:
+            for place in places:
+                if len(self.alive_running) >= ALIVE_PARALLEL:
+                    break
+                state = self.alive.setdefault(place['account_id'], {'due': 0.0, 'rejected': 0})
+                if place['connection_id'] in self.alive_running or state['due'] > now:
+                    continue
+                state['due'] = now + ALIVE_EVERY
+                self.alive_running.add(place['connection_id'])
+                started.append(place)
+        for place in started:
+            threading.Thread(target=self.alive_one, args=(place['connection_id'], int(place['connection_generation'])),
+                             daemon=True).start()
+        return [place['connection_id'] for place in started]
+
+    def alive_one(self, connection, generation):
+        """One alive check of a place, admitted like a work call (the place, the account and the owner's rule as
+        committed) and leased only with the rule again. The worker's alive answer OK reports the place (unit 0096);
+        provider_rejected_key ALIVE_REJECTED times in a row fails the account without a report; any other answer
+        changes nothing. Never a prompt, a model or an answer text. Returns the outcome (journal, tests)."""
+        account = None
+        try:
+            with self.db.transaction() as cur:
+                row = self.admit(cur, connection, generation)
+                self.api_rule(cur, connection)
+            account = row['account_id']
+            wire.require(row['access_method'] in wire.ALIVE_METHODS, 'unsupported_method')
+            ticket = self.ticket(row, 'alive', connection, generation)
+            try:
+                answer = wire.rpc(self.worker_socket(row), {'action': 'alive', 'ticket': ticket, 'account_id': account,
+                                                            'connection_id': connection, 'model': ''},
+                                  timeout=ALIVE_TIMEOUT, expect_uid=self.worker_uid(row))
+            except wire.Refused as exc:
+                answer = {'error': exc.code}
+            finally:
+                redeemed = self.drop_ticket(ticket)
+            reply = utc_now()
+            if answer == {'text': 'OK'} and redeemed:
+                # A key changed, removed or released between the answer and now reports nothing (as work).
+                with self.db.transaction() as cur:
+                    current = self.admit(cur, connection, generation)
+                wire.require(all(current[k] == row[k] for k in GRANT_FIELDS), 'conflict')
+                self.alive_count(account, False)
+                return 'reported' if self.report(account, row['generation'], reply) else 'not_reported'
+            code = answer.get('error')
+            if self.alive_count(account, code == 'provider_rejected_key') >= ALIVE_REJECTED:
+                return 'failed' if self.alive_fail(row) else 'provider_rejected_key'
+            known = isinstance(code, str) and (code in wire.ERRORS or code in wire.ADAPTER_ERRORS)
+            return code if known else 'unavailable'
+        except wire.Refused as exc:
+            if account is not None:
+                self.alive_count(account, False)
+            return exc.code
+        finally:
+            with self.guard:
+                self.alive_running.discard(connection)
+
+    def alive_fail(self, row):
+        """ALIVE_REJECTED rejected keys in a row (V2 point 4, P4): the account fails with provider_rejected_key and
+        nothing is reported, only while it is still ready with this credential generation and key version. The
+        owner enters the key again or rotates it; a successful verify makes the account ready again."""
+        account = row['account_id']
+        with self.fence(account), self.db.transaction() as cur:
+            cur.execute("""UPDATE k9_account SET state='failed',reason='provider_rejected_key',
+                           state_changed_at=UTC_TIMESTAMP(3) WHERE account_id=%s AND state='ready'
+                           AND generation=%s AND kv_version=%s""", (account, row['generation'], row['kv_version']))
+            changed = cur.rowcount == 1
+        if changed:
+            print('k9-broker: alive account=%s failed reason=provider_rejected_key' % account, file=sys.stderr,
+                  flush=True)
+        return changed
+
     # ---- tickets and leases (readers socket) ---------------------------------------------------------------
     def ticket(self, row, purpose, connection=None, generation=None):
         value = str(uuid.uuid4())
@@ -1886,8 +2030,9 @@ class Broker:
                         self.check_xai_target(cur, account, current['connection_id'])
                 else:
                     admitted = self.admit(cur, entry['connection'], entry['generation'])
-                    if entry['purpose'] == 'work':
-                        # The rule again at the lease: a rule withdrawn after the admission leases no key.
+                    if entry['purpose'] in ('work', 'alive'):
+                        # The rule again at the lease: a rule withdrawn after the admission leases no key, to a
+                        # work call or an alive check.
                         self.api_rule(cur, entry['connection'])
                     wire.require(all(admitted[k] == row[k] for k in GRANT_FIELDS), 'conflict')
             version, versions = self.vault.versions(row['secret_ref'])
@@ -2089,6 +2234,9 @@ def credential(directory):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='k9_broker.py')
     parser.add_argument('--mariadb-socket', default='/run/mysqld/mysqld.sock')
+    # K9 alive runs unless this flag is given. The unit never gives it; the K9 integration does, for the scenarios
+    # that count every reader token, lease and provider call exactly.
+    parser.add_argument('--no-alive', action='store_true')
     args = parser.parse_args(argv)
     directory = os.environ.get('CREDENTIALS_DIRECTORY')
     found = credential(directory) if directory else None
@@ -2103,6 +2251,8 @@ def main(argv=None):
     readers = wire.Server(sockets['readers'], broker.reader, lambda uid: uid in broker.workers)
     threading.Thread(target=readers.serve_forever, daemon=True).start()
     threading.Thread(target=broker.housekeeping, daemon=True).start()
+    if not args.no_alive:
+        threading.Thread(target=broker.alive_loop, daemon=True).start()
     wire.Server(sockets['console'], broker.console, lambda uid: uid == console_uid).serve_forever()
     return 0
 
