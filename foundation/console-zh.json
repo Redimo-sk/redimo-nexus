@@ -879,5 +879,7 @@
   "Spolu {n} správ pre Codexa sa k nemu nedostalo, naposledy": "In total, {n} messages for Codex did not reach it, most recently",
   "V rozhovore ostala uložená. Ktorá to bola, konzola neukazuje. Ak ju má Codex dostať, pošli ju znova ako novú správu.": "It is still saved in the conversation. The console does not show which one. If Codex should get it, send it again as a new message.",
   "V rozhovore ostali uložené. Ktoré to boli, konzola neukazuje. Ak ich má Codex dostať, pošli ich znova ako nové správy.": "They are still saved in the conversation. The console does not show which ones. If Codex should get them, send them again as new messages.",
-  "Beriem na vedomie": "Got it"
+  "Beriem na vedomie": "Got it",
+  "Agent nemá povolenie na prácu cez API.": "The agent is not permitted to work via the API.",
+  "Práca cez API nepovolená": "Work via API not permitted"
 }

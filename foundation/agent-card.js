@@ -20,6 +20,7 @@ const readinessStates={ready:'Pripravený',busy:'Pracuje',offline:'Offline',stal
 const reasons={authentication_unknown:'Prihlásenie účtu nie je overené.',connection_changed:'Pripojenie sa zmenilo, čaká sa na nové overenie.',
   identity_unverified:'Totožnosť agenta nie je overená.',not_measured:'Stav ešte nebol zmeraný.',stale:'Posledné meranie je zastarané.',
   availability_unknown:'Dostupnosť sa nepodarilo zistiť.',quota_exhausted:'Limit je vyčerpaný.',quota_unknown:'Limit sa nepodarilo zistiť.',
+  api_not_allowed:'Agent nemá povolenie na prácu cez API.',
   quota_stale:'Údaj o limite je zastaraný.',no_source:'Základ o tomto agentovi neposiela stav pripojenia.'};
 // A value the base does not confirm today (account, sign-in method, model, client version, node, project binding):
 // said in a word, never guessed from an old sign-in attempt or from the catalogue of possible methods.

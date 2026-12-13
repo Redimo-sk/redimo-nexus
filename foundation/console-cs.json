@@ -886,5 +886,7 @@
   "Spolu {n} správ pre Codexa sa k nemu nedostalo, naposledy": "Celkem {n} zpráv pro Codexe se k němu nedostalo, naposledy",
   "V rozhovore ostala uložená. Ktorá to bola, konzola neukazuje. Ak ju má Codex dostať, pošli ju znova ako novú správu.": "V konverzaci zůstala uložená. Která to byla, konzole neukazuje. Pokud ji má Codex dostat, pošli ji znovu jako novou zprávu.",
   "V rozhovore ostali uložené. Ktoré to boli, konzola neukazuje. Ak ich má Codex dostať, pošli ich znova ako nové správy.": "V konverzaci zůstaly uložené. Které to byly, konzole neukazuje. Pokud je má Codex dostat, pošli je znovu jako nové zprávy.",
-  "Beriem na vedomie": "Beru na vědomí"
+  "Beriem na vedomie": "Beru na vědomí",
+  "Agent nemá povolenie na prácu cez API.": "Agent nemá oprávnění pracovat přes API.",
+  "Práca cez API nepovolená": "Práce přes API nepovolena"
 }

@@ -8,7 +8,7 @@ const states={
 };
 const reasons={...states,identity_unverified:states.unbound,connection_changed:'Pripojenie sa zmenilo',
   authentication_unknown:'Prihlásenie neoverené',availability_unknown:states.unknown,not_measured:'Bez merania',
-  quota_unknown:'Limit neoverený',quota_stale:'Zastarané'};
+  quota_unknown:'Limit neoverený',quota_stale:'Zastarané',api_not_allowed:'Práca cez API nepovolená'};
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
 const freshness={fresh:'Aktuálne',stale:'Zastarané',unknown};
 
