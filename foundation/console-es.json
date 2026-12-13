@@ -839,5 +839,11 @@
   "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "El terminal personal de Antigravity aún no está listo, por eso no se creó el perfil.",
   "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "El inicio de sesión de este perfil no se puede volver a abrir. Pulsa Comprobar estado del perfil. Si muestra que el perfil no ha iniciado sesión, puedes desconectarlo con Desconectar perfil y conectar un nuevo perfil de Google.",
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Otra conexión aún no ha terminado. Termínala con Continuar la conexión pendiente o espera a que caduque (como máximo 15 minutos).",
-  "Pokračovať v rozpracovanom pripojení": "Continuar la conexión pendiente"
+  "Pokračovať v rozpracovanom pripojení": "Continuar la conexión pendiente",
+  "Spolu 1 správa pre Codexa sa k nemu nedostala, naposledy": "In total, 1 message for Codex did not reach it, most recently",
+  "Spolu {n} správy pre Codexa sa k nemu nedostali, naposledy": "In total, {n} messages for Codex did not reach it, most recently",
+  "Spolu {n} správ pre Codexa sa k nemu nedostalo, naposledy": "In total, {n} messages for Codex did not reach it, most recently",
+  "V rozhovore ostala uložená. Ktorá to bola, konzola neukazuje. Ak ju má Codex dostať, pošli ju znova ako novú správu.": "It is still saved in the conversation. The console does not show which one. If Codex should get it, send it again as a new message.",
+  "V rozhovore ostali uložené. Ktoré to boli, konzola neukazuje. Ak ich má Codex dostať, pošli ich znova ako nové správy.": "They are still saved in the conversation. The console does not show which ones. If Codex should get them, send them again as new messages.",
+  "Beriem na vedomie": "Got it"
 }

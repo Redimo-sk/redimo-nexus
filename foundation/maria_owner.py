@@ -211,6 +211,22 @@ def single_codex_effects_available(cur):
     return cur.fetchone() is not None
 
 
+def codex_capture_skips(cur):
+    """2000786: the owner's count of skipped Codex captures (owner_bridge_capture_health of unit 0101).
+
+    Only the total and the last time; the reasons stay technical. None without the unit or without a skip."""
+    cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                   AND TABLE_NAME='owner_bridge_capture_health'""")
+    if cur.fetchone() is None:
+        return None
+    cur.execute("SELECT skipped,last_skipped_at FROM owner_bridge_capture_health")
+    row = cur.fetchone()
+    if not row or not row["skipped"] or row["last_skipped_at"] is None:
+        return None
+    return {"skipped": int(row["skipped"]),
+            "last_skipped_at": row["last_skipped_at"].isoformat(timespec="milliseconds") + "Z"}
+
+
 class OwnerStore:
     def __init__(self, socket):
         import pymysql
@@ -412,12 +428,14 @@ class OwnerStore:
             members = {}
             receipts = {}
             bridged_messages = {}
+            capture_skips = None
             if participants:
                 cur.execute("SELECT thread_id,provider_key,display_name FROM owner_console_thread_members ORDER BY thread_id,provider_key")
                 rows_by_thread = cur.fetchall()
                 eligible = {entry["provider_key"] for entry in rows_by_thread}
                 grok_threads = self.grok_bridge_threads(cur) if "grok" in eligible else set()
                 codex_threads = self.grok_bridge_threads(cur, "codex") if "codex" in eligible else set()
+                capture_skips = codex_capture_skips(cur) if "codex" in eligible else None
                 connected = connected_recipients([slot for slot in slots if slot["provider_key"] in eligible])
                 terminal_id = self.terminal_address(cur, first)[0] if "claude" in eligible else None
                 for entry in rows_by_thread:
@@ -481,6 +499,7 @@ class OwnerStore:
             msg["at"] = msg["at"].isoformat(sep=" ")
         return {"mode":"owner-mariadb","l0_providers":slots,
                 **({"provider_bootstrap":_provider_bootstrap()} if _provider_bootstrap is not None else {}),"first":first,"ai_manager_messages":ai_manager_messages_enabled(),
+                **({"codex_capture_skips":capture_skips} if capture_skips else {}),
                 "kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
                 "item":[{"id":r["id"],"kind":"chat","is_system_coordination":r["id"] in coordination,"name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",

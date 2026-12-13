@@ -18,7 +18,12 @@ const templates = [
     'Na stránke poskytovateľa potvrď kód {code}.', ['code']],
   [/^Odoslať zobrazené zadanie agentovi ([A-Za-z0-9][A-Za-z0-9 .+_-]{0,80})$/,
     'Odoslať zobrazené zadanie agentovi {provider}', ['provider']],
-  [/^([0-9T: .-]+) UTC · pokus (\d+)$/, '{time} UTC · pokus {number}', ['time','number']]
+  [/^([0-9T: .-]+) UTC · pokus (\d+)$/, '{time} UTC · pokus {number}', ['time','number']],
+  // 2000786: the count of skipped Codex captures (Slovak and Czech share the forms 1, 2–4 and 5+).
+  [/^Spolu ([2-4]) správy pre Codexa sa k nemu nedostali, naposledy$/,
+    'Spolu {n} správy pre Codexa sa k nemu nedostali, naposledy', ['n']],
+  [/^Spolu (\d+) správ pre Codexa sa k nemu nedostalo, naposledy$/,
+    'Spolu {n} správ pre Codexa sa k nemu nedostalo, naposledy', ['n']]
 ];
 function translate(text) {
   const key=text.trim();

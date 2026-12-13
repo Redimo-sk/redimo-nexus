@@ -768,6 +768,22 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
     finally{busy=false;previewButton.disabled=false;}
   }
 }
+// 2000786: the notice about owner messages for Codex whose bridge capture was skipped (unit 0101). Texts approved by
+// Konzola after the psychological review (2nd round); the count is a total, the messages themselves are not named.
+const codexSkipStamp=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+function codexSkipNotice(skips,seen){
+  const n=skips?.skipped,at=skips?.last_skipped_at;
+  if(!Number.isSafeInteger(n) || n<1 || typeof at!=='string' || !codexSkipStamp.test(at))return null;
+  const when=new Date(at);
+  if(Number.isNaN(when.getTime()))return null;
+  if(typeof seen==='string' && codexSkipStamp.test(seen) && Date.parse(seen)>=when.getTime())return null;
+  const prefix=n===1?'Spolu 1 správa pre Codexa sa k nemu nedostala, naposledy':
+    n<5?'Spolu '+n+' správy pre Codexa sa k nemu nedostali, naposledy':
+    'Spolu '+n+' správ pre Codexa sa k nemu nedostalo, naposledy';
+  const rest=n===1?'V rozhovore ostala uložená. Ktorá to bola, konzola neukazuje. Ak ju má Codex dostať, pošli ju znova ako novú správu.':
+    'V rozhovore ostali uložené. Ktoré to boli, konzola neukazuje. Ak ich má Codex dostať, pošli ich znova ako nové správy.';
+  return {prefix,rest,at,when};
+}
 // Keep only a per-chat refresh marker while a confirmed save is absent from the view.
 const savedChatRefreshes=new Map();
 function composeChat(form,thread,onSent,openManager=null){
@@ -787,6 +803,9 @@ function composeChat(form,thread,onSent,openManager=null){
     mustReview=false;remember();draftId=null;paintSelection();text.focus();
   });
   const reload=button(review,'Obnoviť stav',refreshMembers);
+  // 2000786: a separate paragraph right below the recipient note; status, so a screen reader does not interrupt typing.
+  const skipNote=add(form,'p');skipNote.className='nx-codex-skip';skipNote.setAttribute('role','status');skipNote.hidden=true;
+  let codexSkips=null,skipKey=null,skipSeen=null,skipShown='';
   const row=add(form,'div');row.className='nx-compose-row';
   const text=add(row,'textarea');text.id='message-'+uid;text.name='body';
   text.setAttribute('aria-label','Správa');
@@ -866,6 +885,7 @@ function composeChat(form,thread,onSent,openManager=null){
         const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('redimo-nexus/chat-choice/v1\0'+access));
         const scope=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
         storageKey='nx-chat-choice:'+scope+':'+thread;
+        skipKey='nx-codex-skip-seen:'+scope;
       }
     }catch{}
     storageReady=true;
@@ -890,6 +910,29 @@ function composeChat(form,thread,onSent,openManager=null){
     reload.hidden=!rosterUnknown;reset.hidden=rosterUnknown || !stale;
     note.textContent=rosterUnknown?'Zoznam adresátov sa nepodarilo overiť.':
       stale?'Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.':'';
+    paintSkip();
+  }
+  function seenSkip(){
+    if(skipKey)try{const stored=sessionStorage.getItem(skipKey);if(stored)return stored;}catch{}
+    return skipSeen;
+  }
+  // Shown only while Codex is among the chosen recipients; "Beriem na vedomie" hides it until a newer skip.
+  function paintSkip(){
+    const notice=!botChat && db.mode!=='qa' && chosen.has('codex')?codexSkipNotice(codexSkips,seenSkip()):null;
+    const lang=document.documentElement.lang || 'sk';
+    const signature=notice?[notice.prefix,notice.at,lang].join('\0'):'';
+    if(signature===skipShown)return;
+    skipShown=signature;
+    if(!notice){skipNote.hidden=true;skipNote.replaceChildren();return;}
+    const time=document.createElement('time');time.dateTime=notice.at;
+    time.textContent=notice.when.toLocaleString(lang,{dateStyle:'short',timeStyle:'short'});
+    skipNote.replaceChildren(notice.prefix+' ',time,'.',' '+notice.rest+' ');
+    button(skipNote,'Beriem na vedomie',()=>{
+      skipSeen=notice.at;
+      if(skipKey)try{sessionStorage.setItem(skipKey,notice.at);}catch{}
+      paintSkip();text.focus();
+    });
+    skipNote.hidden=false;
   }
   function renderRecipients(){
     const keys=firstConversation && !botChat?nominations:[...members.keys()];
@@ -966,6 +1009,7 @@ function composeChat(form,thread,onSent,openManager=null){
       typeof person.display_name==='string')
       .map(person=>[botChat?recipientKey(person):person[keyField],person]));
     aiOff=state.ai_manager_messages===false;rosterUnknown=false;
+    codexSkips=state.codex_capture_skips ?? null;
     const latest=(state.message || []).reduce((last,row)=>row.thread===thread && Number.isSafeInteger(row.id)
       && row.id>(last?.id || 0) && Array.isArray(row.recipients) && row.recipients.length ? row:last,null);
     if(latest && latest.id>historyId){

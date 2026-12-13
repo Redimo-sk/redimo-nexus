@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Run only via test-manager-bootstrap.sh bridge-capture-history in a disposable Linux namespace."""
+import json
 import os
 from pathlib import Path
 import pwd
@@ -36,6 +37,10 @@ def http(mode, tid, rid, label, *recipients):
             assert str(exc) == "recipient_unavailable", exc
         else:
             raise AssertionError("unavailable recipient accepted")
+        return
+    if mode == "skips":
+        # 2000786: what the owner console receives from /state (only the total and the last time).
+        print(json.dumps(call({}, "/state", "GET").get("codex_capture_skips")))
         return
     if mode in ("read", "delivery"):
         rows = [r for r in call({}, "/state", "GET")["message"] if r["thread"] == int(tid) and r["body"] == label]
@@ -103,6 +108,12 @@ def main(prefix, db):
         with owner_web(path, db, env, fixture_entry=Path(__file__)):
             captures = []
             persisted = {}
+            def skips():
+                return json.loads(subprocess.check_output(
+                    ["runuser", "-u", "nobody", "--", sys.executable, "-B", __file__, "--http", "skips", str(tid), "-", "-"],
+                    env=env, text=True, timeout=30).strip())
+            assert skips() is None, "no skip, no notice data"
+            print("PASS 2000786: /state carries no skip count while nothing was skipped", flush=True)
             def post(case, capture, recipients=("codex", "grok"), skip=None):
                 skipped = int(sql("SELECT COUNT(*) FROM bridge_capture_skip"))
                 rid = str(uuid.uuid4())
@@ -224,6 +235,11 @@ DELIMITER ;""")
             sql("INSERT INTO reviewed_codex_pair_setting SELECT * FROM qa_setting_copy; DROP TABLE qa_setting_copy")
             post("setting-row-restored", current)
             assert owner("SELECT CONCAT_WS(':',skipped,sql_errors,setting_missing) FROM owner_bridge_capture_health") == "6:5:1"
+            shown = skips()
+            last = sql("""SELECT CONCAT(DATE_FORMAT(MAX(occurred_at),'%Y-%m-%dT%H:%i:%s.'),
+                LPAD(FLOOR(MICROSECOND(MAX(occurred_at))/1000),3,'0'),'Z') FROM bridge_capture_skip""")
+            assert shown == {"skipped": 6, "last_skipped_at": last}, (shown, last)
+            print(f"PASS 2000786: /state gives the owner console only the total and the last time {shown}", flush=True)
             sql("""DELIMITER //
 CREATE TRIGGER qa_counter_unavailable BEFORE INSERT ON bridge_capture_skip FOR EACH ROW
 BEGIN UPDATE qa_fault_counter SET n=n+1; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture_counter_unavailable'; END//
