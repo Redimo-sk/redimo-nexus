@@ -412,6 +412,16 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
     final_accounts = _api_accounts(list_accounts) if accounts else {}
     if accounts != final_accounts:
         raise InactiveOwner()
+    # R7 2001247 kolo 1, nález 1: a Grok registration label is shown only if the final snapshot confirms its binding.
+    registrations = {}
+    for key, candidates in delivered.items():
+        if key.provider == 'grok':
+            for c in candidates:
+                ctx = c.get('context') if isinstance(c, dict) else None
+                if isinstance(ctx, dict) and 'registration_account' in ctx:
+                    account = ctx.get('registration_account')
+                    registrations.setdefault(key.connection, set()).add(
+                        (ctx.get('measured_at'), account.get('label') if isinstance(account, dict) else None))
     with store.cursor(read_committed=True) as cur:
         if require_active_owner(cur) != thread or not authorized():
             raise InactiveOwner()
@@ -419,6 +429,10 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
         current_thread, current = _bindings(cur, uid)
         if current_thread != thread or not authorized():
             raise InactiveOwner()
+        confirmed_registrations = {cid for cid, stamps in registrations.items()
+                                   if all(isinstance(at, str) and isinstance(label, str)
+                                          and overview.grok_limits.registration_current(cur, cid, at, label)
+                                          for at, label in stamps)}
     services, selected = [], {}
     for key, candidates in delivered.items():
         row = current.get(key)
@@ -426,6 +440,10 @@ def snapshot(store, uid, onboarding, authorized, *, check_only=False, list_accou
             continue
         valid = []
         for candidate in candidates:
+            if (key.provider == 'grok' and key.connection not in confirmed_registrations and isinstance(candidate, dict)
+                    and isinstance(candidate.get('context'), dict) and 'registration_account' in candidate['context']):
+                candidate = dict(candidate, context={k: v for k, v in candidate['context'].items()
+                                                     if k != 'registration_account'})
             try:
                 service = _validate(key, candidate, row)
                 if service:

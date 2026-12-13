@@ -6,6 +6,7 @@
 spawn() is replaced by the same helper under the test's own uid (setpriv needs root); the helper and a
 synthetic CLI run as real processes, so process ends, the profile lock and the profile path are real.
 """
+import hashlib
 import contextlib
 import dataclasses
 import errno
@@ -78,9 +79,18 @@ if sys.argv[1:] == ["agent", "--no-leader", "stdio"]:
         req = json.loads(line)
         if req["method"] == "initialize":
             result = {"protocolVersion": 1}
+        elif req["method"] == "_x.ai/auth/info" and "auth_info" in scen:
+            note("calls", "auth_info")
+            time.sleep(scen.get("auth_info_sleep", 0))
+            result = scen["auth_info"]
         else:
             time.sleep(scen.get("billing_sleep", 0))
             result = scen["billing"]
+            if "billing_end_in_ms" in scen:  # R7 2001247 n4: the period ends this long after the billing answer
+                from datetime import datetime, timezone
+                result = json.loads(json.dumps(result))
+                result["config"]["currentPeriod"]["end"] = datetime.fromtimestamp(
+                    time.time() + scen["billing_end_in_ms"] / 1000, timezone.utc).isoformat(timespec="milliseconds")
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}) + "\n")
         sys.stdout.flush()
     sys.exit(0)
@@ -635,6 +645,238 @@ class QuotaTest(unittest.TestCase):
         self.fx = Fixture(provider="claude")
         self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "denied"})
         self.assertEqual(self.fx.helpers, [])
+
+
+SUBJECT = "user-7Q2Z-subject"
+EMAIL = "vlastnik-7q2z@example.invalid"
+AUTH_INFO = {"methodId": "cached_token", "principalType": "User", "principalId": SUBJECT, "email": EMAIL}
+
+
+class QuotaDetailTest(unittest.TestCase):
+    """2001247 op "kvota_detail": bound to the current subscription binding; the window is dropped with the binding,
+    only the detail with a refused billing read. The console compares the binding with its own snapshot."""
+    setUp, tearDown, signed_in = QuotaTest.setUp, QuotaTest.tearDown, QuotaTest.signed_in
+    assignment = staticmethod(QuotaTest.assignment)
+
+    def assigned(self, *answers):
+        if not answers:
+            answers = (self.assignment(),)
+        patches = [mock.patch.object(L, "unix_login", return_value="holder"),
+                   mock.patch.object(L.reg, "grok_assignment",
+                                     **({"return_value": answers[0]} if len(answers) == 1 else {"side_effect": list(answers)}))]
+        for one in patches:
+            one.start()
+            self.addCleanup(one.stop)
+        return patches[1]
+
+    def test_detail_reply_carries_binding_and_allowlisted_detail(self):
+        self.signed_in(auth_info=AUTH_INFO)
+        self.assigned()
+        reply = read_json(ask(self.fx, "kvota_detail"))
+        self.assertEqual(set(reply), {"window", "observed_at_ms", "end_ms", "detail", "binding", "profile_generation"})
+        self.assertEqual(reply["binding"], {"connection": CID, "generation": 3, "owner": 2, "project": 4, "thread": 5,
+                                            "agent": 6, "mode": "subscription",
+                                            "holder": hashlib.sha256(b"nexus-holder/holder-grok").hexdigest()})
+        self.assertEqual(reply["profile_generation"], 0)
+        self.assertEqual(reply["window"]["used_pct"], 12.3)
+        detail = reply["detail"]
+        self.assertEqual(set(detail), {"plan", "start_ms", "end_ms", "cycle", "monthlyLimit", "used", "on_demand_enabled",
+                                       "registration"})
+        self.assertEqual((detail["plan"], detail["cycle"], detail["monthlyLimit"], detail["used"]),
+                         ("SuperGrok", "monthly", 1000, 123))
+        self.assertIs(detail["on_demand_enabled"], False)
+        self.assertEqual(detail["registration"], {"subject": SUBJECT, "email": EMAIL})
+        self.assertEqual(detail["end_ms"], reply["end_ms"])
+        self.assertNotIn("ucet-7Q2Z", json.dumps(reply))
+        self.assertEqual(self.fx.lines("calls"), ["models", "agent", "auth_info"])  # one ACP process, billing first
+        self.assertEqual(L.reg.grok_assignment.call_count, 2)  # before and after the measurement
+        self.assertLessEqual(len(json.dumps(reply)) + 1, L.QUOTA_REPLY_LIMIT)
+        log = self.out.getvalue()
+        self.assertIn('"op":"kvota_detail"', log)
+        self.assertIn('"result":"ok"', log)
+        for secret in (SUBJECT, EMAIL, "SuperGrok", "ucet-7Q2Z"):
+            self.assertNotIn(secret, log)
+            self.assertNotIn(secret.encode(), self.fx.journal())
+        # R7 2001247: the registration leaves only in the reply; no file of the holder tree (profile, owner state,
+        # helper journal, CLI notes) holds it. scenario.json is the input of the synthetic CLI itself.
+        for path in self.fx.dir.rglob("*"):
+            if path.is_file() and not path.is_symlink() and path.name != "scenario.json":
+                data = path.read_bytes()
+                for secret in (SUBJECT, EMAIL):
+                    self.assertNotIn(secret.encode(), data, str(path))
+        self.assertTrue(gone(self.fx.cli_pids()[0]))
+
+    def test_binding_change_or_revocation_during_measurement_drops_the_window(self):
+        self.signed_in(auth_info=AUTH_INFO)
+        for after in (self.assignment(generation=4), None, self.assignment(mode="api"),
+                      self.assignment(connection="aaaaaaaa-bbbb-4ccc-8ddd-000000000076"), OSError("fixture")):
+            with self.subTest(after=after):
+                with mock.patch.object(L, "unix_login", return_value="holder"), \
+                        mock.patch.object(L.reg, "grok_assignment", side_effect=[self.assignment(), after]):
+                    self.assertEqual(read_json(ask(self.fx, "kvota_detail")), {"error": "neplatne_spojenie"})
+        self.assertEqual(self.fx.lines("calls").count("agent"), 5)
+
+    def test_without_a_current_subscription_binding_nothing_is_measured(self):
+        self.signed_in()
+        for before in (None, self.assignment(mode="api"), self.assignment(connection="aaaaaaaa-bbbb-4ccc-8ddd-000000000076"),
+                       self.assignment(generation=0), OSError("fixture")):
+            with self.subTest(before=before):
+                with mock.patch.object(L, "unix_login", return_value="holder"), \
+                        mock.patch.object(L.reg, "grok_assignment",
+                                          **({"side_effect": before} if isinstance(before, Exception) else {"return_value": before})):
+                    self.assertEqual(read_json(ask(self.fx, "kvota_detail")), {"error": "neplatne_spojenie"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_sign_in_during_measurement_drops_the_window(self):
+        self.signed_in()
+        handler = self.fx.handler
+
+        calls = []
+
+        def answer(*_args):
+            calls.append(1)
+            if len(calls) == 2:  # after the measurement: a sign-in began meanwhile
+                with handler.lock:
+                    handler.attempt["holder"] = handler.attempt.get("holder", 0) + 1
+            return self.assignment()
+        with mock.patch.object(L, "unix_login", return_value="holder"), \
+                mock.patch.object(L.reg, "grok_assignment", side_effect=answer):
+            self.assertEqual(read_json(ask(self.fx, "kvota_detail")), {"error": "nepripravene"})
+
+    def test_unauthenticated_billing_or_refused_identity_keeps_the_window(self):
+        self.signed_in(auth_info=dict(AUTH_INFO, methodId="api_key"))
+        self.assigned()
+        reply = read_json(ask(self.fx, "kvota_detail"))
+        self.assertEqual(reply["window"]["used_pct"], 12.3)
+        self.assertNotIn("registration", reply["detail"])
+        self.fx.scenario(url=URL, billing={"subscription_tier": "SuperGrok"}, auth_info=AUTH_INFO)
+        reply = read_json(ask(self.fx, "kvota_detail"))
+        self.assertEqual(set(reply), {"window", "observed_at_ms", "end_ms", "binding", "profile_generation"})
+        self.assertEqual(self.fx.lines("calls")[-1], "agent")  # the second ACP read no identity without authenticated billing
+
+    def test_foreign_or_unknown_detail_drops_only_the_detail(self):
+        base = {"window": None, "observed_at_ms": 5, "end_ms": None}
+        good = {"plan": "SuperGrok", "used": 1, "registration": {"subject": SUBJECT, "email": EMAIL}}
+        self.assertEqual(L.HolderLogin.quota_reply(dict(base, detail=good), detail=True), dict(base, detail=good))
+        for bad in ({"plan": "someone@example.invalid"}, {"userId": "ucet-7Q2Z"}, {"used": -1}, {"used": True},
+                    {"cycle": "daily"}, {"unified": 1}, {"registration": {"subject": SUBJECT}},
+                    {"registration": {"subject": SUBJECT, "email": "a@b@c"}}, ["plan"], "x"):
+            with self.subTest(bad=bad):
+                self.assertEqual(L.HolderLogin.quota_reply(dict(base, detail=bad), detail=True), base)
+        with self.assertRaises(L.LoginRefused):  # an op without detail never accepts one
+            L.HolderLogin.quota_reply(dict(base, detail=good))
+        codex = {"windows": [], "observed_at": 5}
+        self.assertEqual(L.HolderLogin.quota_reply(codex, "codex", detail=True), codex)
+
+    def test_codex_slot_asks_its_own_binding_and_measures_without_detail(self):
+        self.signed_in()
+        with mock.patch.object(L, "unix_login", return_value="holder"), \
+                mock.patch.object(L.reg, "grok_assignment", return_value=self.assignment()) as assign, \
+                mock.patch.object(self.fx.handler, "holder", return_value="holder"), \
+                mock.patch.object(self.fx.handler, "state", return_value={"stav": "OVERENE", "dovod": "ok"}):
+            self.fx.cfg.grok["holder"]["provider"] = "codex"
+            with mock.patch.object(self.fx.handler, "start", side_effect=OSError("fixture: no codex helper")) as start:
+                self.assertEqual(read_json(ask(self.fx, "kvota_detail")), {"error": "zlyhanie"})
+        self.assertEqual(assign.call_args_list[0], mock.call("holder", "codex"))
+        self.assertEqual(start.call_args[0][1], "kvota")  # the Codex helper op, never Grok's detail
+
+    def test_old_ops_are_unchanged(self):
+        self.signed_in(auth_info=AUTH_INFO)
+        self.assertEqual(set(read_json(ask(self.fx, "kvota"))), {"window", "observed_at_ms", "end_ms"})
+        self.assertNotIn("auth_info", self.fx.lines("calls"))
+
+    # --- R7 2001247 kolo 1 -------------------------------------------------------------------------------------
+    def pinned_context(self, thread=7, **changes):
+        return dict(dict(v=1, session="s", connection=CID, generation=3, owner=2, project=4, thread=thread, agent=6,
+                         mode="subscription"), **changes)
+
+    def test_r7_n2_pinned_holder_bound_only_in_its_project_thread_keeps_the_window(self):
+        """Nález 2: the pinned connection's exact live binding (connection and thread from /etc), no canonical
+        assignment asked; a change or loss of that binding drops the measurement as before."""
+        self.signed_in(auth_info=AUTH_INFO)
+        self.fx.cfg.grok["holder"]["thread"] = 7
+        with mock.patch.object(L, "unix_login", return_value="holder"), \
+                mock.patch.object(L.reg, "grok_assignment", side_effect=AssertionError("canonical asked")), \
+                mock.patch.object(L.reg, "grok_context", side_effect=lambda *a: self.pinned_context()) as context:
+            reply = read_json(ask(self.fx, "kvota_detail"))
+        self.assertNotIn("error", reply)
+        self.assertEqual(reply.get("binding"), {"connection": CID, "generation": 3, "owner": 2, "project": 4, "thread": 7,
+                                            "agent": 6, "mode": "subscription",
+                                            "holder": hashlib.sha256(b"nexus-holder/holder-grok").hexdigest()})
+        self.assertEqual(reply["window"]["used_pct"], 12.3)
+        self.assertEqual(context.call_args_list, [mock.call("holder", CID, 7)] * 2)  # before and after
+        for after in (self.pinned_context(generation=4), self.pinned_context(mode="api"),
+                      L.reg.BindingGone("bridge_unavailable"), OSError("fixture")):
+            with self.subTest(after=after):
+                with mock.patch.object(L, "unix_login", return_value="holder"), \
+                        mock.patch.object(L.reg, "grok_context", side_effect=[self.pinned_context(), after]):
+                    self.assertEqual(read_json(ask(self.fx, "kvota_detail")), {"error": "neplatne_spojenie"})
+        with mock.patch.object(L, "unix_login", return_value="holder"), \
+                mock.patch.object(L.reg, "grok_context", side_effect=L.reg.BindingGone("bridge_unavailable")):
+            calls = self.fx.lines("calls").count("agent")
+            self.assertEqual(read_json(ask(self.fx, "kvota_detail")), {"error": "neplatne_spojenie"})
+            self.assertEqual(self.fx.lines("calls").count("agent"), calls)  # no binding, nothing measured
+
+    def test_r7_n2_codex_slot_of_a_pinned_holder_asks_its_own_context(self):
+        self.signed_in()
+        self.fx.cfg.grok["holder"].update(thread=7, provider="codex")
+        with mock.patch.object(L, "unix_login", return_value="holder"), \
+                mock.patch.object(L.reg, "grok_context", side_effect=lambda *a: self.pinned_context()) as context, \
+                mock.patch.object(self.fx.handler, "holder", return_value="holder"), \
+                mock.patch.object(self.fx.handler, "state", return_value={"stav": "OVERENE", "dovod": "ok"}), \
+                mock.patch.object(self.fx.handler, "start", side_effect=OSError("fixture: no codex helper")):
+            self.assertEqual(read_json(ask(self.fx, "kvota_detail")), {"error": "zlyhanie"})
+        self.assertEqual(context.call_args_list[0], mock.call("holder", CID, 7, "codex"))
+
+    def test_r7_n3_valid_unicode_registration_over_1024_bytes_keeps_window_and_detail(self):
+        """Nález 3: a valid registration whose ASCII helper line exceeds 1 024 B; the worst valid case fits both
+        the helper limit and the console reply limit."""
+        import grok_billing
+        cases = (("\U0001F600" * 60 + "@" + "\U0001F600" * 60, SUBJECT),
+                 ("\U0001F600" * 63 + "@" + "\U0001F600" * 64, "S" + "x" * 127))
+        for index, (email, subject) in enumerate(cases):
+            info = dict(AUTH_INFO, email=email, principalId=subject)
+            self.assertEqual(grok_billing._registration(info), (subject, email))  # valid by the producer's rule
+            with self.subTest(length=len(email)):
+                if index:
+                    self.fx.close()
+                self.signed_in(auth_info=info)
+                self.assigned()
+                reply = read_json(ask(self.fx, "kvota_detail"))
+                self.assertNotIn("error", reply)
+                self.assertEqual(reply["window"]["used_pct"], 12.3)
+                self.assertEqual(reply["detail"]["registration"], {"subject": subject, "email": email})
+                helper = {key: reply[key] for key in ("window", "observed_at_ms", "end_ms", "detail")}
+                line = len(json.dumps(helper, separators=(",", ":"))) + 1
+                self.assertGreater(line, L.HELPER_LIMIT)
+                self.assertLessEqual(line, L.QUOTA_DETAIL_HELPER_LIMIT)
+                self.assertLessEqual(len(json.dumps(reply)) + 1, L.QUOTA_REPLY_LIMIT)
+
+    def test_r7_n3_other_helper_ops_keep_the_1024_byte_limit(self):
+        self.assertEqual(L.HELPER_LIMIT, 1024)
+        r, w = os.pipe()
+        os.write(w, b"{" + b" " * 1100 + b"}\n")
+        os.close(w)
+        child = SimpleNamespace(stdout=os.fdopen(r, "rb"))
+        try:
+            with self.assertRaises(L.LoginRefused) as refused:
+                L.helper_line(child, 5)
+            self.assertEqual(str(refused.exception), "pomocnik_vystup")
+        finally:
+            child.stdout.close()
+
+    def test_r7_n4_identity_timeout_across_the_reset_keeps_the_billing_window(self):
+        """Nález 4: billing answers 500 ms before the reset, the optional identity read (at most 1 s) times out after
+        it; the window and observed_at_ms belong to the billing answer."""
+        self.signed_in(auth_info=AUTH_INFO, auth_info_sleep=2.6, billing_end_in_ms=500)
+        self.assigned()
+        reply = read_json(ask(self.fx, "kvota_detail"))
+        self.assertNotIn("error", reply)
+        self.assertIsNotNone(reply["window"])
+        self.assertEqual(reply["window"]["used_pct"], 12.3)
+        self.assertLess(reply["observed_at_ms"], reply["end_ms"])
+        self.assertNotIn("registration", reply["detail"])  # the identity read itself timed out
+        self.assertEqual(self.fx.lines("calls")[-1], "auth_info")
 
 
 class WorkFlagTest(unittest.TestCase):

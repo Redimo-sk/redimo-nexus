@@ -87,6 +87,8 @@ class FakeLauncher:
                 self.asked.append(req)
                 if req.get("op") in ("kvota", "kvota_plan"):
                     answer = self.quota()
+                elif req.get("op") == "kvota_detail":
+                    answer = {"error": "denied"}  # an older launcher: the console falls back to kvota_plan
                 elif req.get("op") == "stav":
                     answer = {"stav": "OVERENE", "dovod": "fixture"}
                 else:
@@ -303,6 +305,17 @@ def run(prefix):
                           and measured.get("resets_at", "").endswith(".456Z")
                           and measured["scope"]["connection_id"] == cid,
                           "the owner producer projects the selected holder window and exact reset")
+                    with store.cursor() as cur:
+                        cur.execute("SELECT agent_id FROM owner_readiness_scope WHERE BINARY connection_id=BINARY %s"
+                                    " AND access_mode='subscription' LIMIT 1", (cid,))
+                        agent_id = cur.fetchone()["agent_id"]
+                        cur.execute(grok_limits._BINDING_SNAPSHOT, {"cid": cid, "thread": 0, "generation": 0, "owner": 0,
+                                                                    "project": 0, "agent": 0, "holder": "0" * 64})
+                        snap = cur.fetchone()
+                    check(snap is not None and snap["generations"] == 1 and type(snap["generation"]) is int
+                          and snap["owners"] == 1 and snap["agents"] == 1 and snap["agent"] == agent_id
+                          and snap["canonical"] == 0 and snap["live"] == 0,
+                          "2001247: the console role runs its binding snapshot (generation, owner, agent)", snap)
                     context = card.get("context", {})
                     check("registration_account" not in context and "resets" not in context
                           and not any(f["id"].startswith("nexus.billing.") for f in context.get("facts", ())),

@@ -812,6 +812,14 @@
   "sha256": "1e768d0538eb08b7c8b567f9e57407ccab232d644f6af06c5eb5aa771b74c996",
   "rerunnable": true,
   "rollback": "Re-run 0087 holder-bridge-codex.sql (CREATE OR REPLACE): owner_console_thread_members gets its previous definition back with the same columns and rows; readers notice only the larger expansion again. Nothing is removed (No-Delete): no table, row or grant is changed by 0091."
+  },
+  {
+  "id": "0100",
+  "file": "owner-grok-live-binding.sql",
+  "kind": "expand",
+  "sha256": "feab2b02f19859998774eb217cbd82924b39831ae49d3398d317b5a425b76bb9",
+  "rerunnable": true,
+  "rollback": "Forward-only expand. Restore the previous application: the console then confirms the Grok registration detail against the selection, owner and canonical thread only (R7 2001247 finding 1 open again). Nothing is removed (No-Delete): the view owner_grok_live_binding and its SELECT grant to nexus_owner_console stay; the previous application does not read them. No existing table, column, row or grant is changed by this unit."
  }
  ]
 }

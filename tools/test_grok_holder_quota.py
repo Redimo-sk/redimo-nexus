@@ -155,21 +155,25 @@ class QuotaTest(unittest.TestCase):
             self.assertIsNone(console.HolderLogin(str(self.sock)).quota(CID))
 
     def test_holder_quota_other_provider(self):
+        binding = {"connection": CID, "generation": 1, "owner": 1, "project": 1, "thread": 1, "agent": 1,
+                   "mode": "subscription", "holder": "a1" * 32}  # 2001247: op kvota_detail
         self.fake = FakeLauncher(self.sock, (json.dumps({"window": WINDOW, "observed_at_ms": NOW_MS,
-                                                         "end_ms": None}) + "\n").encode())
+                                                         "end_ms": None, "binding": binding,
+                                                         "profile_generation": 0}) + "\n").encode())
         with mock.patch.object(console, "LOGIN_SOCKET", str(self.sock)):
             self.assertIsNone(console.holder_quota("codex", CID))
             self.assertIsNone(console.holder_quota("meta", CID))
             self.assertEqual(self.fake.requests, [])
             self.assertEqual(console.holder_quota("grok", CID), (WINDOW, NOW_MS, None))
-        self.assertEqual([json.loads(r) for r in self.fake.requests], [{"op": "kvota_plan", "connection": CID}])
+        self.assertEqual([json.loads(r) for r in self.fake.requests], [{"op": "kvota_detail", "connection": CID}])
 
     def test_old_launcher_falls_back_to_quota_without_plan(self):
         old = {"window": WINDOW, "observed_at_ms": NOW_MS, "end_ms": None}
         conn = mock.Mock()
-        with mock.patch.object(console, "_ask", side_effect=[(conn, {"error": "denied"}), (conn, old)]) as ask:
+        with mock.patch.object(console, "_ask", side_effect=[(conn, {"error": "denied"}), (conn, {"error": "denied"}),
+                                                             (conn, old)]) as ask:
             self.assertEqual(console.holder_quota("grok", CID), (WINDOW, NOW_MS, None))
-        self.assertEqual([call.args[1] for call in ask.call_args_list], ["kvota_plan", "kvota"])
+        self.assertEqual([call.args[1] for call in ask.call_args_list], ["kvota_detail", "kvota_plan", "kvota"])
         self.assertIsNone(console.holder_plan(CID, NOW_MS))
 
 

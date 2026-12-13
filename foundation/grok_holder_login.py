@@ -43,8 +43,26 @@ RESULT_GRACE_SECONDS = 45
 # The wire shape is proposed and awaits confirmation by Rozhranie 2: every key is kept here, in one place.
 QUOTA_OP = 'kvota'
 QUOTA_PLAN_OP = 'kvota_plan'
+# 2001247 socket v1 (Rozhranie 2, d71ae616): one measurement bound to the holder's durable subscription binding.
+# Only {"error": "denied"} (an older launcher) falls back to kvota_plan and then kvota; every other error ends the read.
+QUOTA_DETAIL_OP = 'kvota_detail'
+QUOTA_DETAIL_LIMIT = 4096  # one reply line including the newline
+DETAIL_BINDING_KEYS = frozenset(('connection', 'generation', 'owner', 'project', 'thread', 'agent', 'mode', 'holder'))
+DETAIL_INTS = ('prepaidBalance', 'onDemandCap', 'onDemandUsed', 'monthlyLimit', 'used')
+DETAIL_IDS = ('generation', 'owner', 'project', 'thread', 'agent')
 _plan_lock = threading.Lock()
-_plan_sample = None
+_plan_sample = None  # (cid, observed_at_ms, detail dict, binding dict or None) of the last Grok read
+_login_epoch = {}  # cid -> count of logins started or verified; a read older than the last one is never stored
+
+
+def _forget_detail(cid):
+    """R7 kolo 1, nález 5: a login for this connection ends its stored detail, and a read that began before it
+    can no longer store it (the registration may belong to the previous sign-in)."""
+    global _plan_sample
+    with _plan_lock:
+        _login_epoch[cid] = _login_epoch.get(cid, 0) + 1
+        if _plan_sample is not None and _plan_sample[0] == cid:
+            _plan_sample = None
 QUOTA_SECONDS = 70
 QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS = 'window', 'observed_at_ms', 'end_ms'
 QUOTA_KEYS = frozenset((QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS))
@@ -90,24 +108,68 @@ def codex_challenge(event):
 CHALLENGES = {'grok': grok_challenge, 'codex': codex_challenge}
 
 
+def checked_detail(raw):
+    """2001247: the allowlisted Grok detail as grok_limits reads it, or None when any key or value is unknown.
+
+    The console filters again what the launcher already filtered. An unknown key drops the whole detail, never the
+    window. registration becomes the (subject, email) pair of grok_billing._registration."""
+    from grok_billing import PLAN_NAMES, _registration
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for key, value in raw.items():
+        if key == 'plan':
+            good = isinstance(value, str) and value in PLAN_NAMES
+        elif key in ('start_ms', 'end_ms'):
+            good = type(value) is int and 0 < value < 253402300800000
+        elif key == 'cycle':
+            good = type(value) is str and value in ('weekly', 'monthly')
+        elif key in DETAIL_INTS:
+            good = type(value) is int and 0 <= value <= 9007199254740991
+        elif key in ('unified', 'on_demand_enabled'):
+            good = type(value) is bool
+        elif key == 'registration':
+            pair = (value.get('subject'), value.get('email')) if isinstance(value, dict) else None
+            good = (pair is not None and set(value) == {'subject', 'email'}
+                    and _registration({'methodId': 'cached_token', 'principalType': 'User',
+                                       'principalId': pair[0], 'email': pair[1]}) == pair)
+            value = pair
+        else:
+            good = False
+        if not good:
+            return None
+        out[key] = value
+    return out
+
+
+def checked_binding(raw, cid):
+    """2001247: the launcher's binding for exactly this connection in subscription mode, else None."""
+    if (not isinstance(raw, dict) or set(raw) != DETAIL_BINDING_KEYS or raw['connection'] != cid
+            or raw['mode'] != 'subscription' or type(raw['holder']) is not str
+            or not re.fullmatch(r'[0-9a-f]{64}', raw['holder'])
+            or not all(type(raw[key]) is int and 0 < raw[key] < 2**64 for key in DETAIL_IDS)):
+        return None
+    return dict(raw)
+
+
 class Unavailable(RuntimeError):
     """A fixed code; mapped to the card's existing error texts."""
 
 
-def _ask(path, op, cid, seconds):
+def _ask(path, op, cid, seconds, limit=1024):
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         conn.settimeout(CONNECT_SECONDS)
         conn.connect(path)
         conn.settimeout(seconds)
         conn.sendall((json.dumps({'op': op, 'connection': cid}) + '\n').encode('ascii'))
-        return conn, _line(conn, first_login=(op == 'login'))
+        return conn, _line(conn, limit, first_login=(op == 'login'))
     except BaseException:
         conn.close()
         raise
 
 
-def _line(conn, *, first_login=False):
+def _line(conn, limit=1024, *, first_login=False):
     data = b''
     while b'\n' not in data:
         # The launcher may send the verdict before the challenge is read.
@@ -116,7 +178,7 @@ def _line(conn, *, first_login=False):
         if not piece:
             raise Unavailable('grok_holder_unavailable')
         data += piece
-        if len(data) > 1024:
+        if len(data) > limit:
             raise Unavailable('grok_holder_unavailable')
     event = json.loads(data.split(b'\n', 1)[0])
     if not isinstance(event, dict):
@@ -254,6 +316,47 @@ class HolderLogin:
             return window, ms, end_ms, subscription_plan({'subscription_tier': event.get('plan')})
         return window, ms, end_ms
 
+    def quota_detail(self, cid):
+        """(window, observed_at_ms, end_ms, detail, binding) of one Grok read, else None. Never raises, logs nothing.
+
+        op kvota_detail first: the reply must carry exactly window, observed_at_ms, end_ms, binding and
+        profile_generation, optionally detail; binding must name this connection in subscription mode. A refused or
+        unknown detail costs only the detail. Only {"error": "denied"} (an older launcher) falls back to quota()
+        with the plan (kvota_plan, then kvota); its binding is None. The caller compares binding with the owner's
+        own snapshot before it shows any of the detail."""
+        if self.provider != 'grok':
+            return None
+        try:
+            conn, event = _ask(self.path, QUOTA_DETAIL_OP, cid, QUOTA_SECONDS, QUOTA_DETAIL_LIMIT)
+            conn.close()
+        except Exception:
+            return None
+        if event == {'error': 'denied'}:
+            sample = self.quota(cid, include_plan=True)
+            if sample is None:
+                return None
+            window, ms, end_ms, plan = sample
+            return window, ms, end_ms, ({'plan': plan} if plan is not None else None), None
+        try:
+            keys = set(event)
+            if not QUOTA_KEYS | {'binding', 'profile_generation'} <= keys <= QUOTA_KEYS | {
+                    'binding', 'profile_generation', 'detail'}:
+                return None
+            window, ms, end_ms = event[QUOTA_WINDOW], event[QUOTA_OBSERVED_MS], event[QUOTA_END_MS]
+            profile = event['profile_generation']
+            if window is not None and not isinstance(window, dict):
+                return None
+            if (type(ms) is not int or ms <= 0 or (end_ms is not None and type(end_ms) is not int)
+                    or type(profile) is not int or profile < 0):
+                return None
+            binding = checked_binding(event['binding'], cid)
+            if binding is None:
+                return None
+            detail = checked_detail(event['detail']) if 'detail' in event else None
+            return window, ms, end_ms, detail or None, binding
+        except Exception:
+            return None
+
     def status(self, owner, cid, generation, *, observed=_UNOBSERVED):
         with self.lock:
             self._expire()
@@ -273,6 +376,8 @@ class HolderLogin:
         return {'ready': verified, 'login_state': login_state, 'holder_verified': verified}
 
     def begin(self, owner, cid, generation, *, observed=_UNOBSERVED, creator=None):
+        if self.provider == 'grok':
+            _forget_detail(cid)
         with self.lock:
             self._expire()
             attempt = self.attempt
@@ -319,6 +424,8 @@ class HolderLogin:
             attempt.result = result
             if result['stav'] == 'OVERENE':
                 self.verified = (attempt.cid, attempt.generation, attempt.id)
+                if self.provider == 'grok':
+                    _forget_detail(attempt.cid)  # a read during the login may carry the previous account
         attempt.close()
 
     @staticmethod
@@ -356,9 +463,41 @@ def _codex_quota(event):
 def holder_plan(cid, measured_ms):
     """Return only the optional plan from the exact observation committed by readiness."""
     with _plan_lock:
-        if _plan_sample is not None and _plan_sample[:2] == (cid, measured_ms):
-            return _plan_sample[2]
+        # A bound sample (kvota_detail) is shown only through holder_detail with the owner's binding check.
+        if _plan_sample is not None and _plan_sample[:2] == (cid, measured_ms) and _plan_sample[3] is None:
+            return (_plan_sample[2] or {}).get('plan')
     return None
+
+
+def holder_binding(cid, measured_ms):
+    """The launcher's binding of exactly this held observation (a copy), else None."""
+    with _plan_lock:
+        sample = _plan_sample
+    if sample is None or sample[:2] != (cid, measured_ms) or sample[3] is None:
+        return None
+    return dict(sample[3])
+
+
+def holder_detail(cid, measured_ms, binding_current):
+    """2001247: a copy of the detail of exactly this committed observation, else None.
+
+    A sample read through kvota_detail is returned only when binding_current(binding) confirms the binding against
+    the owner's snapshot at this moment. A legacy sample (kvota_plan, no binding) yields at most its plan."""
+    with _plan_lock:
+        sample = _plan_sample
+    if sample is None or sample[:2] != (cid, measured_ms) or not sample[2]:
+        return None
+    detail, binding = dict(sample[2]), sample[3]
+    if binding is None:
+        return {'plan': detail['plan']} if 'plan' in detail else None
+    try:
+        current = binding_current(dict(binding)) is True
+    except Exception:
+        current = False
+    with _plan_lock:
+        if _plan_sample is not sample:
+            return None
+    return detail if current else None
 
 
 def holder_quota(provider, cid):
@@ -371,12 +510,14 @@ def holder_quota(provider, cid):
         if provider == 'grok':
             with _plan_lock:
                 _plan_sample = None
-            sample = HolderLogin(LOGIN_SOCKET).quota(cid, include_plan=True)
+                epoch = _login_epoch.get(cid, 0)
+            sample = HolderLogin(LOGIN_SOCKET).quota_detail(cid)
             if sample is not None:
-                window, ms, end_ms, plan = sample
-                if plan is not None:
+                window, ms, end_ms, detail, binding = sample
+                if detail:
                     with _plan_lock:
-                        _plan_sample = (cid, ms, plan)
+                        if _login_epoch.get(cid, 0) == epoch:
+                            _plan_sample = (cid, ms, detail, binding)
                 return window, ms, end_ms
         if provider == 'codex':
             return HolderLogin(CODEX_LOGIN_SOCKET, provider='codex').quota(cid)

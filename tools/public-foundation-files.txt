@@ -558,6 +558,7 @@ install_grokbot.py
 b1-grok-nexus.sql
 b1-grok-measure.sql
 owner-thread-members-lean.sql
+owner-grok-live-binding.sql
 grok_nexus_spustac.py
 grok_nexus_bot.py
 grok_nexus_model.py

@@ -5,8 +5,9 @@ The caller supplies its authorized thread context and the exact selected connect
 Merge a returned service into the current view. None removes a missing selection. On
 database/contract errors discard the previous snapshot. No provider, key or cache I/O.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import re
 from uuid import UUID, uuid5
 
 
@@ -75,7 +76,68 @@ def _milliseconds(utc):
     return (utc - epoch) // timedelta(milliseconds=1)
 
 
-def _v2(service, row, duplicate, include_registration):
+# 2001247: the owner's own snapshot of the holder binding. The project is not visible to the console role; it is
+# fixed by the canonical thread (owner_canonical_project_thread_binding is immutable), so the thread pins it.
+_BINDING_SNAPSHOT = """
+SELECT (SELECT COUNT(DISTINCT g.generation) FROM owner_limits_scope g
+         WHERE g.provider_key='grok' AND BINARY g.connection_id=BINARY %(cid)s) AS generations,
+       (SELECT MIN(g.generation) FROM owner_limits_scope g
+         WHERE g.provider_key='grok' AND BINARY g.connection_id=BINARY %(cid)s) AS generation,
+       (SELECT COUNT(*) FROM risk_console_binding) AS owners,
+       (SELECT MIN(b.owner_id) FROM risk_console_binding b) AS owner,
+       (SELECT COUNT(*) FROM owner_console_coordination_threads c WHERE c.thread_id=%(thread)s) AS canonical,
+       (SELECT COUNT(DISTINCT s.agent_id) FROM owner_readiness_scope s
+          JOIN owner_console_threads t ON t.id=s.thread_id AND t.thread_key='first'
+         WHERE s.provider_key='grok' AND BINARY s.connection_id=BINARY %(cid)s AND s.access_mode='subscription'
+           AND s.access_method='grok_device' AND s.identity_ok=1) AS agents,
+       (SELECT MIN(s.agent_id) FROM owner_readiness_scope s
+          JOIN owner_console_threads t ON t.id=s.thread_id AND t.thread_key='first'
+         WHERE s.provider_key='grok' AND BINARY s.connection_id=BINARY %(cid)s AND s.access_mode='subscription'
+           AND s.access_method='grok_device' AND s.identity_ok=1) AS agent,
+       (SELECT COUNT(*) FROM owner_grok_live_binding l
+         WHERE BINARY l.connection_id=BINARY %(cid)s AND l.generation=%(generation)s AND l.owner_id=%(owner)s
+           AND l.project_id=%(project)s AND l.thread_id=%(thread)s AND l.agent_id=%(agent)s
+           AND l.access_mode='subscription' AND BINARY l.holder_ref=BINARY %(holder)s) AS live
+"""
+_BINDING_KEYS = ('generation', 'owner', 'project', 'thread', 'agent')
+
+
+def _binding_current(cursor, cid):
+    """A check of the launcher's binding against one owner snapshot statement; False without a cursor."""
+    def current(binding):
+        if (cursor is None or binding.get('connection') != cid or binding.get('mode') != 'subscription'
+                or any(type(binding.get(k)) is not int for k in _BINDING_KEYS)
+                or type(binding.get('holder')) is not str or not re.fullmatch(r'[0-9a-f]{64}', binding['holder'])):
+            return False
+        # R7 kolo 1, nález 1: the live holder binding itself (owner_grok_live_binding) for exactly this connection,
+        # generation, owner, project, thread, agent and mode, in the same statement as the selection.
+        cursor.execute(_BINDING_SNAPSHOT, dict({k: binding[k] for k in _BINDING_KEYS}, cid=cid, holder=binding['holder']))
+        snap = cursor.fetchone()
+        return (snap is not None and snap['generations'] == 1 and snap['generation'] == binding['generation']
+                and snap['owners'] == 1 and snap['owner'] == binding['owner'] and snap['canonical'] == 1
+                and snap['agents'] == 1 and snap['agent'] == binding['agent'] and snap['live'] == 1)
+    return current
+
+
+def registration_current(cursor, cid, measured_at, label=None):
+    """R7 kolo 1, nález 1: the final confirmation of a private registration detail in the owner's last snapshot.
+
+    True only when the held sample of exactly this observation still carries a binding that the live snapshot
+    confirms now and the sample was not replaced or forgotten (a new login) during that check (R7 kolo 2, nález 1:
+    the same identity check as holder_detail), and when given, label is the email of that same sample; never
+    raises."""
+    try:
+        stamp = datetime.fromisoformat(measured_at.replace('Z', '+00:00')).astimezone(timezone.utc).replace(tzinfo=None)
+        from grok_holder_login import holder_detail
+        detail = holder_detail(cid, _milliseconds(stamp), _binding_current(cursor, cid))
+        if not isinstance(detail, dict) or 'registration' not in detail:
+            return False
+        return label is None or detail['registration'][1] == label
+    except Exception:
+        return False
+
+
+def _v2(service, row, duplicate, include_registration, cursor=None):
     """Enrich only the matching committed observation. This path does no provider I/O."""
     stamp, now, since, ttl = (row[k] for k in ('measured_at', 'now_utc', 'bound_at', 'fresh_seconds'))
     current = (not duplicate and row['identity_ok'] == 1
@@ -92,9 +154,8 @@ def _v2(service, row, duplicate, include_registration):
     measured_ms = _milliseconds(stamp)
     d = cached_limit_details(cid, measured_ms)
     if d is None:
-        from grok_holder_login import holder_plan
-        plan = holder_plan(cid, measured_ms)
-        d = {'plan': plan} if plan is not None else None
+        from grok_holder_login import holder_detail
+        d = holder_detail(cid, measured_ms, _binding_current(cursor, cid))
     if not d:
         return service
     ref = 'grok.' + cid + '.' + stamp.strftime('%Y%m%dT%H%M%S%f')
@@ -158,10 +219,10 @@ def read_service(cursor, thread_id, connection_id, *, version=1):
     if not valid_id:
         raise ValueError('invalid connection UUID')
     cursor.execute(_QUERY + " AND s.thread_id=%s AND BINARY s.connection_id=BINARY %s", (thread_id, connection_id))
-    return _service(cursor.fetchall(), connection_id, version)
+    return _service(cursor.fetchall(), connection_id, version, cursor=cursor)
 
 
-def _service(rows, connection_id, version, *, include_registration=False):
+def _service(rows, connection_id, version, *, include_registration=False, cursor=None):
     if not rows:
         return None
     methods = {(r['access_mode'], r['access_method']) for r in rows}
@@ -180,7 +241,7 @@ def _service(rows, connection_id, version, *, include_registration=False):
               dict(window_id='service', label='Kvóta služby', status='unknown', reason='ambiguous_profile'))
     output = dict(provider_id='grok', connection_id=connection_id, connection_label=connection_id,
                   service_id=service, service_label=label, access_mode=mode, windows=[window])
-    return _v2(output, rows[0], len(rows) != 1, include_registration) if version == 2 else output
+    return _v2(output, rows[0], len(rows) != 1, include_registration, cursor) if version == 2 else output
 
 def studio_services(cursor, *, include_registration=False):
     """Return only this provider's selected services, from the authorized owner cursor.
@@ -206,7 +267,7 @@ def studio_services(cursor, *, include_registration=False):
         groups.setdefault(cid, []).append(row)
     result = []
     for cid, rows in groups.items():
-        service = _service(rows, cid, 2, include_registration=include_registration)
+        service = _service(rows, cid, 2, include_registration=include_registration, cursor=cursor)
         if service is not None:
             result.append(service)
     return result
