@@ -18,6 +18,14 @@ The stored grant is capped by the original membership, holder, lease and account
 
 The registrar closes its SQL channel on exit, worker/provider termination, a disconnect readable on its idle SQL socket or the local monotonic deadline. The pidfd watcher acts asynchronously. The worker's own disconnect releases its lock immediately in MariaDB. Restarting MariaDB discards the volatile connection map and locks. Neither the provider nor a database agent gets permission to write grant tables.
 
+## Reading a negative observation
+
+During a SQL SECURITY DEFINER call, MariaDB can temporarily report the definer
+in PROCESSLIST.USER even to a different connection. A failed check blocks use
+of the grant. It cannot by itself prove that the original worker exited.
+Check the current binding and the recorded delivery state before taking any
+further action. Never replay a possibly delivered request on this signal.
+
 ## Upgrade and verification
 
 Before activation, close new registrations and drain existing bridge sessions. Apply the registered unit through the schema runner. Its DDL is rerunnable. Trigger errors, lock conflicts and interruptions can reject an authority write because revocation must commit with that write. Do not copy previously issued grants forward. For a database restore, preserve later owner messages and use the project's controlled recovery procedure. No change to a user's password or to general database privileges is required.

@@ -259,6 +259,14 @@ class MemoryLinkTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state, "state.json")).st_mode), 0o600)
         self.assertEqual(bl.CursorStore(self.state, OTHER_SESSION).after_id, "0")
 
+    def test_reply_exact_boundary(self):
+        self.assertEqual(bl.REPLY_MAX, 12000)
+        for size in (11999, 12000):
+            with self.subTest(size=size):
+                text = "x" * (size - 1) + "\u017d"
+                self.assertEqual(bl.fit_reply(text), text)
+        self.assertEqual(bl.fit_reply("x" * 12001), "x" * 11996 + "\n[\u2026]")
+
     def test_long_answer_fits_the_bridge_limit(self):
         self.link(lambda t: "x" * 20000).step()
         r = self.bridge.replies["101"]

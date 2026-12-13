@@ -192,6 +192,10 @@ def registered_stdio(start, provider, worker, *, timeout=10.0, discard_worker_st
     The registrar owns the initial stderr handshake and live grant. The gateway owns
     both original Popen children throughout, including diagnostics and their shutdown.
     No process, registration identity, provider request or message is created here.
+
+    After the handshake, use discard_worker_stderr=True for the registrar to
+    drain worker stderr. Otherwise the caller must drain it while the worker
+    runs to avoid blocking on a full pipe. Use exactly one reader at a time.
     """
     try:
         from local_bridge_registrar import registered

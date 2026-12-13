@@ -148,7 +148,12 @@ def grok_assignment(holder, provider="grok"):
 
 @contextmanager
 def registered(start,provider,worker,*,_socket=DB_SOCKET,discard_worker_stderr=False):
-    """Keep grant valid only inside the original issuer's lifetime and at most five minutes."""
+    """Keep grant valid only inside the original issuer's lifetime and at most five minutes.
+
+    With discard_worker_stderr=True the watcher drains stderr after the handshake.
+    Otherwise the caller must drain it during the grant to avoid a full pipe.
+    Never race the handshake or the watcher with a second reader.
+    """
     if type(start) is not ApprovedStart:
         unavailable()
     if start.provider == "claude" and start.authority == "confirmed-project-lease":
