@@ -246,7 +246,10 @@ k9-api-key-binding.sql
 k9-api-key-vault.md
 k9-consent-text-sha.sql
 k9-methods.json
+k9-model-change.sql
+k9-api-slot.sql
 k9-product.py
+k9-wallet-grant.sql
 k9_broker.py
 k9_client.py
 k9_console.py
@@ -254,6 +257,7 @@ k9_lease_files.py
 k9_protocol.py
 k9_runtime.py
 k9_vault.py
+k9_wallet.py
 kimi_acp.py
 kimi_native.py
 klavir-banka-v1.json

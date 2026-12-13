@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "K9 key delivery for catalogue methods whose flow is vault_worker_api (provider-access.json). env names the variable of the native process; null means one line on stdin. A method without an entry uses fallback_env. An entry whose provider differs from the catalogue disables that method.",
+  "note": "K9 key delivery for catalogue methods whose flow is vault_worker_api (provider-access.json). env names the variable of the native process; null means one line on stdin. A method without an entry uses fallback_env. An entry whose provider differs from the catalogue disables that method. models: the model list of the method (contract K3 v4 point 6): id, label, at most one default true, source (https) and read_at; only IDs documented in the source record and accepted by the adapter. A method without models keeps the release 5 behaviour; a broken list closes the method.",
   "fallback_env": "NEXUS_PROVIDER_API_KEY",
   "methods": {
     "openai_vault_api": {"provider": "codex", "env": "OPENAI_API_KEY"},
@@ -9,9 +9,15 @@
     "qwen_vault_api": {"provider": "qwen", "env": "OPENAI_API_KEY"},
     "xai_vault_api": {"provider": "grok", "env": "XAI_API_KEY"},
     "meta_vault_api": {"provider": "meta", "env": null},
-    "mistral_vault_api": {"provider": "mistral", "env": "MISTRAL_API_KEY"},
+    "mistral_vault_api": {"provider": "mistral", "env": "MISTRAL_API_KEY", "models": [
+      {"id": "mistral-large-4-0", "label": "Mistral Large 4.0 (mistral-large-4-0)", "default": true, "source": "https://docs.mistral.ai/models/mistral-large-4-0", "read_at": "2026-12-09"},
+      {"id": "mistral-large", "label": "mistral-large", "source": "https://docs.mistral.ai/models/mistral-large-4-0", "read_at": "2026-12-09"}
+    ]},
     "deepseek_vault_api": {"provider": "deepseek", "env": "DEEPSEEK_API_KEY"},
-    "groq_vault_api": {"provider": "groq", "env": "GROQ_API_KEY"},
+    "groq_vault_api": {"provider": "groq", "env": "GROQ_API_KEY", "models": [
+      {"id": "openai/gpt-oss-120b", "label": "GPT-OSS 120B (openai/gpt-oss-120b)", "default": true, "source": "https://console.groq.com/docs/models", "read_at": "2026-12-09"},
+      {"id": "llama-3.3-70b-versatile", "label": "Llama 3.3 70B (zmluvný Enterprise)", "source": "https://console.groq.com/docs/models", "read_at": "2026-12-09"}
+    ]},
     "cerebras_vault_api": {"provider": "cerebras", "env": "CEREBRAS_API_KEY"},
     "gemini_vault_api": {"provider": "gemini", "env": "GEMINI_API_KEY"}
   }

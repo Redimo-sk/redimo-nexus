@@ -50,7 +50,12 @@ class Methods(unittest.TestCase):
     def test_only_vault_worker_api_and_descriptors(self):
         with tempfile.TemporaryDirectory() as folder:
             table = fixture_methods(folder)
-        self.assertEqual(table['groq_vault_api'], {'provider': 'groq', 'env': 'GROQ_API_KEY'})
+        self.assertEqual({name: table['groq_vault_api'][name] for name in ('provider', 'env')},
+                         {'provider': 'groq', 'env': 'GROQ_API_KEY'})
+        # K3: every method carries the state of its model list and the sha256 of the k9-methods.json that was read.
+        self.assertEqual(table['groq_vault_api']['catalog']['state'], 'valid')
+        self.assertEqual(table['anthropic_vault_api']['catalog'], {'state': 'missing', 'revision': None})
+        self.assertEqual(table['groq_vault_api']['source'], hashlib.sha256(wire.DESCRIPTORS.read_bytes()).hexdigest())
         self.assertEqual(table['anthropic_vault_api']['env'], 'ANTHROPIC_API_KEY')
         self.assertEqual(table['openai_vault_api']['env'], 'OPENAI_API_KEY')
         self.assertIsNone(table['meta_vault_api']['env'])
@@ -428,7 +433,8 @@ class ConsentCursor:
                                     'worker': worker, 'secret_ref': ref, 'label': label, 'model': model,
                                     'state': 'storing', 'generation': 1, 'kv_version': 0, 'reason': None,
                                     'key_saved_at': None, 'state_changed_at': self.NOW, 'access_granted_at': None,
-                                    'verified_at': None}
+                                    'verified_at': None, 'model_revision': 1, 'confirmed_model': None,
+                                    'confirmed_origin': None, 'confirmed_source': None}
         elif text.startswith('INSERT INTO k9_consent'):
             assert all(row['request_id'] != args[0] for row in db.consents), 'a second consent row for one request_id'
             db.consents.append(dict(zip(self.CONSENT_NAMES, args)))
@@ -436,17 +442,22 @@ class ConsentCursor:
                               'SELECT k.*, b.connection_id FROM k9_account')):
             row = db.accounts.get(args[0])
             self.result = [dict(row, connection_id=None)] if row else []
-        elif text.startswith('CALL readiness_personal_transition'):
-            self.result = [{'bound': 0}]
+        elif text in ('SAVEPOINT k9_slot', 'ROLLBACK TO SAVEPOINT k9_slot'):
+            pass
+        elif text.startswith('CALL k9_api_slot_bind'):
+            # The place stays unbound here (the dedicated K9 place has its own database test).
+            self.result = [{'bound': 0, 'agent_id': None, 'connection_id': None, 'connection_generation': None}]
         elif text.startswith("UPDATE k9_account SET state='key_saved'"):
-            version, _, account = args
-            db.accounts[account].update(state='key_saved', kv_version=version, key_saved_at=self.NOW)
+            version, confirmed, origin, source, account = args
+            db.accounts[account].update(state='key_saved', kv_version=version, key_saved_at=self.NOW,
+                                        confirmed_model=confirmed, confirmed_origin=origin, confirmed_source=source)
         elif text.startswith("UPDATE k9_connection SET state='superseded'"):
             pass
         elif text.startswith('UPDATE k9_account SET generation=%s'):
-            generation, version, _, _, account = args
+            generation, version, model, revision, confirmed, origin, source, account = args
             db.accounts[account].update(generation=generation, kv_version=version, state='key_saved',
-                                        key_saved_at=self.NOW)
+                                        key_saved_at=self.NOW, model=model, model_revision=revision,
+                                        confirmed_model=confirmed, confirmed_origin=origin, confirmed_source=source)
         elif text.startswith("UPDATE k9_request SET phase='done'"):
             response, rid = args
             db.requests[rid].update(phase='done', response=response)
@@ -1105,6 +1116,7 @@ class Reconcile(unittest.TestCase):
     def broker(rows, leaves, refuse=()):
         broker = k9_broker.Broker.__new__(k9_broker.Broker)
         broker.db, broker.vault = FakeDatabase(rows), FakeLeaves(leaves, refuse)
+        broker.methods = {}
         broker.fences = [threading.RLock() for _ in range(64)]
         broker.swept = []
         broker.sweep = lambda: broker.swept.append(True)
@@ -1177,7 +1189,7 @@ class Reconcile(unittest.TestCase):
         stamp = datetime.datetime(2026, 12, 8, 10, 0, 0)
         full = dict(row, account_id=account, provider='groq', access_method='groq_vault_api', label='unit',
                     state_changed_at=stamp, key_saved_at=stamp, access_granted_at=stamp, verified_at=stamp,
-                    connection_id=None)
+                    connection_id=None, model=row.get('model'))
         return broker.view(full, None)['state']
 
     def test_reconcile_skips_an_account_the_vault_refuses(self):
@@ -1504,6 +1516,54 @@ class Leases(unittest.TestCase):
         with self.assertRaises(wire.Refused) as caught:
             broker.reader(0, {'action': 'consume', 'ticket': 'None'})
         self.assertEqual(caught.exception.code, 'not_found')
+
+
+class K3Recover(unittest.TestCase):
+    """Contract K3 point 5: a verification cut by a restart ends failed with the model and origin of its admission;
+    one admitted before R6 (nothing kept) ends without them."""
+
+    def test_running_model(self):
+        self.assertEqual(k9_broker.running_model('{"model":"m-1","model_origin":"caller"}'),
+                         {'model': 'm-1', 'model_origin': 'caller'})
+        self.assertEqual(k9_broker.running_model('{"model":null,"model_origin":"adapter"}'),
+                         {'model': None, 'model_origin': 'adapter'})
+        for stored in (None, '', '{', '[]', '{"model":"m"}', '{"model":"m","model_origin":"owner"}'):
+            self.assertEqual(k9_broker.running_model(stored), {}, stored)
+
+    def test_recover_finishes_with_kept_model(self):
+        finished = []
+
+        class Cursor:
+            def execute(self, sql, args=()):
+                text = ' '.join(sql.split())
+                if text.startswith('SELECT request_id,account_id,response FROM k9_request'):
+                    self.result = [{'request_id': 'r-1', 'account_id': 'a-1',
+                                    'response': '{"model":"slow-model","model_origin":"caller"}'},
+                                   {'request_id': 'r-2', 'account_id': 'a-2', 'response': None}]
+                elif text.startswith("UPDATE k9_request SET phase='done'"):
+                    finished.append((args[1], json.loads(args[0])))
+                    self.result = []
+                else:
+                    self.result = []
+
+            def fetchall(self):
+                return self.result
+
+        class Database:
+            @contextlib.contextmanager
+            def transaction(self):
+                yield Cursor()
+
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db, broker.leases, broker.guard = Database(), {}, threading.Lock()
+        broker.vault = mock.Mock(state=mock.Mock(return_value='sealed'))
+        broker.delete_lease_file = lambda ref: True
+        with contextlib.redirect_stderr(io.StringIO()):
+            broker.recover()
+        self.assertEqual(finished, [
+            ('r-1', {'account_id': 'a-1', 'state': 'failed', 'reason': 'provider_unreachable', 'model': 'slow-model',
+                     'model_origin': 'caller'}),
+            ('r-2', {'account_id': 'a-2', 'state': 'failed', 'reason': 'provider_unreachable'})])
 
 
 class Provision(unittest.TestCase):
@@ -1968,6 +2028,884 @@ class Readiness(unittest.TestCase):
         self.assertEqual(lines['ExecStartPre'][-1], 'grant-socket')
         self.assertLess(load_admin().WAIT_SECONDS + 5, 90)  # below the default TimeoutStartSec of the unit
         self.assertNotIn('TimeoutStartSec', lines)
+
+
+# ---- K3: model change of an account (contract K3 v4 + D1, 2000930) -------------------------------------------
+K3_ACCOUNT = str(uuid.UUID(int=0xA3))
+K3_CONNECTION = str(uuid.UUID(int=0xC3))
+K3_REQUEST = str(uuid.UUID(int=0xD3))
+K3_GPT, K3_LLAMA = 'openai/gpt-oss-120b', 'llama-3.3-70b-versatile'
+K3_SOURCE = 'https://console.groq.com/docs/models'
+K3_GROQ = [{'id': K3_GPT, 'label': 'GPT-OSS 120B', 'default': True, 'source': K3_SOURCE, 'read_at': '2026-12-09'},
+           {'id': K3_LLAMA, 'label': 'Llama 3.3 70B', 'source': K3_SOURCE, 'read_at': '2026-12-09'}]
+
+
+def k3_item(model, default=False):
+    out = {'id': model, 'label': 'Model ' + model, 'source': 'https://example.test/models', 'read_at': '2026-12-09'}
+    if default:
+        out['default'] = True
+    return out
+
+
+def k3_spec(models=None, provider='groq', env='GROQ_API_KEY'):
+    """A method of the broker's table with this model list (None: the method has no field models)."""
+    state, items, revision = wire.model_list({} if models is None else {'models': models})
+    return {'provider': provider, 'env': env, 'models': items, 'catalog': {'state': state, 'revision': revision},
+            'source': 'f' * 64}
+
+
+def k3_adapter(method):
+    """The adapter this release installs for a method, imported without running it (it acts only under __main__)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('k9_adapter_' + method, wire.HERE / ('k9-adapter-%s.py' % method))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The rule each adapter applies to the model it gets (foundation/k9-adapter-<method>.py).
+K3_ADAPTER_RULES = {
+    'groq_vault_api': lambda module, model: model in module.MODELS,
+    'mistral_vault_api': lambda module, model: module.MODEL.fullmatch(model) is not None,
+}
+
+
+def k3_release_problems(doc, rules=K3_ADAPTER_RULES):
+    """What the release test of the model lists finds in a k9-methods.json document (contract K3 point 6)."""
+    problems = []
+    for method, descriptor in sorted(doc['methods'].items()):
+        state, models, _ = wire.model_list(descriptor)
+        if state == 'missing':
+            continue
+        if state != 'valid':
+            problems.append('%s: the model list is broken' % method)
+        elif method not in rules:
+            problems.append('%s: no adapter rule to check the list against' % method)
+        else:
+            module = k3_adapter(method)
+            problems += ['%s: the adapter refuses %s' % (method, entry['id']) for entry in models
+                         if not rules[method](module, entry['id'])]
+    return problems
+
+
+class K3ModelLists(unittest.TestCase):
+    """Contract K3 point 6: the list of a method is valid, missing (release 5 behaviour) or invalid (the method
+    closes). Every rule on its own."""
+
+    def test_a_valid_list_and_its_revision(self):
+        models = [k3_item('model-a', True), k3_item('model-b')]
+        state, items, revision = wire.model_list({'models': models})
+        self.assertEqual((state, items), ('valid', models))
+        self.assertEqual(revision, hashlib.sha256(wire.canonical(models).encode('utf-8')).hexdigest()[:12])
+        self.assertEqual(wire.model_list({}), ('missing', None, None))
+        self.assertEqual(wire.model_list({'models': [k3_item('model-a')]})[0], 'valid')
+        longest = dict(k3_item('model-a'), id='m' * 120, label='x' * 60, source='https://' + 'a' * 292)
+        self.assertEqual(wire.model_list({'models': [longest]})[0], 'valid')
+
+    def test_every_broken_rule_is_invalid(self):
+        good = k3_item('model-a', True)
+
+        def without(name):
+            return {key: value for key, value in good.items() if key != name}
+        broken = {
+            'empty list': [], 'not a list': {'id': 'model-a'}, 'null': None, 'text': 'model-a',
+            'item not an object': ['model-a'], 'two defaults': [good, k3_item('model-b', True)],
+            'default false': [dict(good, default=False)], 'default 1': [dict(good, default=1)],
+            'duplicate id': [good, k3_item('model-a')], 'id shape': [dict(good, id='model a')],
+            'id empty': [dict(good, id='')], 'id number': [dict(good, id=7)], 'id long': [dict(good, id='m' * 121)],
+            'label empty': [dict(good, label='')], 'label long': [dict(good, label='x' * 61)],
+            'label leading space': [dict(good, label=' Model')], 'label trailing space': [dict(good, label='Model ')],
+            'label control': [dict(good, label='Mo\x07del')], 'label not text': [dict(good, label=5)],
+            'other key': [dict(good, note='x')], 'missing id': [without('id')], 'missing label': [without('label')],
+            'missing source': [without('source')], 'source http': [dict(good, source='http://example.test/m')],
+            'source long': [dict(good, source='https://' + 'a' * 293)],
+            'source space': [dict(good, source='https://a b')], 'missing read_at': [without('read_at')],
+            'read_at no such day': [dict(good, read_at='2026-02-30')], 'read_at shape': [dict(good, read_at='2026-2-3')],
+            'read_at not text': [dict(good, read_at=20261209)],
+        }
+        for rule, models in broken.items():
+            with self.subTest(rule=rule):
+                self.assertEqual(wire.model_list({'models': models}), ('invalid', None, None))
+
+    def test_a_refusal_carries_only_the_fields_of_its_code(self):
+        extra = {'record': {'account_id': K3_ACCOUNT}, 'revision': 2, 'models': [], 'selectable': [],
+                 'secret_ref': 'bao:nexus/data/x'}
+        self.assertEqual(wire.Refused('stale_revision', extra).extra,
+                         {'record': {'account_id': K3_ACCOUNT}, 'revision': 2, 'models': [], 'selectable': []})
+        for code in ('stale_model', 'model_unconfirmed'):
+            self.assertEqual(wire.Refused(code, extra).extra, {'record': {'account_id': K3_ACCOUNT}})
+        self.assertEqual(wire.Refused('conflict', extra).extra, {})
+        unknown = wire.Refused('no_such_code', extra)
+        self.assertEqual((unknown.code, unknown.extra), ('unavailable', {}))
+        for code in ('model_unsupported', 'no_change', 'stale_target', 'stale_revision', 'request_mismatch',
+                     'stale_model', 'model_unconfirmed'):
+            self.assertIn(code, wire.ERRORS)
+
+
+class K3ShippedModelLists(unittest.TestCase):
+    """Contract K3 point 6, release test: every model list of foundation/k9-methods.json keeps every rule and the
+    adapter of its method accepts each listed id. A broken list, a list without an adapter rule or an id the adapter
+    refuses fails the release."""
+
+    @staticmethod
+    def shipped():
+        return json.loads(wire.DESCRIPTORS.read_text(encoding='utf-8'))
+
+    def test_the_shipped_lists(self):
+        doc = self.shipped()
+        self.assertEqual(k3_release_problems(doc), [])
+        self.assertEqual(sorted(m for m, d in doc['methods'].items() if 'models' in d),
+                         ['groq_vault_api', 'mistral_vault_api'])
+        table = wire.load_methods(wire.CATALOGUE, wire.DESCRIPTORS)
+        self.assertEqual([entry['id'] for entry in table['groq_vault_api']['models']], [K3_GPT, K3_LLAMA])
+        self.assertEqual(k9_broker.default_id(table['groq_vault_api']), K3_GPT)
+        self.assertEqual(k9_broker.default_id(table['mistral_vault_api']), 'mistral-large-4-0')
+
+    def test_the_release_test_fails_on_each_problem(self):
+        broken = self.shipped()
+        groq = broken['methods']['groq_vault_api']['models']
+        groq.append(dict(groq[0]))
+        self.assertEqual(k3_release_problems(broken), ['groq_vault_api: the model list is broken'])
+        unchecked = self.shipped()
+        unchecked['methods']['qwen_vault_api']['models'] = [k3_item('qwen-max')]
+        self.assertEqual(k3_release_problems(unchecked), ['qwen_vault_api: no adapter rule to check the list against'])
+        refused = self.shipped()
+        refused['methods']['groq_vault_api']['models'].append(k3_item('gpt-unknown'))
+        self.assertEqual(k3_release_problems(refused), ['groq_vault_api: the adapter refuses gpt-unknown'])
+
+
+class K3ModelRules(unittest.TestCase):
+    """Contract K3 point 5 (selectable) and point 7 steps 2-4 (E, S and the confirmed model) as pure functions."""
+
+    def test_effective_model(self):
+        listed = k3_spec([k3_item('model-d', True), k3_item('model-a')])
+        plain = k3_spec([k3_item('model-a')])
+        for model, spec, want in (('model-a', listed, ('model-a', 'pinned')), ('gone', listed, ('gone', 'pinned')),
+                                  (None, listed, ('model-d', 'default')), (None, plain, ('', 'adapter')),
+                                  (None, k3_spec(None), ('', 'adapter')), ('model-a', k3_spec(None), ('model-a', 'pinned')),
+                                  (None, k3_spec([]), ('', 'adapter'))):
+            self.assertEqual(k9_broker.effective(model, spec), want, (model, spec['catalog']))
+
+    def test_selectable_table(self):
+        m, a, b, d = 'model-m', 'model-a', 'model-b', 'model-d'
+        rows = ((m, [k3_item(m), k3_item(a)], [a]),                     # pinned m, listed: the list without m
+                (m, [k3_item(a), k3_item(b)], [a, b]),                  # pinned m retired: the whole list
+                (m, [k3_item(m)], []),                                  # pinned m, the only item
+                (None, [k3_item(d, True), k3_item(a)], [d, a]),         # null, two or more items: the whole list
+                (None, [k3_item(d, True)], []),                         # null, one default item: nothing to change
+                (None, [k3_item(a)], [a]))                              # null, one item without default
+        for model, models, want in rows:
+            self.assertEqual(k9_broker.selectable(model, k3_spec(models)), want, (model, models))
+        for spec in (k3_spec(None), k3_spec([]), k3_spec('x')):
+            self.assertEqual((k9_broker.selectable(None, spec), k9_broker.selectable(m, spec)), ([], []))
+
+    def test_served_model(self):
+        listed = k3_spec([k3_item('model-d', True), k3_item('model-a')])
+        plain = k3_spec([k3_item('model-a')])
+        missing = k3_spec(None)
+        for chosen, origin, requested, spec, want in (
+                ('model-a', 'pinned', '', listed, ('model-a', 'pinned')),
+                ('model-a', 'pinned', 'model-a', listed, ('model-a', 'pinned')),
+                ('model-d', 'default', '', listed, ('model-d', 'default')),
+                ('model-d', 'default', 'model-d', listed, ('model-d', 'default')),
+                ('', 'adapter', '', plain, ('', 'adapter')),
+                ('', 'adapter', 'model-b', missing, ('model-b', 'caller'))):
+            self.assertEqual(k9_broker.served(chosen, origin, requested, spec), want)
+        for chosen, origin, requested, spec in (('model-a', 'pinned', 'model-b', listed),
+                                                ('model-d', 'default', 'model-a', listed),
+                                                ('', 'adapter', 'model-a', plain),
+                                                ('model-a', 'pinned', 'model-b', missing)):
+            with self.assertRaises(wire.Refused) as caught:
+                k9_broker.served(chosen, origin, requested, spec)
+            self.assertEqual(caught.exception.code, 'conflict')
+
+    def test_confirmed_model(self):
+        check = k9_broker.model_check
+        # with expected_model (store, rotate, verify)
+        self.assertEqual(check('model-a', True, 'model-b', None, False), ('conflict', False))
+        self.assertEqual(check('model-d', False, 'model-b', 'model-d', True), ('stale_model', False))
+        self.assertEqual(check('model-d', False, 'model-d', None, True), (None, True))
+        self.assertEqual(check('', False, '', None, True), (None, True))
+        self.assertEqual(check('model-a', True, 'model-a', 'model-b', False), (None, True))
+        # without it only paid calls of an unpinned account compare
+        self.assertEqual(check('model-d', False, None, None, True), ('model_unconfirmed', False))
+        self.assertEqual(check('model-d', False, None, '', True), ('stale_model', False))
+        self.assertEqual(check('model-d', False, None, 'model-d', True), (None, False))
+        self.assertEqual(check('', False, None, '', True), (None, False))
+        self.assertEqual(check('model-a', True, None, None, True), (None, False))
+        self.assertEqual(check('model-d', False, None, None, False), (None, False))
+
+    def test_expected_model_shape(self):
+        self.assertIsNone(k9_broker.expected_of({}))
+        self.assertEqual(k9_broker.expected_of({'expected_model': ''}), '')
+        self.assertEqual(k9_broker.expected_of({'expected_model': K3_GPT}), K3_GPT)
+        for value in (None, 5, 'model a', 'm' * 121, ['x']):
+            with self.assertRaises(wire.Refused) as caught:
+                k9_broker.expected_of({'expected_model': value})
+            self.assertEqual(caught.exception.code, 'invalid_request')
+        with self.assertRaises(wire.Refused):
+            k9_broker.expected_of({'expected_model': 'model/sk-unit-abcdef12'}, key='sk-unit-abcdef12')
+
+    def test_change_fingerprint_and_target(self):
+        data = {'action': 'model_apply', 'actor': 'unix:1000:owner', 'agent_id': 7, 'connection_id': K3_CONNECTION,
+                'generation': 3, 'expected_revision': 2, 'model': K3_LLAMA, 'request_id': K3_REQUEST}
+        same = k9_broker.change_fingerprint(data)
+        self.assertEqual(k9_broker.change_fingerprint(dict(data, request_id=str(uuid.uuid4()))), same)
+        for name, value in (('actor', 'unix:1001:other'), ('agent_id', 8), ('connection_id', str(uuid.uuid4())),
+                            ('generation', 4), ('expected_revision', 3), ('model', K3_GPT)):
+            self.assertNotEqual(k9_broker.change_fingerprint(dict(data, **{name: value})), same, name)
+        self.assertEqual(k9_broker.target_of({'connection_id': K3_CONNECTION, 'target_agent': 7, 'target_generation': 3}),
+                         {'agent_id': 7, 'connection_id': K3_CONNECTION, 'generation': 3})
+        for row in ({'connection_id': None, 'target_agent': 7, 'target_generation': 3},
+                    {'connection_id': K3_CONNECTION, 'target_agent': None, 'target_generation': None},
+                    {'connection_id': K3_CONNECTION}):
+            self.assertIsNone(k9_broker.target_of(row))
+
+
+class K3Fields(unittest.TestCase):
+    """Contract K3 point 8 and D1: the model fields and the target in list, status and record; never a vault reference,
+    a key version, the worker or confirmed_source."""
+
+    STAMP = datetime.datetime(2026, 12, 12, 10, 0, 0)
+
+    @staticmethod
+    def broker():
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.methods = {'groq_vault_api': k3_spec(K3_GROQ), 'qwen_vault_api': k3_spec(None, 'qwen', 'X')}
+        return broker
+
+    def row(self, **fields):
+        base = {'account_id': K3_ACCOUNT, 'provider': 'groq', 'access_method': 'groq_vault_api', 'label': 'Groq',
+                'state': 'ready', 'reason': None, 'generation': 2, 'model': None, 'model_revision': 1,
+                'confirmed_model': None, 'confirmed_origin': None, 'confirmed_source': None,
+                'secret_ref': 'bao:nexus/data/k9/x', 'kv_version': 3, 'worker': 'k9-worker-groq',
+                'state_changed_at': self.STAMP, 'key_saved_at': self.STAMP, 'access_granted_at': None,
+                'verified_at': None, 'connection_id': K3_CONNECTION, 'target_agent': 7, 'target_generation': 4}
+        base.update(fields)
+        return base
+
+    def test_model_fields(self):
+        broker = self.broker()
+        for fields, effective, stale, unconfirmed in (
+                (dict(model=K3_LLAMA, confirmed_model=K3_LLAMA, confirmed_origin='owner'),
+                 {'id': K3_LLAMA, 'origin': 'pinned', 'listed': True}, False, False),
+                (dict(model='gone', confirmed_model='gone', confirmed_origin='migrated'),
+                 {'id': 'gone', 'origin': 'pinned', 'listed': False}, False, False),
+                (dict(confirmed_model=K3_GPT, confirmed_origin='owner'),
+                 {'id': K3_GPT, 'origin': 'default', 'listed': True}, False, False),
+                (dict(confirmed_model='', confirmed_origin='owner'),
+                 {'id': K3_GPT, 'origin': 'default', 'listed': True}, True, False),
+                (dict(), {'id': K3_GPT, 'origin': 'default', 'listed': True}, False, True),
+                (dict(provider='qwen', access_method='qwen_vault_api'),
+                 {'id': None, 'origin': 'adapter', 'listed': None}, False, True),
+                (dict(provider='qwen', access_method='qwen_vault_api', confirmed_model='', confirmed_origin='owner'),
+                 {'id': None, 'origin': 'adapter', 'listed': None}, False, False),
+                (dict(provider='qwen', access_method='qwen_vault_api', model='qwen-max'),
+                 {'id': 'qwen-max', 'origin': 'pinned', 'listed': None}, False, False)):
+            got = broker.model_fields(self.row(**fields))
+            self.assertEqual((got['effective_model'], got['model_stale'], got['model_unconfirmed']),
+                             (effective, stale, unconfirmed), fields)
+
+    def test_record_and_view(self):
+        broker = self.broker()
+        row = self.row(model=K3_LLAMA, confirmed_model=K3_LLAMA, confirmed_origin='owner', confirmed_source='e' * 64,
+                       model_revision=5)
+        record = broker.record(row)
+        self.assertEqual(set(record), {'agent_id', 'connection_id', 'generation', 'account_id', 'provider',
+                                       'access_method', 'label', 'model', 'effective_model', 'confirmed_model',
+                                       'confirmed_origin', 'model_stale', 'model_unconfirmed', 'catalog', 'state',
+                                       'account_generation', 'revision'})
+        self.assertEqual((record['agent_id'], record['connection_id'], record['generation'],
+                          record['account_generation'], record['revision']), (7, K3_CONNECTION, 4, 2, 5))
+        self.assertEqual(record['catalog'], broker.methods['groq_vault_api']['catalog'])
+        view = broker.view(row)
+        self.assertEqual(view['target'], {'agent_id': 7, 'connection_id': K3_CONNECTION, 'generation': 4})
+        self.assertEqual(view['generation'], 2)  # D1: the top-level generation stays the account generation
+        for name in ('model', 'effective_model', 'confirmed_model', 'confirmed_origin', 'model_stale',
+                     'model_unconfirmed', 'catalog'):
+            self.assertEqual(view[name], record[name], name)
+        for answer in (record, view):
+            text = json.dumps(answer, default=str)
+            for hidden in ('bao:', 'secret_ref', 'kv_version', 'k9-worker-groq', 'confirmed_source', 'e' * 64):
+                self.assertNotIn(hidden, text)
+        self.assertIsNone(broker.view(self.row(connection_id=None))['target'])
+        broker.unreconciled = frozenset((K3_ACCOUNT,))
+        shown = broker.record(self.row(state='failed', reason='provider_unreachable'))
+        self.assertEqual(shown['state'], 'vault_unavailable')
+        self.assertNotIn('reason', shown)
+
+    def test_list_names_the_operations_and_the_target(self):
+        broker, rows = self.broker(), [self.row()]
+
+        class Cursor:
+            def execute(self, sql, args=()):
+                self.sql = ' '.join(sql.split())
+
+            def fetchall(self):
+                assert self.sql.startswith('SELECT k.*, b.connection_id, w.agent_id AS target_agent'), self.sql
+                assert 'FOR UPDATE' not in self.sql
+                return [dict(row) for row in rows]
+
+        class Database:
+            @contextlib.contextmanager
+            def transaction(self, contended=False):
+                yield Cursor()
+        broker.db, broker.overlay = Database(), lambda: None
+        answer = broker.list({'action': 'list'})
+        self.assertEqual(answer['operations'], ['model_preview', 'model_apply'])
+        self.assertEqual(answer['accounts'][0]['target'], {'agent_id': 7, 'connection_id': K3_CONNECTION,
+                                                           'generation': 4})
+        self.assertTrue(answer['accounts'][0]['model_unconfirmed'])
+
+
+class K3D1Listing(unittest.TestCase):
+    """D1 v2 points 1 and 7: the target after the visibility filter, an account with more than one active binding,
+    operations only in the list without a provider filter."""
+
+    STAMP = K3Fields.STAMP
+    row = K3Fields.row
+
+    def setUp(self):
+        self.broker = K3Fields.broker()
+        self.broker.methods['xai_vault_api'] = k3_spec([k3_item('grok-a', True)], 'grok', 'X')
+        self.targets = set()
+
+    def database(self, rows):
+        targets = self.targets
+
+        class Cursor:
+            def execute(self, sql, args=()):
+                self.sql, self.args = ' '.join(sql.split()), tuple(args)
+
+            def fetchall(self):
+                assert self.sql.startswith('SELECT k.*, b.connection_id, w.agent_id AS target_agent'), self.sql
+                assert 'FOR UPDATE' not in self.sql
+                return [dict(row) for row in rows]
+
+            def fetchone(self):
+                assert self.sql.startswith('SELECT connection_id FROM xai_k9_account_target'), self.sql
+                return {'connection_id': self.args[1]} if self.args in targets else None
+
+        class Database:
+            @contextlib.contextmanager
+            def transaction(self, contended=False):
+                yield Cursor()
+        self.broker.db, self.broker.overlay = Database(), lambda: None
+
+    def answers(self):
+        return (self.broker.list({'action': 'list'})['accounts'],
+                self.broker.status({'action': 'status', 'account_id': K3_ACCOUNT}))
+
+    def test_operations_only_in_the_unfiltered_list(self):
+        self.database([self.row()])
+        self.assertEqual(self.broker.list({'action': 'list'})['operations'], ['model_preview', 'model_apply'])
+        filtered = self.broker.list({'action': 'list', 'provider': 'groq'})
+        self.assertEqual(set(filtered), {'accounts'})
+        self.assertEqual(filtered['accounts'][0]['target'], {'agent_id': 7, 'connection_id': K3_CONNECTION,
+                                                             'generation': 4})
+
+    def test_an_ambiguous_binding_is_listed_once_without_a_target(self):
+        other = str(uuid.uuid4())
+        self.database([self.row(), self.row(connection_id=other, target_agent=8, target_generation=5)])
+        listed, status = self.answers()
+        self.assertEqual(len(listed), 1)
+        for answer in (listed[0], status):
+            self.assertIsNone(answer['target'])
+            self.assertNotIn('connection_id', answer)
+            self.assertEqual(answer['generation'], 2)
+            for value in (other, K3_CONNECTION):
+                self.assertNotIn(value, json.dumps(answer, default=str))
+
+    def test_a_hidden_xai_binding_drops_the_target(self):
+        self.database([self.row(provider='grok', access_method='xai_vault_api', label='Grok')])
+        listed, status = self.answers()
+        for answer in (listed[0], status):
+            self.assertIsNone(answer['target'])
+            self.assertNotIn('connection_id', answer)
+            self.assertEqual(answer['state'], 'key_saved')
+            self.assertNotIn(K3_CONNECTION, json.dumps(answer, default=str))
+        self.targets.add((K3_ACCOUNT, K3_CONNECTION))
+        listed, status = self.answers()
+        for answer in (listed[0], status):
+            self.assertEqual(answer['target'], {'agent_id': 7, 'connection_id': K3_CONNECTION, 'generation': 4})
+
+        class Hidden:
+            def execute(self, sql, args=()):
+                pass
+
+            def fetchone(self):
+                return None
+        row = k9_broker.Broker.visible_binding(Hidden(), self.row(provider='grok', access_method='xai_vault_api'))
+        self.assertEqual((row['connection_id'], row['target_agent'], row['target_generation']), (None, None, None))
+
+
+class K3Console(unittest.TestCase):
+    """Contract K3 point 5: the console adds the owner principal to model_preview and model_apply, maps each new code
+    to its HTTP status and passes on only the public fields of stale_revision, stale_model and model_unconfirmed."""
+
+    @staticmethod
+    def ask(body, answer, actor='unix:1000:owner'):
+        sent = []
+
+        def rpc(path, data, timeout, expect_uid):
+            sent.append(dict(data))
+            return answer
+        with mock.patch.object(k9_console.wire, 'rpc', rpc), \
+                mock.patch.object(k9_console.wire, 'uid_of', lambda name: 0):
+            return k9_console.handle(body, socket_path='/nonexistent/k9.sock', actor=actor), sent
+
+    def test_actor_and_status(self):
+        for action in ('model_preview', 'model_apply'):
+            self.assertEqual(k9_console.handle({'action': action}, socket_path='/nonexistent/k9.sock'), (403, {}))
+            self.assertEqual(k9_console.handle({'action': action, 'actor': 'unix:0:root'},
+                                               socket_path='/nonexistent/k9.sock', actor='unix:1000:owner'),
+                             (400, {'error': 'invalid_request'}))
+            (status, answer), sent = self.ask({'action': action, 'agent_id': 7}, {'record': {}})
+            self.assertEqual((status, answer, sent[0]['actor']), (200, {'record': {}}, 'unix:1000:owner'))
+        for code, status in (('model_unsupported', 400), ('no_change', 400), ('unsupported_method', 400),
+                             ('stale_target', 409), ('stale_revision', 409), ('request_mismatch', 409),
+                             ('stale_model', 409), ('model_unconfirmed', 409), ('busy', 409)):
+            self.assertEqual(self.ask({'action': 'model_apply'}, {'error': code})[0], (status, {'error': code}))
+        self.assertEqual(self.ask({'action': 'model_apply'}, {'error': 'no_such_code'})[0],
+                         (424, {'error': 'vault_unavailable'}))
+
+    def test_only_public_fields_pass(self):
+        record = {'account_id': K3_ACCOUNT, 'model': K3_LLAMA}
+        full = {'error': 'stale_revision', 'record': record, 'revision': 3, 'models': [], 'selectable': [K3_GPT],
+                'secret_ref': 'bao:nexus/data/x', 'kv_version': 2}
+        self.assertEqual(self.ask({'action': 'model_apply'}, full)[0],
+                         (409, {'error': 'stale_revision', 'record': record, 'revision': 3, 'models': [],
+                                'selectable': [K3_GPT]}))
+        for code in ('stale_model', 'model_unconfirmed'):
+            self.assertEqual(self.ask({'action': 'verify'}, dict(full, error=code))[0],
+                             (409, {'error': code, 'record': record}))
+        self.assertEqual(self.ask({'action': 'model_apply'}, dict(full, error='conflict'))[0],
+                         (409, {'error': 'conflict'}))
+
+
+class K3StoreRotate(unittest.TestCase):
+    """Contract K3 point 7 step 4 for store and rotate: a model outside the list, a pinned account with another
+    expected_model (conflict) and an unpinned one (stale_model, with the record) write no row and nothing to the vault;
+    a match or a named model confirms E; rotate raises the revision only when the model changes."""
+
+    ACTOR = 'unix:1000:owner'
+
+    def setUp(self):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db, broker.vault = ConsentDatabase(), ConsentVault()
+        broker.methods = {'groq_vault_api': k3_spec(K3_GROQ)}
+        broker.worker_uids = {wire.principal('groq'): 1}
+        broker.fences = [threading.RLock() for _ in range(64)]
+        broker.stop = lambda row: None
+        broker.adapters = installed_adapters(self, 'groq_vault_api')
+        self.broker, self.current = broker, k9_broker.consent_text()
+
+    def consent(self):
+        return {'api_consent': True, 'consent_version': self.current['version'],
+                'consent_lang': self.current['lang'], 'consent_sha256': self.current['sha256']}
+
+    def store(self, **fields):
+        data = dict({'action': 'store', 'provider': 'groq', 'access_method': 'groq_vault_api', 'label': 'Groq',
+                     'credential': 'sk-unit-' + os.urandom(8).hex(), 'request_id': str(uuid.uuid4()),
+                     'actor': self.ACTOR}, **self.consent())
+        data.update(fields)
+        return self.broker.console(0, data)
+
+    def rotate(self, account, generation, **fields):
+        data = dict({'action': 'rotate', 'account_id': account, 'expected_generation': generation,
+                     'credential': 'sk-unit-' + os.urandom(8).hex(), 'request_id': str(uuid.uuid4()),
+                     'actor': self.ACTOR}, **self.consent())
+        data.update(fields)
+        return self.broker.console(0, data)
+
+    def snapshot(self):
+        db = self.broker.db
+        return (json.dumps(db.consents, sort_keys=True), json.dumps(db.requests, sort_keys=True),
+                json.dumps(db.accounts, sort_keys=True, default=str),
+                [call for call in self.broker.vault.calls if call != 'ready'])
+
+    def refused(self, call, code):
+        before = self.snapshot()
+        with self.assertRaises(wire.Refused) as caught:
+            call()
+        self.assertEqual(caught.exception.code, code)
+        self.assertEqual(self.snapshot(), before)
+        return caught.exception
+
+    def test_store(self):
+        self.refused(lambda: self.store(model='mistral-large'), 'model_unsupported')
+        self.refused(lambda: self.store(expected_model=K3_LLAMA), 'stale_model')          # unpinned, E = default
+        self.refused(lambda: self.store(model=K3_LLAMA, expected_model=K3_GPT), 'conflict')  # pinned by the request
+        self.refused(lambda: self.store(expected_model='bad model'), 'invalid_request')
+        accounts, source = self.broker.db.accounts, self.broker.confirmed_source()
+
+        def confirmed(account):
+            row = accounts[account]
+            return row['model'], row['confirmed_model'], row['confirmed_origin'], row['confirmed_source']
+        self.assertEqual(confirmed(self.store()['account_id']), (None, None, None, None))
+        self.assertEqual(confirmed(self.store(expected_model=K3_GPT)['account_id']), (None, K3_GPT, 'owner', source))
+        self.assertEqual(confirmed(self.store(model=K3_LLAMA)['account_id']), (K3_LLAMA, K3_LLAMA, 'owner', source))
+        self.assertEqual(confirmed(self.store(model=K3_LLAMA, expected_model=K3_LLAMA)['account_id']),
+                         (K3_LLAMA, K3_LLAMA, 'owner', source))
+
+    def test_rotate(self):
+        accounts = self.broker.db.accounts
+        pinned = self.store(model=K3_LLAMA)['account_id']
+        loose = self.store()['account_id']
+        self.refused(lambda: self.rotate(pinned, 1, expected_model=K3_GPT), 'conflict')
+        self.refused(lambda: self.rotate(pinned, 1, model='mistral-large'), 'model_unsupported')
+        refusal = self.refused(lambda: self.rotate(loose, 1, expected_model=K3_LLAMA), 'stale_model')
+        self.assertEqual(refusal.extra['record']['account_id'], loose)
+        self.assertEqual(refusal.extra['record']['effective_model'], {'id': K3_GPT, 'origin': 'default', 'listed': True})
+        self.assertNotIn('bao:', json.dumps(refusal.extra, default=str))
+
+        def state(account):
+            row = accounts[account]
+            return row['generation'], row['model'], row['model_revision'], row['confirmed_model'], row['confirmed_origin']
+        self.assertEqual(self.rotate(pinned, 1)['generation'], 2)                      # no model: all unchanged
+        self.assertEqual(state(pinned), (2, K3_LLAMA, 1, K3_LLAMA, 'owner'))
+        self.rotate(loose, 1, model=K3_LLAMA)                                           # a change: revision + 1
+        self.assertEqual(state(loose), (2, K3_LLAMA, 2, K3_LLAMA, 'owner'))
+        self.rotate(loose, 2, model=K3_LLAMA)                                           # the same model: no new revision
+        self.assertEqual(state(loose), (3, K3_LLAMA, 2, K3_LLAMA, 'owner'))
+        other = self.store()['account_id']
+        self.rotate(other, 1, expected_model=K3_GPT)                                    # unpinned: confirms E
+        self.assertEqual(state(other), (2, None, 1, K3_GPT, 'owner'))
+
+
+class K3ChangeCursor:
+    """The statements of model_preview, model_apply and result on k9_account, k9_connection, k9_work_scope and
+    k9_model_change, in memory. Writes take effect at once; a statement it does not know fails the test."""
+
+    def __init__(self, db):
+        self.db, self.rows, self.rowcount = db, [], 0
+
+    def execute(self, sql, args=()):
+        text, db = ' '.join(sql.split()), self.db
+        if text.startswith('SELECT fingerprint, response FROM k9_model_change WHERE request_id=%s'):
+            change = db.changes.get(args[0])
+            self.rows = [{'fingerprint': change['fingerprint'], 'response': change['response']}] if change else []
+        elif text.startswith('SELECT response FROM k9_model_change WHERE request_id=%s'):
+            change = db.changes.get(args[0])
+            self.rows = [{'response': change['response']}] if change else []
+        elif text.startswith('SELECT * FROM k9_request WHERE request_id=%s'):
+            self.rows = []
+        elif text.startswith("SELECT account_id FROM k9_connection WHERE connection_id=%s AND state='active'"):
+            binding = db.bindings.get(args[0])
+            self.rows = [{'account_id': binding['account_id']}] if binding and binding['state'] == 'active' else []
+        elif text.startswith("SELECT connection_id FROM k9_connection WHERE account_id=%s AND state='active'"):
+            self.rows = [{'connection_id': c} for c, b in sorted(db.bindings.items())
+                         if b['account_id'] == args[0] and b['state'] == 'active']
+        elif text.startswith('SET SESSION innodb_lock_wait_timeout=10'):
+            db.lock_waits += 1
+            self.rows = []
+        elif text.startswith('SELECT k.*, b.connection_id FROM k9_account k'):
+            account = db.accounts.get(args[0])
+            active = [c for c, b in sorted(db.bindings.items()) if b['account_id'] == args[0] and b['state'] == 'active']
+            self.rows = [dict(account, connection_id=c) for c in (active or [None])] if account else []
+            db.locked += text.endswith('FOR UPDATE')
+        elif text.startswith('SELECT * FROM k9_work_scope WHERE connection_id=%s'):
+            scope = db.scope.get(args[0])
+            self.rows = [dict(scope)] if scope else []
+        elif text.startswith('SELECT connection_id FROM xai_k9_account_target'):
+            self.rows = [{'connection_id': args[1]}] if (args[0], args[1]) in db.targets else []
+        elif text.startswith('SELECT state, provider, access_method FROM k9_account WHERE account_id=%s'):
+            account = db.accounts.get(args[0])
+            self.rows = [{k: account[k] for k in ('state', 'provider', 'access_method')}] if account else []
+        elif text.startswith('UPDATE k9_account SET model=%s,model_revision=model_revision+1'):
+            model, confirmed, source, account, generation, revision = args
+            row, self.rowcount = db.accounts[account], 0
+            if row['generation'] == generation and row['model_revision'] == revision:
+                row.update(model=model, model_revision=revision + 1, confirmed_model=confirmed,
+                           confirmed_origin='owner', confirmed_source=source)
+                self.rowcount = 1
+        elif text.startswith('INSERT INTO k9_model_change'):
+            if db.race is not None and args[0] == db.race[0]:
+                # another transaction committed this request_id first
+                db.changes[args[0]] = {'fingerprint': db.race[1], 'response': json.dumps(db.race[2])}
+                db.race = None
+                raise k9_broker.RequestTaken()
+            names = ('request_id', 'fingerprint', 'actor', 'agent_id', 'connection_id', 'connection_generation',
+                     'account_id', 'account_generation', 'from_model', 'to_model', 'from_revision', 'to_revision',
+                     'response')
+            assert args[0] not in db.changes, 'a second k9_model_change row for one request_id'
+            db.changes[args[0]] = dict(zip(names, args))
+        else:
+            raise AssertionError(text)
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class K3ChangeDatabase:
+    def __init__(self):
+        self.accounts, self.bindings, self.scope, self.changes, self.targets = {}, {}, {}, {}, set()
+        self.race, self.lock_waits, self.locked = None, 0, 0
+
+    @contextlib.contextmanager
+    def transaction(self, contended=False):
+        yield K3ChangeCursor(self)
+
+
+class K3ModelApply(unittest.TestCase):
+    """Contract K3 points 3 and 5 on the broker: preview writes nothing; apply writes one model change of the exact
+    target under its revision, after the row lock; every refusal writes nothing."""
+
+    ACTOR = 'unix:1000:owner'
+
+    def setUp(self):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db = K3ChangeDatabase()
+        broker.methods = {'groq_vault_api': k3_spec(K3_GROQ), 'qwen_vault_api': k3_spec(None, 'qwen', 'X'),
+                          'mistral_vault_api': k3_spec([], 'mistral', 'X'),
+                          'xai_vault_api': k3_spec([k3_item('grok-a', True), k3_item('grok-b')], 'grok', 'X')}
+        broker.fences = [threading.RLock() for _ in range(64)]
+        self.broker, self.db = broker, broker.db
+        self.account, self.connection = self.add()
+
+    def add(self, method='groq_vault_api', provider='groq', model=None, state='ready'):
+        account, connection = str(uuid.uuid4()), str(uuid.uuid4())
+        self.db.accounts[account] = {
+            'account_id': account, 'provider': provider, 'access_method': method, 'label': 'Ucet', 'state': state,
+            'reason': None, 'generation': 2, 'model': model, 'model_revision': 1, 'confirmed_model': model,
+            'confirmed_origin': 'owner' if model else None, 'confirmed_source': 'c' * 64 if model else None,
+            'secret_ref': 'bao:nexus/data/k9/' + account, 'kv_version': 2, 'worker': 'k9-worker-' + provider}
+        self.db.bindings[connection] = {'account_id': account, 'state': 'active'}
+        self.db.scope[connection] = {'connection_id': connection, 'account_id': account, 'account_generation': 2,
+                                     'binding_state': 'active', 'connection_generation': 4, 'access_mode': 'api',
+                                     'access_method': method, 'provider_key': provider, 'is_current': 1,
+                                     'is_active': 1, 'agent_id': 7}
+        return account, connection
+
+    def data(self, action='model_apply', **fields):
+        base = {'action': action, 'agent_id': 7, 'connection_id': self.connection, 'generation': 4, 'actor': self.ACTOR}
+        if action == 'model_apply':
+            base.update(expected_revision=1, model=K3_LLAMA, request_id=str(uuid.uuid4()))
+        base.update(fields)
+        return base
+
+    def writes(self):
+        return json.dumps([self.db.accounts, self.db.changes], sort_keys=True, default=str)
+
+    def refused(self, data, code):
+        before = self.writes()
+        with self.assertRaises(wire.Refused) as caught:
+            self.broker.console(0, data)
+        self.assertEqual(caught.exception.code, code, data)
+        self.assertEqual(self.writes(), before)
+        return caught.exception
+
+    def test_preview_writes_nothing_and_shows_the_choice(self):
+        before = self.writes()
+        answer = self.broker.console(0, self.data('model_preview'))
+        self.assertEqual(self.writes(), before)
+        self.assertEqual(self.db.locked, 0)
+        self.assertEqual(set(answer), {'target', 'record', 'revision', 'models', 'selectable', 'model_change',
+                                       'changes'})
+        self.assertEqual(answer['target'], {'agent_id': 7, 'connection_id': self.connection, 'generation': 4})
+        self.assertEqual((answer['revision'], answer['models'], answer['selectable'], answer['model_change'],
+                          answer['changes']), (1, K3_GROQ, [K3_GPT, K3_LLAMA], True, []))
+        self.assertEqual(answer['record']['effective_model'], {'id': K3_GPT, 'origin': 'default', 'listed': True})
+        self.assertEqual(self.broker.console(0, self.data('model_preview', model=K3_LLAMA))['changes'],
+                         [{'field': 'model', 'from': None, 'to': K3_LLAMA}])
+        self.refused(self.data('model_preview', model='Llama 3.3 70B'), 'model_unsupported')  # a label, not an id
+        self.refused(self.data('model_preview', model='mistral-large'), 'model_unsupported')
+        self.refused(self.data('model_preview', request_id=K3_REQUEST), 'invalid_request')
+        self.refused(self.data('model_preview', actor=None), 'invalid_request')
+
+    def test_apply_writes_one_change_and_replays_it(self):
+        data = self.data()
+        answer = self.broker.console(0, dict(data))
+        self.assertEqual((self.db.lock_waits, self.db.locked), (1, 1))
+        account = self.db.accounts[self.account]
+        self.assertEqual((account['model'], account['model_revision'], account['confirmed_model'],
+                          account['confirmed_origin'], account['confirmed_source'], account['generation'],
+                          account['kv_version'], account['secret_ref']),
+                         (K3_LLAMA, 2, K3_LLAMA, 'owner', self.broker.confirmed_source(), 2, 2,
+                          'bao:nexus/data/k9/' + self.account))
+        self.assertEqual(set(answer), {'request_id', 'target', 'record', 'revision', 'changes'})
+        self.assertEqual((answer['request_id'], answer['revision'], answer['changes']),
+                         (data['request_id'], 2, [{'field': 'model', 'from': None, 'to': K3_LLAMA}]))
+        self.assertEqual((answer['record']['model'], answer['record']['revision']), (K3_LLAMA, 2))
+        change = self.db.changes[data['request_id']]
+        self.assertEqual((change['actor'], change['agent_id'], change['connection_id'], change['connection_generation'],
+                          change['account_id'], change['account_generation'], change['from_model'], change['to_model'],
+                          change['from_revision'], change['to_revision'], change['fingerprint']),
+                         (self.ACTOR, 7, self.connection, 4, self.account, 2, None, K3_LLAMA, 1, 2,
+                          k9_broker.change_fingerprint(data)))
+        self.assertEqual(json.loads(change['response']), answer)
+        self.assertNotIn('replay', answer)                                   # D1.6: the first answer has none
+        self.assertEqual(self.broker.console(0, dict(data)), dict(answer, replay=True))
+        self.assertEqual(len(self.db.changes), 1)
+        self.refused(dict(data, model=K3_GPT), 'request_mismatch')
+        self.assertEqual(self.broker.console(0, {'action': 'result', 'request_id': data['request_id']}),
+                         dict(answer, replay=True))
+        self.assertEqual(self.broker.console(0, self.data('model_preview'))['selectable'], [K3_GPT])
+
+    def test_stale_revision_carries_the_current_state(self):
+        self.broker.console(0, self.data(model=K3_LLAMA))
+        refusal = self.refused(self.data(model=K3_GPT), 'stale_revision')
+        self.assertEqual(set(refusal.extra), {'record', 'revision', 'models', 'selectable'})
+        self.assertEqual((refusal.extra['revision'], refusal.extra['record']['model'], refusal.extra['selectable'],
+                          refusal.extra['models']), (2, K3_LLAMA, [K3_GPT], K3_GROQ))
+        self.broker.console(0, self.data(model=K3_GPT, expected_revision=2))
+        self.assertEqual(self.db.accounts[self.account]['model_revision'], 3)
+
+    def test_model_rules(self):
+        self.refused(self.data(model='Llama 3.3 70B'), 'model_unsupported')
+        self.refused(self.data(model='mistral-large'), 'model_unsupported')
+        self.broker.console(0, self.data(model=K3_GPT))                     # null: the default item pins it
+        self.assertEqual(self.db.accounts[self.account]['model'], K3_GPT)
+        self.refused(self.data(model=K3_GPT, expected_revision=2), 'no_change')
+        _, plain = self.add('qwen_vault_api', 'qwen')
+        self.refused(self.data(connection_id=plain, model='qwen-max'), 'model_unsupported')
+        preview = self.broker.console(0, self.data('model_preview', connection_id=plain))
+        self.assertEqual((preview['model_change'], preview['models'], preview['selectable']), (False, [], []))
+        _, broken = self.add('mistral_vault_api', 'mistral', model='mistral-large')
+        self.refused(self.data(connection_id=broken, model='mistral-large-4-0'), 'unsupported_method')
+        preview = self.broker.console(0, self.data('model_preview', connection_id=broken))
+        self.assertEqual((preview['record']['catalog']['state'], preview['model_change'], preview['models']),
+                         ('invalid', False, []))
+
+    def test_the_target_must_be_exact(self):
+        for fields in ({'agent_id': 8}, {'generation': 5}, {'connection_id': str(uuid.uuid4())}):
+            self.refused(self.data(**fields), 'stale_target')
+            self.refused(self.data('model_preview', **fields), 'stale_target')
+        scope = self.db.scope[self.connection]
+        for name, value in (('is_current', 0), ('is_active', 0), ('access_mode', 'cli'),
+                            ('binding_state', 'superseded'), ('account_generation', 1), ('provider_key', 'other'),
+                            ('access_method', 'other_api'), ('agent_id', None)):
+            saved, scope[name] = scope[name], value
+            self.refused(self.data(), 'stale_target')
+            scope[name] = saved
+        account = self.db.accounts[self.account]
+        for state, code in (('verifying', 'busy'), ('storing', 'stale_target'), ('removed', 'stale_target')):
+            account['state'] = state
+            self.refused(self.data(), code)
+            self.refused(self.data('model_preview'), code)
+        for state in ('failed', 'key_saved'):
+            account['state'] = state
+            self.broker.console(0, self.data('model_preview'))
+        self.broker.console(0, self.data())
+        self.db.bindings[str(uuid.uuid4())] = {'account_id': self.account, 'state': 'active'}
+        self.refused(self.data(model=K3_GPT, expected_revision=2), 'stale_target')
+        xai, target = self.add('xai_vault_api', 'grok')
+        self.refused(self.data(connection_id=target, model='grok-b'), 'stale_target')   # not enrolled for it
+        self.db.targets.add((xai, target))
+        self.broker.console(0, self.data(connection_id=target, model='grok-b'))
+
+    def test_a_replay_is_a_historical_receipt(self):
+        """D1.6: a replay writes nothing and does not judge the target again; a target hidden now is left out."""
+        data = self.data()
+        answer = self.broker.console(0, dict(data))
+        self.db.scope[self.connection]['is_current'] = 0                    # the authorisation is gone meanwhile
+        before = self.writes()
+        self.assertEqual(self.broker.console(0, dict(data)), dict(answer, replay=True))
+        self.assertEqual(self.writes(), before)
+        self.refused(self.data(model=K3_GPT, expected_revision=2), 'stale_target')
+        xai, target = self.add('xai_vault_api', 'grok')
+        self.db.targets.add((xai, target))
+        applied = self.data(connection_id=target, model='grok-b')
+        first = self.broker.console(0, dict(applied))
+        self.assertEqual(first['target']['connection_id'], target)
+        self.db.targets.discard((xai, target))                              # the xai target is withdrawn
+        hidden = ('agent_id', 'connection_id', 'generation')
+        for again in (self.broker.console(0, dict(applied)),
+                      self.broker.console(0, {'action': 'result', 'request_id': applied['request_id']})):
+            self.assertIs(again['replay'], True)
+            self.assertIsNone(again['target'])
+            self.assertEqual(tuple(again['record'][name] for name in hidden), (None, None, None))
+            self.assertEqual({k: v for k, v in again['record'].items() if k not in hidden},
+                             {k: v for k, v in first['record'].items() if k not in hidden})
+            self.assertNotIn(target, json.dumps(again))
+        self.db.accounts[self.account]['state'] = 'removed'
+        gone = self.broker.console(0, dict(data))
+        self.assertEqual((gone['replay'], gone['target'], gone['record']['connection_id']), (True, None, None))
+
+    def test_a_held_fence_is_busy_and_nothing_is_written(self):
+        fence = self.broker.fence(self.account)
+        taken, release = threading.Event(), threading.Event()
+
+        def hold():
+            with fence:
+                taken.set()
+                release.wait(5)
+        holder = threading.Thread(target=hold)
+        holder.start()
+        self.assertTrue(taken.wait(5))
+        try:
+            with mock.patch.object(k9_broker, 'APPLY_FENCE_SECONDS', 0.05):
+                self.refused(self.data(), 'busy')
+        finally:
+            release.set()
+            holder.join(5)
+        self.assertEqual(self.db.locked, 0)
+        self.broker.console(0, self.data())
+
+    def test_a_request_id_taken_meanwhile(self):
+        data = self.data()
+        stored = {'request_id': data['request_id'], 'revision': 2}
+        self.db.race = (data['request_id'], k9_broker.change_fingerprint(data), stored)
+        self.assertEqual(self.broker.console(0, dict(data)), dict(stored, replay=True))
+        other = self.data(model=K3_GPT, expected_revision=2)
+        self.db.race = (other['request_id'], 'f' * 64, stored)
+        with self.assertRaises(wire.Refused) as caught:
+            self.broker.console(0, other)
+        self.assertEqual(caught.exception.code, 'request_mismatch')
+
+
+class K3Admit(unittest.TestCase):
+    """Contract K3 point 7 steps 1-5 for work, and the admit line of verify and work."""
+
+    @staticmethod
+    def broker():
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.methods = {'groq_vault_api': k3_spec(K3_GROQ), 'qwen_vault_api': k3_spec(None, 'qwen', 'X'),
+                          'mistral_vault_api': k3_spec([], 'mistral', 'X'),
+                          'cerebras_vault_api': k3_spec([k3_item('model-a')], 'cerebras', 'X')}
+        return broker
+
+    @staticmethod
+    def row(method='groq_vault_api', model=None, confirmed=None):
+        return {'account_id': K3_ACCOUNT, 'access_method': method, 'model': model, 'confirmed_model': confirmed}
+
+    def test_work_model(self):
+        broker = self.broker()
+        for row, requested, want in (
+                (self.row(model=K3_LLAMA, confirmed=K3_LLAMA), '', (K3_LLAMA, 'pinned')),
+                (self.row(model=K3_LLAMA), K3_LLAMA, (K3_LLAMA, 'pinned')),
+                (self.row(model=K3_LLAMA), K3_GPT, 'conflict'),
+                (self.row(confirmed=K3_GPT), '', (K3_GPT, 'default')),
+                (self.row(confirmed=K3_GPT), K3_LLAMA, 'conflict'),
+                (self.row(), '', 'model_unconfirmed'),
+                (self.row(confirmed=''), '', 'stale_model'),
+                (self.row('cerebras_vault_api', confirmed=''), '', ('', 'adapter')),
+                (self.row('cerebras_vault_api', confirmed=''), 'model-a', 'conflict'),
+                (self.row('qwen_vault_api', confirmed=''), 'qwen-max', ('qwen-max', 'caller')),
+                (self.row('qwen_vault_api', confirmed=''), '', ('', 'adapter')),
+                (self.row('qwen_vault_api'), '', 'model_unconfirmed'),
+                (self.row('mistral_vault_api', model='mistral-large', confirmed='mistral-large'), '',
+                 'unsupported_method')):
+            try:
+                got = broker.work_model(row, requested)[:2]
+            except wire.Refused as exc:
+                got = exc.code
+            self.assertEqual(got, want, (row, requested))
+
+    def test_the_admit_line(self):
+        broker = self.broker()
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            broker.admitted('verify', K3_ACCOUNT, K3_GPT, 'default', broker.methods['groq_vault_api'], K3_REQUEST)
+            broker.admitted('work', K3_ACCOUNT, '', 'adapter', broker.methods['qwen_vault_api'])
+        revision = broker.methods['groq_vault_api']['catalog']['revision']
+        self.assertEqual(journal.getvalue().splitlines(), [
+            'k9-broker: admit action=verify account=%s model=%s origin=default catalog=%s request=%s'
+            % (K3_ACCOUNT, K3_GPT, revision, K3_REQUEST),
+            'k9-broker: admit action=work account=%s model=unknown origin=adapter catalog=-' % K3_ACCOUNT])
 
 
 if __name__ == '__main__':

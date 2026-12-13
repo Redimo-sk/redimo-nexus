@@ -63,11 +63,12 @@ def main():
             self.rows=iter([dict(account_id=accounts[0],binding_state="active",connection_generation=1,
                       is_current=current,is_active=1,access_mode="api",access_method=method,
                       provider_key="mistral",account_generation=1),
-                      dict(state="ready",access_method=method,provider="mistral",generation=1)])
+                      dict(account_id=accounts[0],state="ready",access_method=method,provider="mistral",
+                           generation=1)])
         def execute(self,*args): pass
         def fetchone(self): return next(self.rows)
     from types import SimpleNamespace
-    gate=SimpleNamespace(methods=worker.methods)
+    gate=SimpleNamespace(methods=worker.methods,unreconciled=set())
     assert broker.Broker.admit(gate,Rows(1),connections[0],1)["state"]=="ready"
     for current,gen in [(0,1),(1,2)]:
         try: broker.Broker.admit(gate,Rows(current),connections[0],gen)

@@ -97,7 +97,8 @@ def accounts(s, keys, transport):
     s.sql("""CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","qwen"]');
              CALL readiness_bind_selected_managers()""")
     s.services_up()
-    assert s.expect({'action': 'list'}, 200) == {'accounts': []}
+    # Contract K3 v4 D1.7: the unfiltered list also names the model change operations.
+    assert s.expect({'action': 'list'}, 200) == {'accounts': [], 'operations': ['model_preview', 'model_apply']}
     assert transport.calls == [] and limits() == {'version': 1, 'services': []}
     print('PASS installed before login: adapter integrity and empty account list; zero network requests', flush=True)
 
@@ -133,11 +134,15 @@ def accounts(s, keys, transport):
                for row in snapshot['services'])
     b_service = next(row for row in snapshot['services'] if row['connection_id'] == b[1])
     before = len(transport.calls)
-    assert s.work(a[1], a[2], 'A-old-slot', MODEL) == {'error': 'conflict'}
-    assert s.work(b[1], b[2], 'missing-model', '') == {'error': 'model_unavailable'}
+    # Unit 0095: B got a K9 place of its own, A's connection stays bound; a wrong generation of it is refused.
+    assert s.sql("SELECT state FROM k9_connection WHERE connection_id='%s'" % a[1]) == 'active'
+    assert s.work(a[1], a[2] + 1, 'A-old-slot', MODEL) == {'error': 'conflict'}
+    # Contract K3 v4 point 7 step 3: '' is the pinned model of B now; another model is refused before any request.
+    assert s.work(b[1], b[2], 'B-other-model', 'qwen-other-model') == {'error': 'conflict'}
     assert before == len(transport.calls)
     print('PASS two distinct vault leaves, account and connection IDs; two concurrent account-bound TLS probes; '
-          'A and B each answered with its own credential; stale slot and empty model sent zero requests', flush=True)
+          'A and B each answered with its own credential; A stays bound in its own K9 place, a wrong generation of its '
+          'connection and another model sent zero requests', flush=True)
     def history(account):
         consent = s.sql("SELECT request_id,action FROM k9_consent WHERE account_id='%s' ORDER BY request_id" % account)
         requests = s.sql("SELECT request_id,action,phase,finished_at FROM k9_request WHERE account_id='%s' "

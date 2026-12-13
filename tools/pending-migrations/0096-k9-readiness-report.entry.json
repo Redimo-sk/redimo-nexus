@@ -1,0 +1,14 @@
+{
+  "id": "0096",
+  "file": "k9-readiness-report.sql",
+  "kind": "expand",
+  "sha256": "FILLED-BY-INTEGRATOR",
+  "rerunnable": true,
+  "rollback": "Forward-only expand. Restore the previous application: its broker never calls k9_readiness_report, never reads k9_work_api_rule and never writes the action connect; a connect request begins and finishes in one transaction, so none is left pending or running. Nothing is removed (No-Delete): the procedure, the view, the enum value and every readiness report stay. Readiness rows of K9 workers simply age out (stale after 120 s) on the previous release.",
+  "allow": [
+    {
+      "rule": "change of an existing column",
+      "reason": "The enum k9_request.action only grows at its end by connect, in place without a lock (ALGORITHM=INPLACE, LOCK=NONE). Every value of the previous release stays valid, so its writers and readers keep working; the change runs only when the column has exactly the 0066 type, otherwise the unit stops."
+    }
+  ]
+}
