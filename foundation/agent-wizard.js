@@ -95,12 +95,25 @@ const MODEL_CHANGED='Model tohto účtu sa medzitým zmenil alebo ešte nebol po
 const UNBOUND='Kľúč je uložený, ale účet ešte nie je pripojený k agentovi. Pripojíš ho tlačidlom „Pripojiť“, potom sa spojenie overí.';
 const IDENTITY_UNREAD='Znenie potvrdenia sa nepodarilo načítať, preto sa účet xAI zatiaľ nedá pripojiť. Skús to o chvíľu.';
 const CONNECT_CONSENT='K tomuto kľúču chýba platný záznam súhlasu z uloženia, preto sa účet nepripojil. Nič sa nezapísalo. Vlož kľúč znova cez „Zadať kľúč znova“.';
+// K9 did not say whether it knows connect (identity_text did not arrive whole): "Pripojiť" stays inactive (R7 2001358).
+const CONNECT_UNKNOWN='Nepodarilo sa zistiť, či Nexus vie tento účet pripojiť, preto je tlačidlo „Pripojiť“ zatiaľ neaktívne. Kľúč ostáva uložený v trezore. Zatvor sprievodcu a skús to o chvíľu.';
+const CONNECT_UNSURE='Nepodarilo sa zistiť, či sa účet pripojil. Nič sa znova neodoslalo. Skús to o chvíľu a skontroluj stav účtu v zozname.';
 const isXai=item=>item?.provider==='grok' && item?.access_method==='xai_vault_api';
 const bound=item=>typeof item?.connection_id==='string' && item.connection_id!=='';
 const isConnected=item=>item?.state==='ready' && bound(item);
-// connect takes an account of this generation without a binding in key_saved, failed or ready (V2 point 1.3); it is
-// offered only when K9 knows the action (s.connect, see loadAccounts).
-const connectable=item=>s.connect===true && !bound(item) && ['key_saved','failed','ready'].includes(item?.state);
+// connect takes an account of this generation without a binding in key_saved, failed or ready (V2 point 1.3). s.connect
+// (see loadAccounts): true = K9 knows it, false = a broker before V2 (no row offers it), 'unknown' = K9 did not answer
+// whole, the row shows "Pripojiť" inactive with the reason.
+const connectable=item=>s.connect!==false && s.connect!==undefined && !bound(item) && ['key_saved','failed','ready'].includes(item?.state);
+// One write or check per account at a time (R7 2001358, finding 2): taken before the first await of connect or rotate and
+// kept across every redraw, so no other connect, rotate or verify of the account starts until it is released.
+const busy=new Set();
+// A connect whose end is not known yet: {rid,generation}. Only the receipt of that request_id can still end it; the row
+// offers "Zistiť stav" for it, never a new connect with another id (R7 2001358, findings 1 and 2).
+const pendingConnect=new Map();
+// The receipt or answer of connect is this click's only when it names this account and generation (bound as a boolean).
+const ownConnect=(body,id,generation)=>Boolean(body) && body.account_id===id && body.generation===generation &&
+  typeof body.bound==='boolean';
 const modelOk=(rule,value)=>typeof value==='string' && (rule.options ? rule.options.some(option=>option.id===value) : rule.re.test(value));
 const modelOf=item=>typeof item?.effective_model?.id==='string' ? item.effective_model.id : '';
 // An adapter with a model rule refuses an empty model: an account whose model K9 does not know is never verified.
@@ -169,8 +182,9 @@ async function loadAccounts(mine){
   if(!live(mine))return;
   s.adapters=readAdapters(methods);
   // A broker before interface V2 does not know identity_text (400 or 404): it has no connect either, and no row offers
-  // "Pripojiť". Any other answer means K9 has both; an xAI row then needs a sentence that arrived whole (s.identity).
-  s.connect=!identity.absent;
+  // "Pripojiť". Only a sentence that arrived whole says K9 has connect (s.connect true); a broken answer, a network
+  // failure or 5xx leaves it unknown and "Pripojiť" inactive with words (R7 2001358, finding 4).
+  s.connect=identity.absent ? false : identity.why ? 'unknown' : true;
   s.identity=identity.why ? null : identity;
   s.k9=!answer.status || answer.status!==404;
   s.accountsRead=Array.isArray(answer.body?.accounts);
@@ -269,7 +283,10 @@ function identityBox(parent){
   return {node:wrap,check,async confirm(){
     if(!check.checked)return null;
     const sha=await sha256(text.textContent);
-    return sha && sha===shown.sha256 ? {version:shown.version,lang:shown.lang,sha256:sha} : false;
+    // The box is read again after the hash: unchecked or gone from the screen meanwhile is no confirmation, another text
+    // is not the sentence K9 gave (R7 2001358, finding 3).
+    if(!check.checked || !wrap.isConnected)return null;
+    return sha && sha===shown.sha256 && text.textContent===shown.text ? {version:shown.version,lang:shown.lang,sha256:sha} : false;
   }};
 }
 // After identity_confirm_stale the sentence is read again, so the form shows the new one, unchecked.
@@ -465,7 +482,7 @@ function keyForm(host){
   let idBox=null,idNote=null;
   const identityFor=id=>{
     idBox?.node.remove();idNote?.remove();idBox=idNote=null;
-    if(!(s.provider==='grok' && id==='xai_vault_api' && s.connect===true))return;
+    if(!(s.provider==='grok' && id==='xai_vault_api' && s.connect!==false && s.connect!==undefined))return;
     if(s.identity){idBox=identityBox(fields);consent.before(idBox.node);}
     else{idNote=add(fields,'p',IDENTITY_UNREAD);idNote.className='nx-wizard-reason';consent.before(idNote);}
   };
@@ -510,12 +527,21 @@ function keyForm(host){
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     if(submit.disabled)return;
+    // One store per wizard at a time: a form drawn again while a store runs takes no second one (R7 2001358, finding 2).
+    if(s.storing){note.setAttribute('role','status');note.textContent='Ukladá sa…';return;}
+    s.storing=true;
+    try{await storeSubmit();}finally{s.storing=false;}
+  });
+  async function storeSubmit(){
     // What is on the screen is what the owner agrees to: its hash goes with the store and K9 checks it.
     submit.disabled=true;
+    const boxAtStart=idBox,methodAtStart=form.querySelector('[name=access_method]')?.value;
     const shown=await sha256(consent.textContent);
-    const identity=idBox ? await idBox.confirm() : null;
+    let identity=boxAtStart ? await boxAtStart.confirm() : null;
     submit.disabled=false;
-    if(!live(mine))return;
+    if(!live(mine) || !form.isConnected)return;
+    // Another method chosen while the hash ran: the box of the start is not this form's, so no confirmation goes.
+    if(idBox!==boxAtStart || form.querySelector('[name=access_method]')?.value!==methodAtStart)identity=null;
     if(!shown || shown!==consent.dataset.sha){key.value='';note.setAttribute('role','alert');
       note.textContent='Text súhlasu sa nepodarilo overiť. Zatvor sprievodcu a skús to znova.';return;}
     if(identity===false){key.value='';note.setAttribute('role','alert');note.textContent=IDENTITY_UNREAD;return;}
@@ -558,8 +584,8 @@ function keyForm(host){
     if(answer.code==='identity_confirm_stale'){await identityAgain();if(!live(mine))return;keyFormRedraw(host);status(host,answer.error,true);return;}
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
     labelField.value='';model.value='';if(choice)choice.value='';
-    stored(answer.body,host,picked);
-  });
+    void stored(answer.body,host,picked);
+  }
 }
 // A required choice of model with an empty first entry, so nothing is chosen for the owner.
 function modelChoice(parent,title,options,where){
@@ -678,7 +704,7 @@ function update(id,patch){
   s.accounts=(s.accounts || []).map(item=>item.account_id===id ? {...item,...patch} : item);
 }
 function accountRow(list,item){
-  const line=add(list,'li');
+  const line=add(list,'li');line.dataset.account=item.account_id || '';
   add(line,'bdi',item.label || 'Bez označenia').dataset.userContent='';
   // "Pripojený" only with a place: a ready account without a binding has a saved key, nothing more (V2, K9 13. 12.).
   const named=item.state==='ready' && !bound(item) ? k9States.key_saved : k9States[item.state];
@@ -709,7 +735,20 @@ function accountRow(list,item){
     const fact=add(line,'span');fact.className='nx-wizard-fact nx-wizard-model';
     add(fact,'span','Model pre tento účet');fact.append(' ');add(fact,'bdi',shown).dataset.userContent='';
   }
-  if(item.state!=='verifying' && connectable(item))connectRow(line,item);
+  const id=item.account_id,locked=busy.has(id);
+  // A place K9 names ends the wait for the receipt of an earlier connect: the row is what K9's list says.
+  if(bound(item))pendingConnect.delete(id);
+  if(item.state!=='verifying' && pendingConnect.has(id)){
+    // The end of a connect is not known: only its own receipt is asked (same request_id), nothing is sent again.
+    add(line,'p',CONNECT_UNSURE).className='nx-wizard-reason';
+    const ask=btn(line,'Zistiť stav',()=>{
+      if(ask.disabled || busy.has(id))return;
+      const host=line.closest('.nx-wizard-way'),mine=run;
+      void connectSettle(id,host,mine);
+    },'connect-settle');
+    ask.className='rd-btn';
+    if(locked)ask.disabled=true;
+  }else if(item.state!=='verifying' && connectable(item))connectRow(line,item);
   else if(item.state!=='verifying'){
     const rule=modelRules[item.access_method];
     // Without a known model an adapter that needs one is not asked: no verify, the way to choose a model is named.
@@ -717,7 +756,8 @@ function accountRow(list,item){
     else{
       // The provider may bill the call.
       if(rule?.verifyNote)add(line,'p',rule.verifyNote);
-      btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
+      const check=btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
+        if(busy.has(item.account_id))return;
         const host=line.closest('.nx-wizard-way'),mine=run;
         // From the click the row is verifying: no second verify and no "Zadať kľúč znova" until K9 answers.
         update(item.account_id,{state:'verifying',reason:null});
@@ -725,11 +765,13 @@ function accountRow(list,item){
         status(host,'Overujem spojenie…',false);
         void verify(item.account_id,item.generation,host,mine,shown);
       },'verify');
+      if(locked)check.disabled=true;
     }
   }
   const again=btn(line,'Zadať kľúč znova',()=>rotateForm(line,item),'rotate-open');
   // K9 answers busy while it verifies and a sealed or unreachable vault takes no key, so the button is inactive then.
-  if(item.state==='verifying' || vaultDown || item.connecting)again.disabled=true;
+  // While a connect or rotate of the account runs, or the end of a connect is not known, no new key goes in.
+  if(item.state==='verifying' || vaultDown || locked || (pendingConnect.has(id) && !bound(item)))again.disabled=true;
   // A method without its adapter takes no verify and no new key (unsupported_method): both stay visible, inactive, with words.
   if(adapterOff(item.access_method)){
     const reason=add(line,'span',UNSUPPORTED);reason.className='nx-wizard-reason';reason.id='nx-wizard-unsupported-'+(item.account_id || '').replace(/[^A-Za-z0-9_-]/g,'');
@@ -738,66 +780,110 @@ function accountRow(list,item){
 }
 // A saved key without its place: the sentence, for xAI the identity box, and "Pripojiť" (action connect, V2 point 1.3).
 function connectRow(line,item){
+  const id=item.account_id,safe=(id || '').replace(/[^A-Za-z0-9_-]/g,'');
   const why=add(line,'p',UNBOUND);why.className='nx-wizard-reason';
-  let box=null;
-  if(isXai(item)){
+  let box=null,off=null;
+  if(s.connect!==true){off=add(line,'p',isXai(item) ? IDENTITY_UNREAD : CONNECT_UNKNOWN);off.className='nx-wizard-reason';}
+  else if(isXai(item)){
     if(s.identity)box=identityBox(line);
-    else add(line,'p',IDENTITY_UNREAD).className='nx-wizard-reason';
+    else{off=add(line,'p',IDENTITY_UNREAD);off.className='nx-wizard-reason';}
   }
   const go=btn(line,'Pripojiť',async()=>{
-    if(go.disabled)return;
+    if(go.disabled || off || busy.has(id))return;
     const host=line.closest('.nx-wizard-way'),mine=run;
-    if(isXai(item) && !box){status(host,IDENTITY_UNREAD,true);return;}
-    go.disabled=true;
-    const confirm=box ? await box.confirm() : null;
-    go.disabled=false;
-    if(!live(mine))return;
-    if(confirm===false){status(host,IDENTITY_UNREAD,true);return;}
-    // Nothing goes out without the checked box: K9 would refuse it the same way (identity_confirm_required).
-    if(box && !confirm){status(host,k9Errors.identity_confirm_required,true);box.check.focus();return;}
-    void connect(item,host,mine,confirm);
+    // The account is taken before the first await and stays taken across redraws until connect ends (finding 2).
+    busy.add(id);go.disabled=true;
+    let sent=false;
+    try{
+      const confirm=box ? await box.confirm() : null;
+      if(!live(mine))return;
+      if(confirm===false){go.disabled=false;status(host,IDENTITY_UNREAD,true);return;}
+      // Nothing goes out without the checked box: K9 would refuse it the same way (identity_confirm_required).
+      if(box && !confirm){go.disabled=false;status(host,k9Errors.identity_confirm_required,true);if(box.check.isConnected)box.check.focus();return;}
+      sent=true;
+      await connect(item,host,mine,confirm);
+    }finally{if(!sent)busy.delete(id);}
   },'connect');
   go.className='rd-btn';
-  if(isXai(item) && !box)go.disabled=true;
-  if(item.connecting)go.disabled=true;
+  if(off){off.id='nx-wizard-connect-why-'+safe;go.disabled=true;go.setAttribute('aria-describedby',off.id);}
+  if(busy.has(id))go.disabled=true;
 }
-// One connect per click, its own request_id. Bound: K9's list names the place and the verify of K3 follows once, with
-// the generation and model the list shows; a refusal of that verify is final (no second verify). A refusal of connect
-// wrote nothing: its words stand and the row shows K9's list again.
+// After a redraw the focus stays in the dialog: the first active control of the account's row, else the sentence that
+// says what happened (finding 5).
+function keepFocus(host,id){
+  if(!dlg || (dlg.contains(document.activeElement) && document.activeElement!==document.body))return;
+  const row=[...host.querySelectorAll('.nx-wizard-accounts li')].find(li=>li.dataset.account===id);
+  const target=row?.querySelector('button:not(:disabled), input:not(:disabled)');
+  if(target){target.focus();return;}
+  const said=host.querySelector(':scope > .nx-wizard-status');
+  if(said){said.tabIndex=-1;said.focus();}
+}
+// The receipt of a connect: K9's word only when it names this account and generation; state unknown = K9 has no such
+// request (nothing was written); anything else leaves the end unknown.
+async function connectReceipt(id,rid,generation){
+  const receipt=await k9({action:'result',request_id:rid});
+  if(ownConnect(receipt.body,id,generation))return {body:receipt.body};
+  if(receipt.body?.state==='unknown' && !receipt.status)return {gone:true};
+  return {uncertain:true};
+}
+// One connect per click, its own request_id. Only an answer or receipt of that request_id for this account and
+// generation that says bound starts the verify of K3, once, with the generation and model K9's list shows; a refusal of
+// that verify is final. An end that is not known is never taken from the list (another action may have placed the
+// account): the row offers "Zistiť stav" for the same request_id (R7 2001358, finding 1). A refusal wrote nothing.
 async function connect(item,host,mine,confirm){
-  const id=item.account_id,rid=crypto.randomUUID(),token=claim(id);
-  const data={action:'connect',account_id:id,expected_generation:item.generation,request_id:rid};
+  const id=item.account_id,rid=crypto.randomUUID(),token=claim(id),generation=item.generation;
+  const data={action:'connect',account_id:id,expected_generation:generation,request_id:rid};
   if(confirm)data.identity_confirm=confirm;
-  update(id,{connecting:true});keyFormRedraw(host);status(host,'Pripája sa…',false);
-  let answer=await k9(data);
-  if(!live(mine) || !current(id,token))return;
-  // An answer that did not arrive: the receipt of this very request says what happened (a retry is never sent).
-  if(answer.uncertain){
-    const receipt=await k9({action:'result',request_id:rid});
+  keyFormRedraw(host);status(host,'Pripája sa…',false);keepFocus(host,id);
+  let answer,handed=false;
+  try{
+    answer=await k9(data);
     if(!live(mine) || !current(id,token))return;
-    answer=receipt.body?.account_id===id && typeof receipt.body.bound==='boolean' ? {body:receipt.body} :
-      receipt.body?.state==='unknown' ? {error:'Úkon sa nepodaril. Skús to znova.'} : {uncertain:true};
-  }
-  // The list read now also brings the current identity sentence (after identity_confirm_stale: the new one, unchecked).
-  await loadAccounts(mine);
+    // A direct answer that is not this request's (another account or generation) is no word on it either.
+    if(answer.body && !ownConnect(answer.body,id,generation))answer={uncertain:true};
+    // An answer that did not arrive: the receipt of this very request says what happened (a retry is never sent).
+    if(answer.uncertain){answer=await connectReceipt(id,rid,generation);if(!live(mine) || !current(id,token))return;}
+    handed=true;
+  }finally{if(!handed)busy.delete(id);}
+  await connectEnd(id,rid,generation,answer,host,mine,token);
+}
+// "Zistiť stav" of a connect whose end is not known: the receipt of the same request_id, never a new connect.
+async function connectSettle(id,host,mine){
+  const wait=pendingConnect.get(id);
+  if(!wait || busy.has(id))return;
+  busy.add(id);
+  const token=claim(id);
+  keyFormRedraw(host);status(host,'Zisťujem stav…',false);keepFocus(host,id);
+  let answer,handed=false;
+  try{
+    answer=await connectReceipt(id,wait.rid,wait.generation);
+    if(!live(mine) || !current(id,token))return;
+    handed=true;
+  }finally{if(!handed)busy.delete(id);}
+  await connectEnd(id,wait.rid,wait.generation,answer,host,mine,token);
+}
+async function connectEnd(id,rid,generation,answer,host,mine,token){
+  try{
+    if(answer.uncertain)pendingConnect.set(id,{rid,generation});else pendingConnect.delete(id);
+    // The list read now also brings the current identity sentence (after identity_confirm_stale: the new one, unchecked).
+    await loadAccounts(mine);
+  }finally{busy.delete(id);}
   if(!live(mine) || !current(id,token))return;
-  update(id,{connecting:false});
   const fresh=(s.accounts || []).find(other=>other.account_id===id);
-  if(!s.accountsRead && (answer.body?.bound===true || answer.uncertain)){keyFormRedraw(host);
-    status(host,'Nepodarilo sa zistiť, či sa účet pripojil. Nič sa znova neodoslalo. Skús to o chvíľu a skontroluj stav účtu v zozname.',true);return;}
-  if(answer.body?.bound===true || (answer.uncertain && bound(fresh))){
+  if(answer.body?.bound===true){
+    if(!s.accountsRead){keyFormRedraw(host);status(host,CONNECT_UNSURE,true);keepFocus(host,id);return;}
     // The place is K9's word only in its list, on the generation of this click.
-    if(!fresh || !bound(fresh) || fresh.generation!==item.generation){keyFormRedraw(host);status(host,k9Errors.conflict,true);return;}
-    if(needsModel(fresh)){keyFormRedraw(host);status(host,NO_MODEL,true);return;}
+    if(!fresh || !bound(fresh) || fresh.generation!==generation){keyFormRedraw(host);status(host,k9Errors.conflict,true);keepFocus(host,id);return;}
+    if(needsModel(fresh)){keyFormRedraw(host);status(host,NO_MODEL,true);keepFocus(host,id);return;}
     update(id,{state:'verifying',reason:null});keyFormRedraw(host);
-    status(host,'Overujem spojenie…',false);
+    status(host,'Overujem spojenie…',false);keepFocus(host,id);
     await verify(id,fresh.generation,host,mine,modelOf(fresh));
     return;
   }
   keyFormRedraw(host);
-  const words=answer.code==='consent_required' ? CONNECT_CONSENT : answer.uncertain ?
-    'Nepodarilo sa zistiť, či sa účet pripojil. Nič sa znova neodoslalo. Skús to o chvíľu a skontroluj stav účtu v zozname.' : answer.error || 'Úkon sa nepodaril. Skús to znova.';
-  status(host,words,true);
+  const words=answer.code==='consent_required' ? CONNECT_CONSENT : answer.uncertain ? CONNECT_UNSURE :
+    answer.error || 'Úkon sa nepodaril. Skús to znova.';
+  status(host,words,true);keepFocus(host,id);
 }
 // "Zadať kľúč znova" replaces the key of this account (K9 rotate) under the same K9 consent and the same "Pripojiť"
 // as a new account. Each submit by the owner has its own request_id; an uncertain answer is resolved by action result
@@ -815,7 +901,7 @@ function rotateForm(line,item){
   const consent=add(fields,'p');consent.hidden=true;consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-rotate-consent';
   // xAI: the new key gets its place only with the identity box checked, as a new account (V2 point 1.2).
   let idBox=null;
-  if(isXai(item) && s.connect===true){
+  if(isXai(item) && s.connect!==false && s.connect!==undefined){
     if(s.identity){idBox=identityBox(fields);consent.before(idBox.node);}
     else{const unread=add(fields,'p',IDENTITY_UNREAD);unread.className='nx-wizard-reason';consent.before(unread);}
   }
@@ -832,11 +918,18 @@ function rotateForm(line,item){
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     if(submit.disabled || fields.disabled)return;
+    // The account is taken before the first await (finding 2): no connect, verify or other rotate of it meanwhile.
+    if(busy.has(item.account_id)){note.setAttribute('role','alert');note.textContent=k9Errors.busy || 'Úkon sa nepodaril. Skús to znova.';return;}
+    busy.add(item.account_id);
+    try{await rotateSubmit();}finally{busy.delete(item.account_id);}
+  });
+  async function rotateSubmit(){
     submit.disabled=true;
     const shown=await sha256(consent.textContent);
     const identity=idBox ? await idBox.confirm() : null;
     submit.disabled=false;
-    if(!live(mine))return;
+    // A form a redraw took away sends nothing.
+    if(!live(mine) || !form.isConnected)return;
     if(!shown || shown!==consent.dataset.sha){key.value='';note.setAttribute('role','alert');
       note.textContent='Text súhlasu sa nepodarilo overiť. Zatvor sprievodcu a skús to znova.';return;}
     if(identity===false){key.value='';note.setAttribute('role','alert');note.textContent=IDENTITY_UNREAD;return;}
@@ -871,8 +964,8 @@ function rotateForm(line,item){
     }
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
     const fresh=answer.body;
-    stored(fresh,host,picked);
-  });
+    void stored(fresh,host,picked);
+  }
 }
 
 // Step 3: what is connected and where to go next; nothing is assigned here.
