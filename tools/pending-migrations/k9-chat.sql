@@ -15,11 +15,12 @@
 -- revocation, a new grant, a closed wording or a withdrawn rule committed after an earlier consistent read of the same
 -- transaction is seen; one attempted later waits for the commit. The place (the views of unit 0095) is read as in
 -- k9_chat_consent_revision. No change of the isolation level, no new grant.
--- Lock order: the selection, the readiness rows of the rule (the broker's own locking read of unit 0096 comes first),
--- the consent, the wording. The gate never locks the account or binding rows: the K9 writers lock those first and
--- the readiness rows after them (k9_readiness_report), so a lock on them after the readiness rows could deadlock. A
--- writer of the tables of this unit takes its locks in the same order. A lock wait or a deadlock is no answer of the
--- gate: the broker ends the call as unavailable, not as api_not_allowed.
+-- Lock order: the readiness rows of the rule (the broker reads unit 0096 with a lock before it calls the gate, which
+-- reads them again), the selection, the consent, the wording. The gate never locks the account or binding rows: the
+-- K9 writers lock those first and the readiness rows after them (k9_readiness_report), so a lock on them after the
+-- readiness rows could deadlock. A writer of the tables of this unit takes its locks in the same order: a selection
+-- found by a plain read is locked after the readiness rows of its connection and checked again. A lock wait or a
+-- deadlock is no answer of the gate: the broker ends the call as unavailable, not as api_not_allowed.
 USE nexus;
 
 CREATE TABLE IF NOT EXISTS k9_chat_target (
