@@ -753,6 +753,12 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
             line.tabIndex=-1;previewButton.hidden=false;line.focus();
             return;
           }
+          // Konzola 13. 12.: outside the canonical coordination thread the session will never connect here.
+          if(error.status===409 && error.code==='codex_work_session_other_thread'){
+            const line=add(status,'p','Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že pracovná relácia Codexa sa pripája len v koordinačnom vlákne projektu (pôvodne „Koordinácia“), nie v tomto rozhovore. Správa ostáva uložená vo vlákne. Tam mu napíš samostatnú správu určenú len jemu.');
+            line.tabIndex=-1;previewButton.hidden=false;line.focus();
+            return;
+          }
           add(status,'p',message);
           const retry=button(status,'Obnoviť stav',async()=>{
             retry.disabled=true;try{await refresh(area);}catch{retry.disabled=false;}
@@ -771,7 +777,9 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
       if(!area.isConnected)return;
       if(onMissingLease && error.status===409 && error.code===pickupLeaseReason)onMissingLease(area.contains(document.activeElement) || document.activeElement===document.body);
       else status.textContent=error?.status===409 && error.code==='codex_work_session_required'?
-        'Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správu pošli znova, keď bude pracovná relácia pripojená.':'Náhľad sa nepodarilo overiť.';
+        'Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správu pošli znova, keď bude pracovná relácia pripojená.':
+        error?.status===409 && error.code==='codex_work_session_other_thread'?
+        'Správa sa neodoslala a ostáva uložená vo vlákne. Pracovná relácia Codexa sa pripája len v koordinačnom vlákne projektu (pôvodne „Koordinácia“), v tomto rozhovore nebude pripojená. Tam mu napíš samostatnú správu určenú len jemu.':'Náhľad sa nepodarilo overiť.';
     }
     finally{busy=false;previewButton.disabled=false;}
   }

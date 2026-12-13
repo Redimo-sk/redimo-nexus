@@ -12,6 +12,8 @@ const {chromium}=require('playwright');
 
 const root=process.env.BRIDGE_UI_FOUNDATION || path.resolve(__dirname,'../foundation');
 const noSessionPreview='Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správu pošli znova, keď bude pracovná relácia pripojená.';
+const otherThreadPreview='Správa sa neodoslala a ostáva uložená vo vlákne. Pracovná relácia Codexa sa pripája len v koordinačnom vlákne projektu (pôvodne „Koordinácia“), v tomto rozhovore nebude pripojená. Tam mu napíš samostatnú správu určenú len jemu.';
+const otherThreadSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že pracovná relácia Codexa sa pripája len v koordinačnom vlákne projektu (pôvodne „Koordinácia“), nie v tomto rozhovore. Správa ostáva uložená vo vlákne. Tam mu napíš samostatnú správu určenú len jemu.';
 const noSessionSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správa ostáva uložená vo vlákne. Pošli ju znova, keď bude pracovná relácia pripojená.';
 const origin='https://owner.invalid';
 const scope={thread:17,message:29};
@@ -50,21 +52,23 @@ async function check(browser,width,mode){
       }
       if(q.action==='preview_bridge'){
         assert.deepEqual(q,{...scope,action:'preview_bridge',target_connection_id:codex});
-        if(['native','nosession','nosession-send'].includes(mode))return r.fulfill({status:409,json:{error:'manual_bridge_unavailable'}});
+        if(['native','nosession','nosession-send','otherthread','otherthread-send'].includes(mode))return r.fulfill({status:409,json:{error:'manual_bridge_unavailable'}});
         return ok({...scope,provider:'codex',state:'needs_approval',mode:'subscription',method:'chatgpt_device',
           connection_id:codex,billable:false,preview:text,digest:token,task_id:91,
           ...(mode==='unnamed'?{}:{transport:'manual_work_session'})});
       }
       if(q.action==='preview'){
-        assert.ok(['native','nosession','nosession-send'].includes(mode));
+        assert.ok(['native','nosession','nosession-send','otherthread','otherthread-send'].includes(mode));
         if(mode==='nosession')return r.fulfill({status:409,json:{error:'codex_work_session_required',code:'codex_work_session_required'}});
+        if(mode==='otherthread')return r.fulfill({status:409,json:{error:'codex_work_session_other_thread',code:'codex_work_session_other_thread'}});
         // The usual review is the console's own Codex login (chatgpt); chatgpt_device goes only through the session.
         return ok({...scope,provider:'codex',state:'needs_approval',mode:'subscription',method:'chatgpt',
           connection_id:codex,billable:false,preview:text,digest});
       }
-      if(q.action==='send' && mode==='nosession-send'){
+      if(q.action==='send' && ['nosession-send','otherthread-send'].includes(mode)){
         assert.deepEqual(q,{...scope,action:'send',target_connection_id:codex,connection_id:codex,digest,confirm:true,accept_charges:false});
-        return r.fulfill({status:409,json:{error:'codex_work_session_required',code:'codex_work_session_required'}});
+        const code=mode==='nosession-send'?'codex_work_session_required':'codex_work_session_other_thread';
+        return r.fulfill({status:409,json:{error:code,code}});
       }
       if(q.action==='approve_bridge'){
         assert.deepEqual(q,{...scope,action:'approve_bridge',target_connection_id:codex,connection_id:codex,digest:token,
@@ -130,6 +134,27 @@ async function check(browser,width,mode){
       assert.equal(await team.getByText(bridgeLine).count(),0);
       assert.deepEqual(calls.filter(q=>q.action!=='team_targets').map(q=>q.action),['preview_bridge','preview']);
       return 'native review';
+    }
+    if(mode==='otherthread'){
+      // Konzola 13. 12.: outside the canonical coordination thread, E for another conversation; never E itself.
+      await team.getByText(otherThreadPreview,{exact:true}).waitFor();
+      assert.equal(await team.getByText(noSessionPreview,{exact:true}).count(),0);
+      assert.equal(await team.getByText('Náhľad sa nepodarilo overiť.').count(),0);
+      assert.equal(await team.getByRole('button',{name:/Schváliť/}).count(),0);
+      assert.deepEqual(calls.filter(q=>q.action!=='team_targets').map(q=>q.action),['preview_bridge','preview']);
+      return 'other conversation: preview refused with E (other thread)';
+    }
+    if(mode==='otherthread-send'){
+      const approve=team.getByRole('button',{name:'Schváliť odoslanie'});
+      await approve.waitFor();await approve.click();
+      const line=team.getByText(otherThreadSend,{exact:true});
+      await line.waitFor();
+      assert.equal(await line.evaluate(el=>document.activeElement===el),true,'focus moves to the sentence');
+      assert.equal(await team.getByText(noSessionSend,{exact:true}).count(),0);
+      assert.equal(await team.getByRole('button',{name:'Obnoviť stav'}).count(),0);
+      assert.equal(await team.getByRole('button',{name:'Náhľad pre manažéra'}).isVisible(),true);
+      assert.deepEqual(calls.filter(q=>q.action!=='team_targets').map(q=>q.action),['preview_bridge','preview','send']);
+      return 'other conversation at confirmation: F (other thread), no refresh, preview offered again';
     }
     if(mode==='nosession'){
       await team.getByText(noSessionPreview,{exact:true}).waitFor();
@@ -199,6 +224,8 @@ async function check(browser,width,mode){
     rows.push('1440 '+await check(browser,1440,'native'));
     for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'nosession'));
     for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'nosession-send'));
+    for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'otherthread'));
+    for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'otherthread-send'));
     rows.push('1440 '+await check(browser,1440,'unnamed'));
     rows.push('1440 '+await check(browser,1440,'order'));
     rows.push('1440 '+await check(browser,1440,'grok'));
