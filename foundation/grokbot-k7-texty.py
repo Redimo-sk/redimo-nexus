@@ -70,6 +70,8 @@ TEXTY = {
     "bot.chyba.vnutorna-chyba": "Brána hlási vnútornú chybu; podrobnosti sú v jej audite.",
     "bot.chyba.nepovolene": "Jadro Nexusu túto operáciu pre tvoj účet a úroveň nepovolilo.",
     "bot.chyba.nepovolena-uroven": "Tvoj účet nesmie konať za túto úroveň (rozhodlo jadro Nexusu).",
+    "bot.chyba.bot_redirect_missing": ("Bot zvonku potrebuje adresu návratu OAuth. Vlastník ju nastaví v konzole Nexusu (pripojenie botov, adresa návratu)."),
+    "bot.chyba.vlastnik-nenastaveny": "Brána ešte nemá zapísaný účet vlastníka; doplní ho inštalácia alebo aktualizácia brány.",
     "bot.chyba.ina": "Brána hlási chybu: {chyba}",
     "bot.pripoj.ok": ("Pripojenie je založené: identita {identita}, úroveň {uroven}.\n"
                       "Adresa pripojenia (jednorazová, daj ju len tomuto botovi):\n{adresa}\n"
