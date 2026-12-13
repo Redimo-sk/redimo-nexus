@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Codex chatgpt_device quota through the bridge launcher: after the console takes over a selection whose holder
-profile is verified, refresh() reads the quota windows from the launcher (op 'kvota' on login.sock) because the
-console process has no Codex account (codex_adapter.read_subscription_windows -> None, recorded).
+profile is verified, refresh() reads the quota windows from the launcher (op 'kvota' on login.sock) only.
+The simulated console has different windows. Only an unbound diagnostic may read them.
 
 Disposable, unnetworked MariaDB (Unix socket only, --skip-networking, --default-time-zone=+00:00): the real clean
 installation (nexus_migrate.py apply --clean, up to 0085) plus units 0086 grok-bridge-assign.sql and 0087
@@ -115,6 +115,7 @@ class FakeLauncher:
 
 def run(prefix):
     from maria_owner import OwnerStore
+    from provider_observations import collect
     import onboarding
     from onboarding import Onboarding
     from owner_setup import OwnerSetup
@@ -265,11 +266,10 @@ def run(prefix):
                         raise
                     binds.append((provider, result))
                     return result
-                windows = []
 
-                def recording_windows():
-                    windows.append(None)  # the console process has no Codex account
-                    return None
+                console_sample = [dict(window_key=key, window_minutes=minutes, used_percent=88,
+                                       resets_at=int(time.time()) + 7200)
+                                  for key, minutes in (("primary", 300), ("secondary", 10080))]
 
                 def seat_windows(cid):
                     return sql(f"""USE nexus; SELECT CONCAT(COUNT(*),':',COALESCE(GROUP_CONCAT(
@@ -294,7 +294,7 @@ def run(prefix):
                 with patch("onboarding.catalogue", return_value=[SLOT]), \
                         patch.object(grok_holder_login, "CODEX_LOGIN_SOCKET", launcher.path), \
                         patch("onboarding.agent_readiness.bridge_bind", recording_bind), \
-                        patch("codex_adapter.read_subscription_windows", recording_windows), \
+                        patch("codex_adapter.read_subscription_windows", return_value=console_sample) as console_read, \
                         patch("codex_adapter.begin", side_effect=AssertionError("codex_adapter.begin")), \
                         patch("codex_adapter.login_state", side_effect=AssertionError("codex_adapter.login_state")), \
                         patch("codex_adapter.disconnect", side_effect=AssertionError("codex_adapter.disconnect")):
@@ -338,7 +338,6 @@ def run(prefix):
                     print("EVIDENCE after card selection: selected=%s connections=%s effects=%s"
                           % (sel0, conns0, effects(cid)), flush=True)
                     ob.dispatch.sessions.clear()  # as after a selection made in another console process
-                    # --- control A: NOT verified: nothing taken over -----------------------------------------------
                     # --- control: the launcher's quota read fails ----------------------------------------------
                     launcher.asked.clear()
                     launcher.quota = lambda: {"error": "zlyhanie"}
@@ -352,8 +351,7 @@ def run(prefix):
                           "control: takeover of the same CID")
                     check(("kvota", cid) in launcher.asked, "control: the console asked the launcher 'kvota' for the CID",
                           launcher.asked)
-                    check(windows and all(w is None for w in windows),
-                          "control: console account read first (read_subscription_windows -> None)", windows)
+                    check(not console_read.called, "control: a failed holder read never falls back to the console")
                     check(seat_windows(cid).startswith("0:"), "control: no seat_limit_window row", seat_windows(cid))
                     check(rc and all(a["quota"] == "unknown" and "quota_unknown" in a["reasons"] and not a["dispatchable"]
                                      for a in rc), "control: quota_unknown, not dispatchable",
@@ -367,7 +365,6 @@ def run(prefix):
                             {"window_key": "secondary", "used_percent": 40, "window_minutes": 10080,
                              "resets_at": resetw}]
                     launcher.asked.clear()
-                    windows.clear()
                     launcher.quota = lambda: {"windows": live, "observed_at": int(time.time())}
                     roster = fresh_roster()
                     rows = readiness(store)
@@ -378,7 +375,7 @@ def run(prefix):
                           flush=True)
                     check([r for r in launcher.asked if r[0] == "kvota"] == [("kvota", cid)],
                           "exactly one 'kvota' request with the CID", launcher.asked)
-                    check(windows == [None], "console account asked first, then the bridge", windows)
+                    check(not console_read.called, "bound quota comes exclusively from the holder")
                     utc = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                     want = "2:five_hour/12.00/device_app/%s,weekly/40.00/device_app/%s" % (utc(reset5), utc(resetw))
                     check(got.startswith("2:five_hour/12") and "weekly/40" in got and utc(reset5) in got
@@ -423,6 +420,14 @@ def run(prefix):
                           "freshness control: a stamp older than sampled-1 is not accepted (not positive)",
                           (got_o, [(a["quota"], a["reasons"]) for a in rows_o]))
                     check(selected() == sel0 and connections() == conns0, "freshness: same selection and CID")
+                    check(not console_read.called, "slow and stale samples never cause a console read")
+
+                    # Positive control for the spy. This diagnostic has no binding and cannot update a seat.
+                    launcher.asked.clear()
+                    diagnostic = collect("codex", "subscription")
+                    check(console_read.call_count == 1 and not launcher.asked and diagnostic["binding"] is None
+                          and diagnostic["status"] == "observed" and diagnostic["windows"] == console_sample,
+                          "only an unbound diagnostic reads the distinct simulated console windows")
             finally:
                 if launcher:
                     launcher.close()

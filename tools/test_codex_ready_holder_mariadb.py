@@ -14,8 +14,8 @@ init-owner-db.sh creates it (unix_socket, role nexus_owner_console). Through the
 - the card's login Onboarding.invoke(login codex chatgpt_device) -> codex_select -> owner_codex_bridge_bind:
   holder_missing; holder inserted by root + install-canonical-thread.sh -> bound;
 - a fake launcher on a temporary login.sock answers 'stav' (console side: HolderLogin(path, provider='codex'));
-- Onboarding.roster() -> takeover -> AgentDispatch.refresh(required=True) -> provider_observations.collect (the
-  real codex_adapter.read_subscription_windows on the console profile, recorded) -> report_local +
+- Onboarding.roster() -> takeover -> AgentDispatch.refresh(required=True) -> provider_observations.collect
+  (synthetic windows from the same holder socket for the selected CID only, no console read) -> report_local +
   bind_authenticated; controls A (NEOVERENE) and B (OVERENE only for another CID);
 - a fresh AgentDispatch.restart() (suspend, changed=1) and a new Onboarding.roster(); then the card's status.
 No network, no credentials, no native application (codex_adapter begin/login_state/disconnect raise).
@@ -73,10 +73,11 @@ def unit_text(commit, path):
 
 
 class FakeLauncher:
-    """login.sock of the bridge launcher: answers {'op':'stav'} with the configured state."""
+    """Simulate status and the two quota windows on the selected holder's login.sock."""
 
     def __init__(self, path, stav="OVERENE"):
         self.path, self.stav, self.asked = str(path), stav, []
+        self.weekly = 40
         self.only = None  # when set: OVERENE only for this connection, NEOVERENE for any other
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.srv.bind(self.path)
@@ -103,7 +104,16 @@ class FakeLauncher:
                     continue
                 self.asked.append((req.get("op"), req.get("connection")))
                 stav = self.stav if self.only is None or req.get("connection") == self.only else "NEOVERENE"
-                conn.sendall((json.dumps({"stav": stav, "dovod": "fixture"}) + "\n").encode())
+                if req.get("op") == "stav":
+                    answer = {"stav": stav, "dovod": "fixture"}
+                elif req.get("op") == "kvota" and stav == "OVERENE" and self.only is not None:
+                    now = int(time.time())
+                    windows = [dict(window_key=key, window_minutes=minutes, used_percent=used, resets_at=now + 7200)
+                               for key, minutes, used in (("primary", 300, 0), ("secondary", 10080, self.weekly))]
+                    answer = {"windows": windows, "observed_at": now}
+                else:
+                    answer = {"error": "denied"}
+                conn.sendall((json.dumps(answer) + "\n").encode())
 
     def close(self):
         self.srv.close()
@@ -116,7 +126,6 @@ def run(prefix):
     from owner_setup import OwnerSetup
     import agent_dispatch
     import agent_readiness
-    import codex_adapter
     import grok_holder_login
     console = pwd.getpwuid(os.getuid()).pw_name
     assert os.getuid() != 0, "run as an ordinary user: the console account must not be root"
@@ -243,8 +252,6 @@ def run(prefix):
                     return [(a["id"], a["state"], a["reason"]) for a in answer["agents"] if a["provider"] == "codex"]
 
                 launcher = FakeLauncher(root / "login.sock", stav="OVERENE")
-                # Quota through the bridge is tested elsewhere; never reach a real launcher on the host.
-                grok_holder_login.CODEX_LOGIN_SOCKET = str(root / "no-codex-quota.sock")
 
                 def console_onboarding(on):
                     ob = Onboarding(on)
@@ -263,21 +270,24 @@ def run(prefix):
                         raise
                     binds.append((provider, result))
                     return result
-                windows = []
-                real_windows = codex_adapter.read_subscription_windows
 
-                def recording_windows():
-                    try:
-                        result = real_windows()
-                    except BaseException as exc:
-                        windows.append("raised " + type(exc).__name__)
-                        raise
-                    windows.append(result)
-                    return result
+                def quota_calls():
+                    return [target for op, target in launcher.asked if op == "kvota"]
+
+                def measured(cid, weekly):
+                    return sql(f"""USE nexus; SELECT COUNT(*) FROM seat_limit_window w
+                        JOIN readiness_connection c ON c.seat_id=w.seat_id
+                        JOIN readiness_report rr ON rr.connection_id=c.connection_id AND rr.measured_at=w.measured_at
+                        WHERE c.connection_id='{cid}' AND w.measure_method='readiness:{cid}'
+                          AND w.source='device_app' AND w.resets_at > UTC_TIMESTAMP()
+                          AND ((w.window_kind='five_hour' AND w.used_pct=0)
+                            OR (w.window_kind='weekly' AND w.used_pct={weekly}))""") == "2"
 
                 with patch("onboarding.catalogue", return_value=[SLOT]), \
                         patch("onboarding.agent_readiness.bridge_bind", recording_bind), \
-                        patch("codex_adapter.read_subscription_windows", recording_windows), \
+                        patch.object(grok_holder_login, "CODEX_LOGIN_SOCKET", launcher.path), \
+                        patch("codex_adapter.read_subscription_windows",
+                              side_effect=AssertionError("unexpected console quota")) as console_read, \
                         patch("codex_adapter.begin", side_effect=AssertionError("codex_adapter.begin")), \
                         patch("codex_adapter.login_state", side_effect=AssertionError("codex_adapter.login_state")), \
                         patch("codex_adapter.disconnect", side_effect=AssertionError("codex_adapter.disconnect")):
@@ -342,14 +352,15 @@ def run(prefix):
                     check(selected() == sel0 and connections() == conns0, "controls A/B: selection and CID unchanged")
                     # --- takeover ------------------------------------------------------------------------------------
                     ob._codex_holder_cache.clear()
-                    launcher.only = None
+                    check(not quota_calls() and not console_read.called, "controls A/B: no quota lookup")
+                    launcher.only = cid
                     with patch("onboarding.agent_dispatch.agent_readiness.transition",
                                side_effect=AssertionError("transition during takeover")) as tr:
                         roster = ob.roster()
                         check(not tr.called, "roster() takeover made no transition")
                     after = effects(cid)
-                    print("EVIDENCE after roster(): report|app|thread=%s roster codex=%s read_subscription_windows=%r"
-                          % (after, codex_state(roster), windows), flush=True)
+                    print("EVIDENCE after roster(): report|app|thread=%s roster codex=%s"
+                          % (after, codex_state(roster)), flush=True)
                     s = ob.dispatch.sessions.get("codex")
                     check(s is not None and (s.generation, s.confirmed_action, s.bound) == (cid, True, True),
                           "takeover session has the same CID, confirmed_action, bound", s)
@@ -360,9 +371,8 @@ def run(prefix):
                           "4. Codex in the roster is not 'unbound'", codex_state(roster))
                     check(selected() == sel0 == f"{cid}/chatgpt_device" and connections() == conns0,
                           "5. selection and CID unchanged, no new readiness_connection", (sel0, selected()))
-                    check(windows and all(w is None for w in windows),
-                          "collect: read_subscription_windows on the console profile -> None (unknown windows)",
-                          windows)
+                    check(quota_calls() == [cid] and measured(cid, 40) and not console_read.called,
+                          "collect: selected holder only, measured zero and weekly usage recorded for this CID")
 
                     # --- console restart -----------------------------------------------------------------------
                     calls = []
@@ -407,6 +417,8 @@ def run(prefix):
                     check(selected() == sel0, "restart: the selection stays", selected())
                     check(suspended.startswith("0:offline|unknown|"),
                           "restart: authenticated=0, app_client 'unknown'", suspended)
+                    launcher.asked.clear()
+                    launcher.weekly = 41
                     ob2 = console_onboarding(OwnerStore(str(sock)))
                     roster2 = ob2.roster()
                     after2 = effects(cid)
@@ -419,10 +431,14 @@ def run(prefix):
                     check(selected() == sel0 and connections() == conns0, "after restart: same selection and CID",
                           (selected(), connections()))
 
+                    check(quota_calls() == [cid] and measured(cid, 41) and not console_read.called,
+                          "after restart: fresh holder request for the same CID and both windows")
+                    launcher.asked.clear()
                     # --- a second restart, taken over by the card's status (codex_device('status')) ---------------
                     onboarding.Onboarding._live = None
                     agent_dispatch.AgentDispatch(OwnerStore(str(sock))).restart()
                     check(effects(cid).startswith("0:offline|unknown|"), "second restart suspended again", effects(cid))
+                    launcher.weekly = 42
                     ob3 = console_onboarding(OwnerStore(str(sock)))
                     status = ob3.invoke(dict(CARD, action="status"), owner_session="owner-b")
                     after3 = effects(cid)
@@ -433,6 +449,8 @@ def run(prefix):
                           "card status (OVERENE) took the selection over: authenticated=1, signed_in, manager thread",
                           (status, after3))
                     check(selected() == sel0 and connections() == conns0, "card status: same selection and CID")
+                    check(quota_calls() == [cid] and measured(cid, 42) and not console_read.called,
+                          "card status: fresh holder request for the same CID and both windows")
             finally:
                 if launcher:
                     launcher.close()
