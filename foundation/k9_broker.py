@@ -71,7 +71,8 @@ FIELDS = {
     'rotate': ({'action', 'account_id', 'credential', 'expected_generation', 'request_id', 'actor'},
                {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model', 'expected_model',
                'identity_confirm'}),
-    'verify': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'model', 'expected_model'}),
+    'verify': ({'action', 'account_id', 'expected_generation', 'request_id'},
+               {'model', 'expected_model', 'expected_revision'}),
     'remove': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'confirm'}),
     'connect': ({'action', 'account_id', 'expected_generation', 'request_id', 'actor'}, {'identity_confirm'}),
     'identity_text': ({'action'}, set()),
@@ -149,6 +150,20 @@ def expected_of(data, key=None):
     value = data['expected_model']
     wire.require(isinstance(value, str) and (value == '' or (wire.MODEL.fullmatch(value) is not None
                                                              and (key is None or key not in value))))
+    return value
+
+
+# The account row a work or balance lease and a returned work answer stay bound to (Codex 2001341, c611ec60).
+GRANT_FIELDS = ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider', 'model')
+
+
+def revision_of(data):
+    """expected_revision of verify (POSUDOK K3 point 4): None when absent, else the model revision of the account the
+    caller saw in list or status, a whole number as model_apply takes it. It is part of the request fingerprint."""
+    if 'expected_revision' not in data:
+        return None
+    value = data['expected_revision']
+    wire.require(type(value) is int and 0 < value < 2 ** 32)
     return value
 
 
@@ -266,7 +281,11 @@ def running_model(stored):
     if not isinstance(doc, dict) or doc.get('model_origin') not in ('pinned', 'default', 'caller', 'adapter'):
         return {}
     model = doc.get('model')
-    return {'model': model if isinstance(model, str) and model else None, 'model_origin': doc['model_origin']}
+    out = {'model': model if isinstance(model, str) and model else None, 'model_origin': doc['model_origin']}
+    # The model revision of the admission (POSUDOK K3 point 4); a request admitted before it has none.
+    if type(doc.get('revision')) is int:
+        out['revision'] = doc['revision']
+    return out
 
 
 # The owner's explicit confirmation that an xAI key is theirs and becomes their own Grok API worker (interface
@@ -486,6 +505,9 @@ class Broker:
         # The model of the account and the exact target of a model change (contract K3 point 8 and D1).
         out.update(self.model_fields(row))
         out['target'] = target_of(row)
+        # The model revision of the account (POSUDOK K3 point 4): verify takes it back as expected_revision.
+        if row.get('model_revision') is not None:
+            out['revision'] = int(row['model_revision'])
         return out
 
     def model_fields(self, row):
@@ -1121,6 +1143,7 @@ class Broker:
         expected = generation_of(data['expected_generation'])
         requested = model_of(data.get('model')) or ''
         expected_model = expected_of(data)
+        expected_revision = revision_of(data)
         rid = wire.identifier(data['request_id'])
         fp = fingerprint(data)
         with self.db.transaction() as cur:
@@ -1135,6 +1158,10 @@ class Broker:
                 row = self.account(cur, account, lock=True)
                 wire.require(row['generation'] == expected, 'conflict')
                 wire.require(row['state'] in ('key_saved', 'ready', 'failed'), 'busy')
+                if expected_revision is not None and int(row['model_revision']) != expected_revision:
+                    # The model setting changed since the caller looked, also when it came back (A -> B -> A,
+                    # POSUDOK K3 point 4): refused under the fence and the row lock, nothing written, no worker.
+                    raise self.stale_revision(self.targeted(cur, row))
                 wire.require(row['worker'] in self.worker_uids, 'unsupported_method')
                 # The model of the probe (contract K3 point 7 steps 1-4), judged in the admission transaction under
                 # the fence and the row lock: a refusal writes nothing and asks no worker.
@@ -1154,8 +1181,8 @@ class Broker:
                 # The model of this probe is fixed now (contract K3 point 5). The running request keeps it, so that
                 # a verification cut by a restart ends with the same model and origin (recover()).
                 cur.execute('UPDATE k9_request SET response=%s WHERE request_id=%s',
-                            (json.dumps({'model': model or None, 'model_origin': model_origin},
-                                        separators=(',', ':')), rid))
+                            (json.dumps({'model': model or None, 'model_origin': model_origin,
+                                         'revision': int(row['model_revision'])}, separators=(',', ':')), rid))
                 cur.execute("""UPDATE k9_account SET state='verifying',reason=NULL,state_changed_at=UTC_TIMESTAMP(3)
                                WHERE account_id=%s""", (account,))
                 if confirm:
@@ -1209,6 +1236,9 @@ class Broker:
                 # The model the probe got (null = unknown, the adapter chose) and its origin (contract K3 point 7).
                 result['model'] = model or None
                 result['model_origin'] = model_origin
+                # The model revision of the admission (POSUDOK K3 point 4): compared with the revision of list or
+                # status it shows a model change during the probe, also one that came back (A -> B -> A).
+                result['revision'] = int(row['model_revision'])
                 self.finish(cur, rid, result)
                 recorded = state == 'ready'
         except wire.Refused:
@@ -1530,7 +1560,7 @@ class Broker:
             # 2001341: a grant revoked or changed between the worker's answer and this return withholds the text.
             with self.db.transaction() as cur:
                 current = self.admit(cur, connection, generation)
-            wire.require(all(current[k] == row[k] for k in ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider', 'model')), 'conflict')
+            wire.require(all(current[k] == row[k] for k in GRANT_FIELDS), 'conflict')
             self.report(row['account_id'], row['generation'], reply)
             return {'text': answer['text']}
         code = answer.get('error')
@@ -1833,7 +1863,7 @@ class Broker:
                         self.check_xai_target(cur, account, current['connection_id'])
                 else:
                     admitted = self.admit(cur, entry['connection'], entry['generation'])
-                    wire.require(all(admitted[k] == row[k] for k in ('account_id', 'generation', 'kv_version', 'secret_ref', 'access_method', 'provider', 'model')), 'conflict')
+                    wire.require(all(admitted[k] == row[k] for k in GRANT_FIELDS), 'conflict')
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}
             # Below the database the vault lost the owner's key in a restore (Codex condition 3): the older restored

@@ -84,6 +84,7 @@ class BrokerSlot(unittest.TestCase):
         b.workers = {GROK: 'nxv-grok', DEEPSEEK: 'nxv-deepseek'}
         self.trace = []
         self.revoke_during_work = False
+        self.flip = None
 
         def offline_rpc(path, data, **options):
             if path.name == 'lease-files.sock':
@@ -94,6 +95,13 @@ class BrokerSlot(unittest.TestCase):
             assert b.reader(worker, dict(action='lease', ticket=data['ticket']))['ref'].endswith(':' + data['account_id'])
             assert b.reader(worker, dict(action='consume', ticket=data['ticket'])) == {'released': True}
             self.trace.append((data['action'], data['account_id'], data.get('connection_id')))
+            if data['action'] == 'probe' and self.flip == data['account_id']:
+                # The owner changes the model A -> B -> A while the probe runs (as model_apply writes it: the model and
+                # its revision, never the generation or the state).
+                with base.tx('root') as c:
+                    for model in ('qa-model-b', None):
+                        c.execute('UPDATE k9_account SET model=%s,model_revision=model_revision+1 WHERE account_id=%s',
+                                  (model, data['account_id']))
             if data['action'] == 'work' and self.revoke_during_work:
                 # The owner's revocation lands after the worker answered and before the broker returns (2001341).
                 with base.tx('root') as c:
@@ -266,6 +274,44 @@ class BrokerSlot(unittest.TestCase):
         self.assertIn(answer, ({'error': 'not_found'}, {'error': 'conflict'}))
         self.assertEqual(self.trace[-1], ('work', account, cid))
         self.assertEqual(scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,)), last)
+
+    def test_model_revision_shows_a_change_a_b_a_during_verify(self):
+        account = self.store()
+        revision = self.b.status(dict(action='status', account_id=account))['revision']
+        self.assertEqual(revision, scalar('SELECT model_revision FROM k9_account WHERE account_id=%s', (account,)))
+        listed = [a for a in self.b.list({'action': 'list'})['accounts'] if a['account_id'] == account]
+        self.assertEqual(listed[0]['revision'], revision)
+        calls, rid = len(self.trace), base.uid()
+        try:
+            self.b.verify(dict(action='verify', account_id=account, expected_generation=1, request_id=rid,
+                               expected_model='', expected_revision=revision + 1))
+            self.fail('a stale revision was admitted')
+        except self.wire.Refused as exc:
+            self.assertEqual((exc.code, exc.extra['revision'], exc.extra['record']['account_id']),
+                             ('stale_revision', revision, account))
+        self.assertEqual(scalar('SELECT COUNT(*) FROM k9_request WHERE request_id=%s', (rid,)), 0)
+        self.assertEqual(scalar('SELECT state FROM k9_account WHERE account_id=%s', (account,)), 'key_saved')
+        self.assertEqual(len(self.trace), calls)
+        self.refused(lambda d: self.b.verify(d), dict(action='verify', account_id=account, expected_generation=1,
+                     request_id=base.uid(), expected_model='', expected_revision=0), 'invalid_request')
+        self.flip, rid = account, base.uid()
+        self.assertEqual(self.b.verify(dict(action='verify', account_id=account, expected_generation=1,
+                                            request_id=rid, expected_model='', expected_revision=revision))['state'],
+                         'verifying')
+        end = time.monotonic() + 30
+        while self.b.status(dict(action='status', account_id=account))['state'] == 'verifying':
+            self.assertLess(time.monotonic(), end, 'the probe did not end')
+            time.sleep(0.025)
+        state = self.b.status(dict(action='status', account_id=account))
+        receipt = self.b.result(dict(action='result', request_id=rid))
+        # Generation, state and model are as before; only the revision tells that the model changed meanwhile.
+        self.assertEqual((receipt['state'], receipt['model'], receipt['revision']), ('ready', None, revision))
+        self.assertEqual((state['state'], state['generation'], state['effective_model']['id'], state['revision']),
+                         ('ready', 1, None, revision + 2))
+        self.assertEqual(base.broker.running_model('{"model":null,"model_origin":"adapter","revision":7}'),
+                         {'model': None, 'model_origin': 'adapter', 'revision': 7})
+        self.assertEqual(base.broker.running_model('{"model":"m","model_origin":"pinned"}'),
+                         {'model': 'm', 'model_origin': 'pinned'})
 
 
 if __name__ == '__main__':
