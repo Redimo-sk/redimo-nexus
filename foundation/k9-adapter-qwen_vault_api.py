@@ -114,13 +114,16 @@ def alive(key, transport=None):
                                                        'Content-Type': 'application/json', 'Accept': 'application/json'})
         response = conn.getresponse()
         if response.status != 200:
-            if response.status in (401, 403):
+            # A wrong or deleted key is 401 (InvalidApiKey). A 403 also means a model the account may not call, an
+            # exhausted free tier, an account in arrears or a restriction of the key, so an alive 403 is no
+            # rejected key: the broker fails an account only after rejected keys in a row (2001386 part 2).
+            if response.status == 401:
                 raise Refused('provider_rejected_key')
             if response.status in (408, 504):
                 raise Refused('provider_timeout')
             if response.status == 429 or response.status >= 500:
                 raise Refused('provider_unreachable')
-            # 404 included: the alive model is no model of the account.
+            # 403 and 404 included: 404 is an alive model that is no model of the account.
             raise Refused('provider_failed')
         raw = response.read(LIMIT + 1)
     finally:

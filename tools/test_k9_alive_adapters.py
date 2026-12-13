@@ -332,7 +332,7 @@ class QwenAlive(unittest.TestCase):
                 self.assertEqual(run_qwen(Endpoint(body=body), self.work, '', ''), {'error': 'provider_invalid_output'})
 
     def test_answers_of_the_service(self):
-        cases = ((401, 'provider_rejected_key'), (403, 'provider_rejected_key'), (404, 'provider_failed'),
+        cases = ((401, 'provider_rejected_key'), (403, 'provider_failed'), (404, 'provider_failed'),
                  (400, 'provider_failed'), (402, 'provider_failed'), (408, 'provider_timeout'),
                  (504, 'provider_timeout'), (429, 'provider_unreachable'), (500, 'provider_unreachable'))
         for status, code in cases:
