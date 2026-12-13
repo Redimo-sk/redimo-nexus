@@ -59,6 +59,53 @@ def run(coro):
     return asyncio.run(coro)
 
 
+
+def shell_lock_targets(text):
+    """Lock targets of `exec N<` / `exec N>` lines in a shell script, resolved through plain assignments in it
+    (name=value, also local/readonly and several on one line). A target that is only an unknown variable is None:
+    it could be any directory, so the caller rejects it. R7 2001400 (2)."""
+    import re
+    import shlex
+    values = {}
+    for line in text.splitlines():
+        line = line.split(" #", 1)[0].strip()
+        for part in re.split(r"[;&|]+", line):
+            words = part.split()
+            while words and words[0] in ("local", "readonly", "declare", "export"):
+                words = words[1:]
+            for word in words:
+                found = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", word)
+                if found:
+                    try:
+                        value = shlex.split(found.group(2))[0] if found.group(2) else ""
+                    except ValueError:
+                        value = found.group(2)
+                    values.setdefault(found.group(1), []).append(value)
+                else:
+                    break
+    def expand(word, depth=0):
+        variable = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(.*)", word)
+        if not variable or depth > 5:
+            return [word]
+        if variable.group(1) not in values:
+            return [None] if not variable.group(2) else [word]
+        out = []
+        for value in values[variable.group(1)]:
+            out += [None if v is None else v + variable.group(2) for v in expand(value, depth + 1)]
+        return out
+    targets = []
+    for line in text.splitlines():
+        found = re.match(r"\s*exec\s+[0-9]+\s*[<>]{1,2}\s*(\S+)", line)
+        if not found:
+            continue
+        try:
+            word = shlex.split(found.group(1))[0]
+        except ValueError:
+            word = found.group(1)
+        for target in expand(word):
+            targets.append(None if target is None else Path(target.rstrip("/") or "/"))
+    return targets
+
 class Core:
     """In-memory stand-in for the Nexus core behind the bridge: identities, revocations, presence, messages, ACKs,
     idempotency. It enforces what the gateway relies on (revoked generation refused, inbox per identity and live
@@ -1023,10 +1070,31 @@ class LauncherB1(unittest.TestCase):
         self.assertNotEqual(spustac.INSTANCE_LOCK, spustac.launcher.CONFIG.parent)
         preparation = (ROOT / "foundation/provider-preparation.sh").read_text(encoding="utf-8")
         self.assertIn("\nconfig=/etc/redimo-nexus\n", preparation)
+        # R7 2001400 (2): the real lock targets of every foundation script, also through shell variables
+        # (exec 9<"$base"), and no other python flock user names the instance lock directory
+        mutant = 'lockdir=/opt/redimo-nexus/\nexec 7<"$lockdir"\nflock -x 7\n'
+        self.assertIn(spustac.INSTANCE_LOCK, shell_lock_targets(mutant))
+        self.assertIn(spustac.INSTANCE_LOCK, shell_lock_targets("exec 7< /opt/redimo-nexus\n"))
+        self.assertIn(None, shell_lock_targets('exec 7<"$UNSET_ELSEWHERE"\n'))
+        seen = 0
         for script in sorted((ROOT / "foundation").glob("*.sh")):
-            for line in script.read_text(encoding="utf-8").splitlines():
-                if line.lstrip().startswith("exec ") and "<" in line:
-                    self.assertNotIn(str(spustac.INSTANCE_LOCK) + '"', line + '"', script.name)
+            targets = shell_lock_targets(script.read_text(encoding="utf-8"))
+            seen += len(targets)
+            self.assertNotIn(None, targets, script.name)
+            self.assertNotIn(spustac.INSTANCE_LOCK, targets, script.name)
+        self.assertGreaterEqual(seen, 10)
+        self.assertIn(Path("/etc/redimo-nexus"),
+                      shell_lock_targets((ROOT / "foundation/provider-preparation.sh").read_text(encoding="utf-8")))
+        for module in sorted((ROOT / "foundation").glob("*.py")):
+            text = module.read_text(encoding="utf-8")
+            if "flock" not in text or module.name == "grok_nexus_spustac.py":
+                continue
+            if module.name == "nexus_upgrade.py":
+                # its base default is /opt/redimo-nexus, its lock is a file under /run/lock (R7 2001400, doklad 1)
+                self.assertIn('"--lock", default="/run/lock/redimo-nexus-setup.lock"', text)
+                continue
+            for quote in '"\'':
+                self.assertNotIn(quote + str(spustac.INSTANCE_LOCK) + quote, text, module.name)
         # a directory of another owner or one writable by group or others is no lock
         other = tempfile.mkdtemp()
         self.assertIsNone(spustac.single_instance(Path(other), me + 1))
@@ -1035,6 +1103,10 @@ class LauncherB1(unittest.TestCase):
         os.chmod(other, 0o757)
         self.assertIsNone(spustac.single_instance(Path(other), me))
         os.chmod(other, 0o755)
+        # R7 2001400 (3): a symlink to an otherwise valid directory is no lock (O_NOFOLLOW), the directory itself is
+        link = Path(tempfile.mkdtemp()) / "odkaz"
+        link.symlink_to(other, target_is_directory=True)
+        self.assertIsNone(spustac.single_instance(link, me))
         second = spustac.single_instance(Path(other), me)
         self.assertIsNotNone(second)
         os.close(second)

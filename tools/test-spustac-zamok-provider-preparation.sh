@@ -62,6 +62,29 @@ rc=0; timeout 30 bash "$target/provider-preparation.sh" install-monitor || rc=$?
 echo "PASS check (rc 4), prepare (rc $prc, no timeout) and install-monitor (rc 0) finish while the launcher runs."
 kill "$held"; wait "$held" || true
 
+# R7 2001400 (3): the holder in its own mount namespace sees /opt/redimo-nexus read-only (as ProtectSystem=strict
+# does); the lock still excludes a second launcher here, and after SIGKILL of the holder the lock is free again
+unshare --mount -- "$BASH" -c '
+mount --make-rprivate /
+mount --bind /opt/redimo-nexus /opt/redimo-nexus
+mount -o remount,bind,ro /opt/redimo-nexus
+if touch /opt/redimo-nexus/zapis 2>/dev/null; then echo "not read-only"; exit 1; fi
+exec python3 -I -B -c "
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import grok_nexus_spustac as s
+assert s.single_instance() is not None, \"no lock\"
+print(\"drzi\", flush=True)
+time.sleep(600)" "$1"' _ "$root/foundation" >/opt/holder.out 2>&1 &
+held=$!
+for _ in $(seq 50); do grep -q drzi /opt/holder.out 2>/dev/null && break; sleep .1; done
+grep -q drzi /opt/holder.out || { cat /opt/holder.out; exit 1; }
+[[ $(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import grok_nexus_spustac as s; print(s.single_instance())' "$root/foundation") = None ]]
+echo 'PASS a holder in its own mount namespace with a read-only bind mount excludes a second launcher.'
+{ kill -KILL "$held"; wait "$held"; } 2>/dev/null || true
+[[ $(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import grok_nexus_spustac as s; print(s.single_instance() is not None)' "$root/foundation") = True ]]
+echo 'PASS after SIGKILL of the holder the instance lock is taken again.'
+
 # the old lock on the configuration directory: check would wait for the whole life of the launcher
 holder /etc/redimo-nexus
 rc=0; timeout 3 bash "$target/provider-preparation.sh" check || rc=$?
