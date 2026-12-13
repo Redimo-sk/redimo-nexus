@@ -804,6 +804,20 @@
   "sha256": "cf138ddc9742d04f71a04d78b345daf0d92edcc8c93d006bc636a99772ff3a3f",
   "rerunnable": true,
   "rollback": "Forward-only expand. Restore the previous application (R6f4): the broker stages no API worker per K9 account and calls neither k9_api_slot_bind nor k9_api_slot_release. Nothing is removed (No-Delete): the table k9_api_slot with its rows and data_class rows, the procedures k9_api_slot_bind and k9_api_slot_release with their EXECUTE grants to nexus_k9, the views k9_api_slot_current, k9_xai_slot_current and owner_k9_api_slots with SELECT to nexus_owner_console, and the agent, seat, subscription and app rows of a staged worker stay; the previous application does not use them. The replaced view k9_work_scope keeps its columns, their order and its rows; is_active is stricter only for xai_vault_api without a current xAI slot and for accounts with a k9_api_slot row, which only 0095 creates."
+ },
+ {
+  "id": "0101",
+  "file": "bridge-capture-skip-counter.sql",
+  "kind": "expand",
+  "sha256": "4ce465c481b718eb8e1306e4b53c2768a3969cda6e5366629b47a36a2868b850",
+  "rerunnable": true,
+  "rollback": "Forward-only expand. Re-run 0071 bridge-owner-capture-resilience.sql (CREATE OR REPLACE) to restore the previous trigger and view: captures are skipped silently again. Nothing is removed (No-Delete): bridge_capture_skip with its rows, its data_class row and owner_bridge_capture_health with SELECT for nexus_owner_console stay; the previous application does not read them.",
+  "allow": [
+   {
+    "rule": "trigger on an existing table",
+    "reason": "Replaces the 0071 capture trigger with the same statements. Only the optional capture handles ordinary SQL errors, and every handled error is now counted in bridge_capture_skip (time, reason, error number, ids; no text). Deadlocks, lock timeouts, interruptions, killed queries and rolled-back transactions are re-raised, also from the counter insert, so the caller cannot report a lost message as saved."
+   }
+  ]
  }
  ]
 }

@@ -61,7 +61,12 @@ def main(prefix, db):
     for forbidden in ("UPDATE reviewed_codex_pair_setting SET capture_enabled=0 WHERE singleton=1",
                       "SELECT COUNT(*) FROM bridge_owner_capture_candidate"):
         sql(forbidden, "nobody", success=False, expected_error="1142")
+    sql("SELECT COUNT(*) FROM bridge_capture_skip", "nobody", success=False, expected_error="1142")
+    assert owner("SELECT CONCAT_WS(':',skipped,sql_errors,setting_missing) FROM owner_bridge_capture_health") == "0:0:0"
+    assert sql("SELECT class FROM data_class WHERE table_name='bridge_capture_skip' AND column_name=''") == "T2"
+    assert sql("SELECT DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='bridge_owner_capture_candidate'") == "root@localhost"
     print("PASS console cannot change capture configuration or read the private provenance source")
+    print("PASS 2000786: the console reads only the skip counter (0), the raw skip rows stay private, the candidate view has an explicit DEFINER")
     text, digest = terms(ROOT / "foundation/START.md")
     actor = unix_actor(pwd.getpwnam("nobody").pw_uid)
     sql(f"""SET @o=(SELECT id FROM person WHERE person_key='foundation-owner');
@@ -98,7 +103,8 @@ def main(prefix, db):
         with owner_web(path, db, env, fixture_entry=Path(__file__)):
             captures = []
             persisted = {}
-            def post(case, capture, recipients=("codex", "grok")):
+            def post(case, capture, recipients=("codex", "grok"), skip=None):
+                skipped = int(sql("SELECT COUNT(*) FROM bridge_capture_skip"))
                 rid = str(uuid.uuid4())
                 label = "Public QA " + case
                 args = [str(tid), rid, label, *recipients]
@@ -112,6 +118,13 @@ def main(prefix, db):
                 assert sql(f"SELECT GROUP_CONCAT(p.provider_key ORDER BY p.provider_key) FROM owner_message_recipient r JOIN provider p ON p.id=r.provider_id WHERE r.message_id={mid}") == ",".join(sorted(recipients))
                 actual = sql(f"SELECT connection_id FROM bridge_owner_input WHERE message_id={mid}")
                 assert actual == (capture or ""), (case, actual, capture)
+                rows = sql(f"SELECT CONCAT_WS(':',reason,COALESCE(error_code,'-'),p.provider_key) FROM bridge_capture_skip s JOIN provider p ON p.id=s.provider_id WHERE s.message_id={mid}")
+                expected = f"{skip[0]}:{skip[1] if skip[1] else '-'}:codex" if skip else ""
+                assert rows == expected and int(sql("SELECT COUNT(*) FROM bridge_capture_skip")) == skipped + bool(skip), (case, rows, expected)
+                health = owner("SELECT CONCAT_WS(':',skipped,sql_errors,setting_missing) FROM owner_bridge_capture_health")
+                assert health.split(":")[0] == str(skipped + bool(skip)), (case, health)
+                if skip:
+                    print(f"PASS 2000786 {case}: message saved, capture skipped and counted ({expected}), owner counter {health}", flush=True)
                 if capture:
                     captures.append((mid,capture))
                 for table in ("manager_pair_effect", "bridge_manual_delivery", "manager_export_review", "manager_pair_review"):
@@ -161,16 +174,34 @@ CREATE TRIGGER qa_capture_unavailable BEFORE INSERT ON bridge_owner_input FOR EA
 BEGIN UPDATE qa_fault_counter SET n=n+1; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture_capture_unavailable'; END//
 DELIMITER ;""")
             sql("FLUSH TABLES")
-            post("optional-write-failed", None)
+            post("optional-write-failed", None, skip=("sql_error", 1644))
             assert sql("SELECT n FROM qa_fault_counter") == "1"
             sql("DROP TRIGGER qa_capture_unavailable; FLUSH TABLES")
+            for code, state in ((1370, "42000"), (1142, "42000")):
+                sql(f"""DELIMITER //
+CREATE TRIGGER qa_capture_denied BEFORE INSERT ON bridge_owner_input FOR EACH ROW
+BEGIN UPDATE qa_fault_counter SET n=n+1; SIGNAL SQLSTATE '{state}' SET MYSQL_ERRNO={code}, MESSAGE_TEXT='fixture_capture_denied'; END//
+DELIMITER ;""")
+                sql("FLUSH TABLES")
+                post(f"optional-write-denied-{code}", None, skip=("sql_error", code))
+                sql("DROP TRIGGER qa_capture_denied; FLUSH TABLES")
+            assert sql("SELECT n FROM qa_fault_counter") == "3"
+            # Real 1449: the private candidate view with a DEFINER account that does not exist.
+            unit = (ROOT / "foundation/bridge-capture-skip-counter.sql").read_text()
+            view = unit[unit.index("CREATE OR REPLACE ALGORITHM=MERGE DEFINER=CURRENT_USER"):]
+            view = view[:view.index(";") + 1]
+            sql(view.replace("DEFINER=CURRENT_USER", "DEFINER='qa_ghost'@'localhost'"))
+            sql("FLUSH TABLES")
+            post("candidate-view-definer-missing", None, skip=("sql_error", 1449))
+            sql(view)
+            sql("FLUSH TABLES")
             post("fault-cleared", current)
             # Add a test-only FK to the optional sink. It accepts all earlier captures. The
             # next local message has no row in this test allow-list, so the real engine raises 1452.
             sql("""CREATE TABLE qa_capture_existing_id(id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB;
                    INSERT INTO qa_capture_existing_id SELECT DISTINCT message_id FROM bridge_owner_input;
                    ALTER TABLE bridge_owner_input ADD CONSTRAINT qa_capture_fk FOREIGN KEY(message_id) REFERENCES qa_capture_existing_id(id)""")
-            fk_mid = post("optional-fk-refusal", None)
+            fk_mid = post("optional-fk-refusal", None, skip=("sql_error", 1452))
             assert sql(f"SELECT COUNT(*) FROM qa_capture_existing_id WHERE id={fk_mid}") == "0"
             sql(f"""INSERT INTO bridge_owner_input(message_id,provider_id,connection_id,source_sha)
                     SELECT message_id,provider_id,connection_id,source_sha FROM bridge_owner_capture_candidate WHERE message_id={fk_mid}""",
@@ -188,6 +219,12 @@ DELIMITER ;""")
             assert back == old and sql(f"SELECT COUNT(*) FROM bridge_owner_input WHERE message_id={old}") == "0"
             assert sql(f"SELECT COUNT(*) FROM owner_message_recipient WHERE message_id={old}") == "2"
             print("PASS re-enabled replay of a skipped UUID retains both local receipts without backfill")
+            sql("CREATE TABLE qa_setting_copy AS SELECT * FROM reviewed_codex_pair_setting WHERE singleton=1; DELETE FROM reviewed_codex_pair_setting WHERE singleton=1")
+            post("setting-row-missing", None, skip=("setting_missing", None))
+            sql("INSERT INTO reviewed_codex_pair_setting SELECT * FROM qa_setting_copy; DROP TABLE qa_setting_copy")
+            post("setting-row-restored", current)
+            assert owner("SELECT CONCAT_WS(':',skipped,sql_errors,setting_missing) FROM owner_bridge_capture_health") == "6:5:1"
+            print("PASS 2000786: owner counter 6 skips = 5 SQL errors (1644, 1370, 1142, 1449, 1452) + 1 missing setting; capture-disabled and no-pair are not counted")
             sql(f"UPDATE manager_pair_scope SET valid_until=UTC_TIMESTAMP()-INTERVAL 1 SECOND WHERE thread_id={tid}")
             unmapped = post("no-pair", None)
             assert sql(f"SELECT COUNT(*) FROM manager_pair_target WHERE message_id={unmapped}") == "0"
