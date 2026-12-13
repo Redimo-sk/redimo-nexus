@@ -165,6 +165,9 @@ class Measure(qa.Scenario):
         self.original = (QA.tree / 'k9-methods.json').read_bytes()
         self.methods_doc = json.loads(self.original.decode('utf-8'))
         self.acc, self.prompts, self.seq, self.unit_id = {}, [], 0, None
+        # A marker of this run in every work prompt: the P4 search finds a prompt in any encoding that keeps ASCII,
+        # and never in this file.
+        self.marker = 'K9QA-OBSAH-' + secrets.token_hex(8)
         self.m9_total, self.m9_bad = 0, []
 
     # ---- broker, catalogue, pauses -------------------------------------------------------------------------
@@ -448,7 +451,7 @@ class Measure(qa.Scenario):
     def run_work(self, account, prompt, model='', m9=True):
         """work on the account's binding: (answer, model the provider got or None, origin of the admit line)."""
         self.seq += 1
-        prompt = '%s #%d' % (prompt, self.seq)
+        prompt = '%s #%d %s' % (prompt, self.seq, self.marker)
         self.prompts.append(prompt)
         target = self.scope(account)
         lines = len(self.admits())
@@ -1642,13 +1645,18 @@ class Measure(qa.Scenario):
             1 for prompt in self.prompts if prompt in log or ('ok:' + sha(prompt)[:16]) in log)
         record('M-9', 'v žurnáli brokera 0 výskytov fiktívneho kľúča, promptu a odpovede napodobeného poskytovateľa',
                found == 0, vyskyty=found, prompty=len(self.prompts))
+        contents = [self.marker.encode()] + [('ok:' + sha(prompt)[:16]).encode() for prompt in self.prompts]
+        p4 = ('podmienka P4: prompty a odpovede prác nie sú v žurnáloch služieb, vo výpise MariaDB, v audite OpenBao '
+              'ani v súboroch kontajnera')
         try:
-            self.leaks()
+            found = self.leaks(contents)
             record('únik', 'žiadny kľúč ani token v argv procesov, odpovediach, výpise MariaDB, audite OpenBao, logoch a '
                    'súboroch kontajnera', True)
+            record('obsah', p4, bool(self.prompts) and not found, prompty=len(self.prompts), miesta=found[:10])
         except Exception as exc:
             record('únik', 'žiadny kľúč ani token v argv procesov, odpovediach, výpise MariaDB, audite OpenBao, logoch '
                    'a súboroch kontajnera', False, chyba=type(exc).__name__, detail=mask(str(exc))[:300])
+            record('obsah', p4 + ' (nemerané: hľadanie kľúča zlyhalo)', False)
 
     def run(self):
         self.setup_db()

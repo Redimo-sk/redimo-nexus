@@ -352,6 +352,45 @@ class BrokerSlot(unittest.TestCase):
         self.assertEqual(base.broker.running_model('{"model":"m","model_origin":"pinned"}'),
                          {'model': 'm', 'model_origin': 'pinned'})
 
+    def test_a_key_serves_its_own_owner_on_this_installation_only(self):
+        """Condition P2 of the legal review of unit 0098: the key belongs to one owner and serves only that owner's
+        own installation. The key stays in this installation's vault (no action returns it). Its place (unit 0095)
+        names the installation and the owner; a place that names another installation, as in a database copied into
+        another Nexus, or another person is never admitted to work: no ticket, no lease, no worker call."""
+        account = self.store()
+        cid = self.binding(account)[0]['connection_id']
+        self.assertEqual(self.verified(account)['state'], 'ready')
+        generation = scalar('SELECT generation FROM readiness_connection WHERE connection_id=%s', (cid,))
+        with base.tx('root') as c:
+            c.execute("""SELECT s.id,s.provider_id,s.product FROM seat s JOIN readiness_connection rc
+                         ON rc.seat_id=s.id WHERE rc.connection_id=%s""", (cid,))
+            seat = c.fetchone()
+            c.execute("""INSERT INTO provider_rule(provider_id,product,usage_mode,decision,source_url,
+                         source_checked_at,source,created_by) VALUES (%s,%s,'api_worker','allowed',
+                         'https://example.invalid',UTC_TIMESTAMP(),'qa','qa')""", (seat['provider_id'], seat['product']))
+            c.execute('UPDATE seat SET allowed_rule_id=%s WHERE id=%s', (c.lastrowid, seat['id']))
+            c.execute("""INSERT INTO person(person_key,display_name,kind,source,created_by)
+                         VALUES (%s,'QA family','family','qa','qa')""", ('qa-family-' + uuid.uuid4().hex[:12],))
+            other = c.lastrowid
+            c.execute('SELECT instance_uuid,owner_id FROM k9_api_slot WHERE account_id=%s', (account,))
+            place = c.fetchone()
+        work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
+        self.assertEqual(scalar('SELECT COUNT(*) FROM owner_k9_api_slots WHERE account_id=%s', (account,)), 1)
+        self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
+        self.assertEqual(self.trace[-1], ('work', account, cid))
+        for column, foreign in (('instance_uuid', str(uuid.uuid4())), ('owner_id', other)):
+            calls = len(self.trace)
+            with base.tx('root') as c:
+                c.execute('UPDATE k9_api_slot SET %s=%%s WHERE account_id=%%s' % column, (foreign, account))
+            self.assertEqual(scalar('SELECT COUNT(*) FROM owner_k9_api_slots WHERE account_id=%s', (account,)), 0,
+                             column)
+            self.refused(lambda d: self.b.work(d), dict(work), 'conflict')
+            self.assertEqual(len(self.trace), calls, column)
+            with base.tx('root') as c:
+                c.execute('UPDATE k9_api_slot SET %s=%%s WHERE account_id=%%s' % column, (place[column], account))
+            self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, column)
+            self.assertEqual((len(self.trace), self.trace[-1]), (calls + 1, ('work', account, cid)), column)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

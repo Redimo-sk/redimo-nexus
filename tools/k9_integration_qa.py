@@ -1874,11 +1874,17 @@ class Scenario:
               'no unfinished request, one consent record per accepted store and rotate, no lease or request file',
               flush=True)
 
-    def leaks(self):
+    def leaks(self, contents=()):
         """Scenario 7: no canary key outside OpenBao's encrypted storage and no OpenBao token in logs, answers,
-        the database or the audit; nothing in any process argv during the whole run."""
+        the database or the audit; nothing in any process argv during the whole run. contents (condition P4 of the
+        legal review of unit 0098, inputs and outputs are not logged): byte strings of the run's work prompts and
+        answers, searched for in the service logs, the database dump (also as hex), the OpenBao audit and every file
+        of the container, not in the HTTP and helper answers that carry an answer to its caller. Returns the places
+        that hold any of them."""
         needles = [value.encode() for value in QA.canaries.values()]
         tokens = [value.encode() for value in QA.tokens]
+        contents = list(contents)
+        found = []
         self.sampler.halt.set()
         self.sampler.join(10)
         assert self.sampler.rounds > 100 and not self.sampler.hits, (self.sampler.rounds, self.sampler.hits[:5])
@@ -1898,18 +1904,31 @@ class Scenario:
         assert errors == known and (dump.returncode == 0 or known) and len(dump.stdout) > 100000, errors[:5]
         assert b'INSERT INTO `k9_account`' in dump.stdout and b'INSERT INTO `k9_connection`' in dump.stdout
         assert not any(item in dump.stdout for item in needles + tokens)
+        if any(item in dump.stdout for item in contents + [item.hex().upper().encode() for item in contents]):
+            found.append('mariadb-dump')
         audit = (VAULT_DATA / 'requests.audit').read_bytes()
         assert audit.count(b'hmac-sha256:') > 100 and not any(item in audit for item in needles + tokens)
+        if any(item in audit for item in contents):
+            found.append('openbao-audit')
         for log in QA.logs.iterdir():
             data = log.read_bytes()
             assert not any(item in data for item in needles + tokens), log.name
-        hits, files, size = scan_files(needles)
-        assert not hits, hits[:10]
+            if any(item in data for item in contents):
+                found.append('log ' + log.name)
+        hits, files, size = scan_files(needles + contents)
+        secret = [path for path in hits if holds(path, needles)]
+        assert not secret, secret[:10]
+        found += [path for path in hits if path not in secret]
         print('PASS scenario 7: process argv sampled %d times, %d HTTP and helper outputs, a full MariaDB dump '
               '(%d bytes, all table data; %d view definitions skipped by the base collation error), the OpenBao '
               'audit (HMAC only) and the service logs hold no key or token; %d files (%d MB) of the container, '
               'OpenBao storage included, hold no key' % (self.sampler.rounds, len(QA.answers), len(dump.stdout),
                                                           len(known), files, size // 1048576), flush=True)
+        if contents:
+            print('%s P4: %d work prompt and answer strings in the service logs, the MariaDB dump, the OpenBao audit '
+                  'and the files of the container: %s' % ('FAIL' if found else 'PASS', len(contents),
+                                                           ', '.join(found[:10]) or 'none'), flush=True)
+        return found
 
     def run(self):
         self.setup_db()
@@ -1943,6 +1962,16 @@ class Scenario:
         for sock in self.sockets.values():
             sock.close()
         self.sockets.clear()
+
+
+def holds(path, needles):
+    """Whether the file holds any of the needles: sorts a hit of scan_files by kind (an unreadable file counts)."""
+    try:
+        with open(path, 'rb') as handle:
+            data = handle.read()
+    except OSError:
+        return True
+    return any(item in data for item in needles)
 
 
 def scan_files(needles, skip=('/proc', '/sys', '/dev')):
