@@ -52,6 +52,17 @@ DETAIL_INTS = ('prepaidBalance', 'onDemandCap', 'onDemandUsed', 'monthlyLimit', 
 DETAIL_IDS = ('generation', 'owner', 'project', 'thread', 'agent')
 _plan_lock = threading.Lock()
 _plan_sample = None  # (cid, observed_at_ms, detail dict, binding dict or None) of the last Grok read
+_login_epoch = {}  # cid -> count of logins started or verified; a read older than the last one is never stored
+
+
+def _forget_detail(cid):
+    """R7 kolo 1, nález 5: a login for this connection ends its stored detail, and a read that began before it
+    can no longer store it (the registration may belong to the previous sign-in)."""
+    global _plan_sample
+    with _plan_lock:
+        _login_epoch[cid] = _login_epoch.get(cid, 0) + 1
+        if _plan_sample is not None and _plan_sample[0] == cid:
+            _plan_sample = None
 QUOTA_SECONDS = 70
 QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS = 'window', 'observed_at_ms', 'end_ms'
 QUOTA_KEYS = frozenset((QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS))
@@ -338,6 +349,8 @@ class HolderLogin:
         return {'ready': verified, 'login_state': login_state, 'holder_verified': verified}
 
     def begin(self, owner, cid, generation):
+        if self.provider == 'grok':
+            _forget_detail(cid)
         with self.lock:
             self._expire()
             attempt = self.attempt
@@ -385,6 +398,8 @@ class HolderLogin:
             attempt.result = result
             if result['stav'] == 'OVERENE':
                 self.verified = (attempt.cid, attempt.generation, attempt.id)
+                if self.provider == 'grok':
+                    _forget_detail(attempt.cid)  # a read during the login may carry the previous account
         attempt.close()
 
     @staticmethod
@@ -428,6 +443,15 @@ def holder_plan(cid, measured_ms):
     return None
 
 
+def holder_binding(cid, measured_ms):
+    """The launcher's binding of exactly this held observation (a copy), else None."""
+    with _plan_lock:
+        sample = _plan_sample
+    if sample is None or sample[:2] != (cid, measured_ms) or sample[3] is None:
+        return None
+    return dict(sample[3])
+
+
 def holder_detail(cid, measured_ms, binding_current):
     """2001247: a copy of the detail of exactly this committed observation, else None.
 
@@ -460,12 +484,14 @@ def holder_quota(provider, cid):
         if provider == 'grok':
             with _plan_lock:
                 _plan_sample = None
+                epoch = _login_epoch.get(cid, 0)
             sample = HolderLogin(LOGIN_SOCKET).quota_detail(cid)
             if sample is not None:
                 window, ms, end_ms, detail, binding = sample
                 if detail:
                     with _plan_lock:
-                        _plan_sample = (cid, ms, detail, binding)
+                        if _login_epoch.get(cid, 0) == epoch:
+                            _plan_sample = (cid, ms, detail, binding)
                 return window, ms, end_ms
         if provider == 'codex':
             return HolderLogin(CODEX_LOGIN_SOCKET, provider='codex').quota(cid)

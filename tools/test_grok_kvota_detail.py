@@ -205,24 +205,82 @@ class Cursor:
         return self.snapshot
 
 
-SNAP = {"generations": 1, "generation": 41, "owners": 1, "owner": 3, "canonical": 1, "agents": 1, "agent": 5}
+SNAP = {"generations": 1, "generation": 41, "owners": 1, "owner": 3, "canonical": 1, "agents": 1, "agent": 5,
+        "live": 1}
 
 
 class SnapshotTest(unittest.TestCase):
     def test_match(self):
         cur = Cursor(dict(SNAP))
         self.assertTrue(grok_limits._binding_current(cur, CID)(dict(BINDING)))
-        self.assertEqual(cur.calls[0][1], {"cid": CID, "thread": 17})
+        # R7 kolo 1, nález 1: the live binding is read for exactly the launcher's binding.
+        self.assertEqual(cur.calls[0][1], {"cid": CID, "generation": 41, "owner": 3, "project": 9, "thread": 17,
+                                           "agent": 5})
+        self.assertIn("owner_grok_live_binding", cur.calls[0][0])
 
     def test_every_difference_refuses(self):
         for key, value in (("generations", 2), ("generation", 40), ("owners", 0), ("owner", 4),
-                           ("canonical", 0), ("agents", 2), ("agent", 6)):
+                           ("canonical", 0), ("agents", 2), ("agent", 6), ("live", 0), ("live", 2)):
             with self.subTest(key=key):
                 self.assertFalse(grok_limits._binding_current(Cursor(dict(SNAP, **{key: value})), CID)(dict(BINDING)))
         self.assertFalse(grok_limits._binding_current(Cursor(None), CID)(dict(BINDING)))
         self.assertFalse(grok_limits._binding_current(None, CID)(dict(BINDING)), "no cursor, no detail")
         self.assertFalse(grok_limits._binding_current(Cursor(dict(SNAP)), OTHER)(dict(BINDING)))
         self.assertFalse(grok_limits._binding_current(Cursor(dict(SNAP)), CID)(dict(BINDING, mode="api")))
+        for key in ("generation", "owner", "project", "thread", "agent"):
+            with self.subTest(missing=key):
+                cur = Cursor(dict(SNAP))
+                self.assertFalse(grok_limits._binding_current(cur, CID)(dict(BINDING, **{key: None})))
+                self.assertEqual(cur.calls, [], "a malformed binding is refused before any statement")
+
+
+class FinalConfirmationTest(Base):
+    """R7 kolo 1, nález 1: owner_limit_cards confirms a private registration again in its last snapshot."""
+
+    def test_registration_current(self):
+        stamp = datetime(2026, 12, 12, 18, 0, 0, 123000)
+        ms = grok_limits._milliseconds(stamp)
+        at = grok_limits._utc(stamp)
+        console._plan_sample = (CID, ms, console.checked_detail(DETAIL), dict(BINDING))
+        self.assertTrue(grok_limits.registration_current(Cursor(dict(SNAP)), CID, at))
+        self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP, live=0)), CID, at),
+                         "the agent's scope ended after the read: no label")
+        self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP)), OTHER, at))
+        self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP)), CID, grok_limits._utc(stamp + timedelta(milliseconds=1))))
+        self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP)), CID, "not a time"))
+        console._plan_sample = (CID, ms, {"plan": "SuperGrok"}, None)
+        self.assertFalse(grok_limits.registration_current(Cursor(dict(SNAP)), CID, at), "a legacy read has no binding")
+
+
+class NewLoginTest(Base):
+    """R7 kolo 1, nález 5: a new login for the same connection ends the stored detail."""
+
+    def test_begin_forgets_the_detail(self):
+        self.read({"kvota_detail": reply()})
+        self.assertIsNotNone(console.holder_detail(CID, NOW_MS, lambda b: True))
+        login = console.HolderLogin(str(self.sock))
+        with self.assertRaises(console.Unavailable):  # the fake launcher refuses 'stav'; the detail is gone anyway
+            login.begin("owner-a", CID, 41)
+        self.assertIsNone(console.holder_detail(CID, NOW_MS, lambda b: True))
+        self.assertIsNone(console.holder_binding(CID, NOW_MS))
+
+    def test_other_connection_keeps_its_detail(self):
+        self.read({"kvota_detail": reply()})
+        console._forget_detail(OTHER)
+        self.assertIsNotNone(console.holder_detail(CID, NOW_MS, lambda b: True))
+
+    def test_read_overlapping_a_login_is_not_stored(self):
+        self.fake = FakeLauncher(self.sock, {"kvota_detail": reply()})
+        real = console.HolderLogin.quota_detail
+        def during_login(holder, cid):
+            got = real(holder, cid)
+            console._forget_detail(cid)  # a login started while the launcher answered
+            return got
+        with mock.patch.object(console, "LOGIN_SOCKET", str(self.sock)), \
+                mock.patch.object(console.HolderLogin, "quota_detail", during_login):
+            self.assertEqual(console.holder_quota("grok", CID), (WINDOW, NOW_MS, END_MS), "the window stays")
+        self.assertIsNone(console._plan_sample)
+        self.assertIsNone(console.holder_detail(CID, NOW_MS, lambda b: True))
 
 
 class ProjectionTest(Base):

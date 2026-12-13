@@ -309,11 +309,12 @@ def run(prefix):
                         cur.execute("SELECT agent_id FROM owner_readiness_scope WHERE BINARY connection_id=BINARY %s"
                                     " AND access_mode='subscription' LIMIT 1", (cid,))
                         agent_id = cur.fetchone()["agent_id"]
-                        cur.execute(grok_limits._BINDING_SNAPSHOT, {"cid": cid, "thread": 0})
+                        cur.execute(grok_limits._BINDING_SNAPSHOT, {"cid": cid, "thread": 0, "generation": 0, "owner": 0,
+                                                                    "project": 0, "agent": 0})
                         snap = cur.fetchone()
                     check(snap is not None and snap["generations"] == 1 and type(snap["generation"]) is int
                           and snap["owners"] == 1 and snap["agents"] == 1 and snap["agent"] == agent_id
-                          and snap["canonical"] == 0,
+                          and snap["canonical"] == 0 and snap["live"] == 0,
                           "2001247: the console role runs its binding snapshot (generation, owner, agent)", snap)
                     context = card.get("context", {})
                     check("registration_account" not in context and "resets" not in context

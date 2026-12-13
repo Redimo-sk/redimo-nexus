@@ -5,7 +5,7 @@ The caller supplies its authorized thread context and the exact selected connect
 Merge a returned service into the current view. None removes a missing selection. On
 database/contract errors discard the previous snapshot. No provider, key or cache I/O.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid5
 
@@ -92,21 +92,43 @@ SELECT (SELECT COUNT(DISTINCT g.generation) FROM owner_limits_scope g
        (SELECT MIN(s.agent_id) FROM owner_readiness_scope s
           JOIN owner_console_threads t ON t.id=s.thread_id AND t.thread_key='first'
          WHERE s.provider_key='grok' AND BINARY s.connection_id=BINARY %(cid)s AND s.access_mode='subscription'
-           AND s.access_method='grok_device' AND s.identity_ok=1) AS agent
+           AND s.access_method='grok_device' AND s.identity_ok=1) AS agent,
+       (SELECT COUNT(*) FROM owner_grok_live_binding l
+         WHERE BINARY l.connection_id=BINARY %(cid)s AND l.generation=%(generation)s AND l.owner_id=%(owner)s
+           AND l.project_id=%(project)s AND l.thread_id=%(thread)s AND l.agent_id=%(agent)s
+           AND l.access_mode='subscription') AS live
 """
+_BINDING_KEYS = ('generation', 'owner', 'project', 'thread', 'agent')
 
 
 def _binding_current(cursor, cid):
     """A check of the launcher's binding against one owner snapshot statement; False without a cursor."""
     def current(binding):
-        if cursor is None or binding.get('connection') != cid or binding.get('mode') != 'subscription':
+        if (cursor is None or binding.get('connection') != cid or binding.get('mode') != 'subscription'
+                or any(type(binding.get(k)) is not int for k in _BINDING_KEYS)):
             return False
-        cursor.execute(_BINDING_SNAPSHOT, {'cid': cid, 'thread': binding['thread']})
+        # R7 kolo 1, nález 1: the live holder binding itself (owner_grok_live_binding) for exactly this connection,
+        # generation, owner, project, thread, agent and mode, in the same statement as the selection.
+        cursor.execute(_BINDING_SNAPSHOT, dict({k: binding[k] for k in _BINDING_KEYS}, cid=cid))
         snap = cursor.fetchone()
         return (snap is not None and snap['generations'] == 1 and snap['generation'] == binding['generation']
                 and snap['owners'] == 1 and snap['owner'] == binding['owner'] and snap['canonical'] == 1
-                and snap['agents'] == 1 and snap['agent'] == binding['agent'])
+                and snap['agents'] == 1 and snap['agent'] == binding['agent'] and snap['live'] == 1)
     return current
+
+
+def registration_current(cursor, cid, measured_at):
+    """R7 kolo 1, nález 1: the final confirmation of a private registration detail in the owner's last snapshot.
+
+    True only when the held sample of exactly this observation still carries a binding that the live snapshot
+    confirms now; never raises."""
+    try:
+        stamp = datetime.fromisoformat(measured_at.replace('Z', '+00:00')).astimezone(timezone.utc).replace(tzinfo=None)
+        from grok_holder_login import holder_binding
+        binding = holder_binding(cid, _milliseconds(stamp))
+        return binding is not None and _binding_current(cursor, cid)(binding) is True
+    except Exception:
+        return False
 
 
 def _v2(service, row, duplicate, include_registration, cursor=None):
