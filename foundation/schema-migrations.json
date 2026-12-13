@@ -834,6 +834,14 @@
     "reason": "Replaces the 0071 capture trigger with the same statements. Only the optional capture handles ordinary SQL errors, and every handled error is now counted in bridge_capture_skip (time, reason, error number, ids; no text). Deadlocks, lock timeouts, interruptions, killed queries and rolled-back transactions are re-raised, also from the counter insert, so the caller cannot report a lost message as saved."
    }
   ]
+ },
+ {
+  "id": "0098",
+  "file": "k9-api-provider-rules.sql",
+  "kind": "expand",
+  "sha256": "28c3b08a51d528ec6afe583dc0750f1cdcbd3da0d8d3007b212832f77c02bde3",
+  "rerunnable": true,
+  "rollback": "Forward-only expand of release data. Restore the previous application: it never uses an api_worker release rule, because api_allowed needs seat.allowed_rule_id to point at the rule and only the owner's consent path (Z1b, owner_api_chat_set) writes it; this unit writes no seat. Nothing is removed (No-Delete): the provider_rule rows with source 'release' and source_ref '2001341-Z1a' and their audit rows stay and the previous application ignores them. A later change of terms adds a new rule row with valid_from and valid_to in a new unit at the end of the order; these rows are never rewritten."
  }
  ]
 }
