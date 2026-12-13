@@ -186,6 +186,8 @@ class CardBase(base.Base):
         self.fx.close()
 
     def call(self, action, owner="owner-a", **extra):
+        if action == "login" and self.selected:
+            extra.setdefault("connection_id", self.selected["connection_id"])
         return self.ob.invoke(dict(CODEX, action=action, **extra), owner_session=owner)
 
     def no_leak(self):
@@ -291,17 +293,23 @@ class CardTest(CardBase):
                 cancelled = self.fx.cancelled
                 self.fx.scenario(approve=None)
                 self.call("login")
-                self.call("disconnect", **extra)
+                if not extra:
+                    attempt = self.login.attempt
+                    with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+                        self.call("disconnect")
+                    self.assertIs(self.login.attempt, attempt)
+                    self.assertEqual(self.fx.cancelled, cancelled)
+                self.call("disconnect", connection_id=CID)
                 self.assertIsNone(self.login.attempt)
                 self.assertTrue(wait_for(lambda: self.fx.cancelled == cancelled + 1))
-        # The card names no connection: the current selection is the expected one (revoke by exact CID).
+        # Only the two addressed actions may revoke the selected connection.
         self.assertEqual(self.db.revokes, [("revoke", CID), ("revoke", CID)])
 
     def test_disconnect_of_a_foreign_cid_keeps_the_attempt(self):
         self.fx.scenario(approve=None)
         self.call("login")
-        result = self.call("disconnect", connection_id=OTHER)
-        self.assertEqual(result, {"provider": "codex", "ready": False, "removed": False})
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.call("disconnect", connection_id=OTHER)
         self.assertIsNotNone(self.login.attempt)
         self.assertEqual(self.db.selected, dict(DEVICE, connection_id=CID))
 
@@ -309,7 +317,7 @@ class CardTest(CardBase):
         self.fx.scenario(approve=0.5)
         self.call("login")
         attempt = self.login.attempt
-        self.call("disconnect")
+        self.call("disconnect", connection_id=CID)
         time.sleep(1.0)
         self.assertIsNone(self.login.attempt)
         self.assertIsNone(self.login.last)
@@ -336,7 +344,7 @@ class CardTest(CardBase):
 
     def test_no_owner_session_conflicts(self):
         with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
-            self.ob.invoke(dict(CODEX, action="login"))
+            self.ob.invoke(dict(CODEX, action="login", connection_id=CID))
         self.assertEqual(self.fx.requests, [])
 
 
@@ -514,7 +522,10 @@ class BridgeBindExistingTest(CardBase):
         self.call("status")
         self.call("disconnect", connection_id=CID)
         self.db.selected = dict(DEVICE, connection_id=CID)
-        self.call("disconnect")
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.call("disconnect")
+        self.assertEqual(self.db.selected["connection_id"], CID)
+        self.call("disconnect", connection_id=CID)
         self.assertIsNone(self.db.selected)
         self.assertEqual(self.db.binds, [])
 

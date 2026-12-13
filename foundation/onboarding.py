@@ -40,6 +40,11 @@ GROK_DEVICE = ('grok', 'subscription', 'grok_device')
 # R6a-CX: the device routes served by the holder's persistent profile behind the bridge launcher (login.sock),
 # with the console's HolderLogin and the 5 s cache of each provider (kept apart per provider).
 HOLDER_ROUTES = {'grok': ('subscription', 'grok_device'), 'codex': ('subscription', 'chatgpt_device')}
+# 2000367 (Codex QA 12. 12.): the first individual plan has no route bound to the selected holder for these
+# selections. codex_adapter.plan() would run in the shared console profile (/run/redimo-nexus/codex), not in
+# the profile of the selected CID. Until the bound route (R6g) exists, such a plan is refused as not sent:
+# before an attempt is recorded, before the one-attempt permit (plan_claimed) is spent, never through plan().
+FIRST_PLAN_UNROUTED = frozenset({('codex', 'subscription', 'chatgpt_device')})
 HOLDER_LOGINS = {'grok': 'holder_login', 'codex': 'codex_holder_login'}
 HOLDER_CACHES = {'grok': '_holder_cache', 'codex': '_codex_holder_cache'}
 # The launcher caches the profile state for 5 s too; ready() runs on every roster/refresh/dispatch check.
@@ -455,6 +460,9 @@ class Onboarding:
                 if not row or (row['access_mode'], row['access_method']) != route:
                     return
                 cid = str(uuid.UUID(row['connection_id']))
+                # An addressed status read must never trigger adoption of a replacement.
+                if verified_cid is not None and cid != verified_cid:
+                    return
                 current = self.dispatch.sessions.get(provider)
                 if current is not None and current.confirmed_action and current.generation == cid:
                     return
@@ -532,18 +540,24 @@ class Onboarding:
         """Grok device login and state of the holder's persistent profile through the bridge launcher."""
         if not isinstance(owner_session, str) or not owner_session:
             raise SetupConflict('agent_connection_changed')
+        observed = self.holder_login.pending_id()
         binding = self.holder_binding(data, optional=action == 'status')
         if binding is None:
             # R6a.3: nothing selected yet; a harmless "not ready" that writes and creates nothing.
             return dict(HOLDER_NOT_READY)
         cid, generation = binding
         if action == 'status':
-            state = self.holder_login.status(owner_session, cid, generation)
+            state = self.holder_login.status(owner_session, cid, generation, observed=observed)
             if state.get('holder_verified') is True:
+                if self.holder_binding(data) != (cid, generation):
+                    raise SetupConflict('agent_connection_changed')
                 # The card shows "Relácia je pripravená." – the console takes the selection over the same way.
                 self._adopt_grok_from_card(cid)
         else:
-            state = self.holder_login.begin(owner_session, cid, generation)
+            state = self.holder_login.begin(owner_session, cid, generation, observed=observed)
+        # The launcher may have blocked while the owner changed the selection.
+        if self.holder_binding(data) != (cid, generation):
+            raise SetupConflict('agent_connection_changed')
         return {'provider': 'grok', 'mode': 'subscription', **state, 'connection_id': cid}
 
     def holder_select(self, data):
@@ -560,8 +574,9 @@ class Onboarding:
                 if (row['access_mode'], row['access_method']) != ('subscription', 'grok_device'):
                     return None  # holder_binding answers the conflict as before
                 cid = str(uuid.UUID(row['connection_id']))
-                if data.get('connection_id') not in (None, cid):
-                    return None  # likewise
+                if data.get('connection_id') != cid:
+                    # Explicit null is a first choice, never permission to start another tab's login.
+                    raise SetupConflict('agent_connection_changed')
                 if self.grok_bridged():
                     # R6a-CX poistka (architekt 11. 12.): Grok already answers over the bridge in a thread (a pinned
                     # installation such as VM 119 in its project thread). Binding again would add the system thread,
@@ -626,7 +641,7 @@ class Onboarding:
             raise grok_holder_login.Unavailable(unavailable)
         return result
 
-    def codex_select(self):
+    def codex_select(self, *, require_empty=False):
         """R6a.3c: the Codex card creates a missing chatgpt_device selection the way holder_select does for Grok,
         and signs nothing in: no codex_adapter, no terminal, no /codex-profile enrollment. An existing
         chatgpt_device selection stays as it is; another Codex method is a conflict. Returns the selected CID.
@@ -635,7 +650,7 @@ class Onboarding:
         with self.lock, self.store.provider_lock('codex'):
             row = self.selection('codex')
             if row is not None:
-                if (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
+                if require_empty or (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
                     raise SetupConflict('agent_connection_changed')
                 return str(uuid.UUID(row['connection_id']))
             session = self.dispatch.begin_action('codex', 'subscription', 'chatgpt_device', 'login', expected=None)
@@ -646,17 +661,19 @@ class Onboarding:
             self.bridge_bind(session.generation, 'codex')
             return session.generation
 
-    def codex_bind(self):
+    def codex_bind(self, expected):
         """R2-P132: before the holder login of an existing chatgpt_device selection, bind its CID to the bridge
         holder (owner_codex_bridge_bind) under self.lock and the Codex provider lock (both non-reentrant, taken
         once here; codex_select is not called on this path). None: log in as before ('bound', or an older
-        schema without the procedure, or another Codex method, which codex_binding answers with 409).
+        schema without the procedure). A changed selection is rejected before binding.
         Otherwise the card stays 'not ready' with the CID and no launcher is asked; 'conflict' is 409."""
         with self.lock, self.store.provider_lock('codex'):
             row = self.selection('codex')
             if not row or (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
-                return None
+                raise SetupConflict('agent_connection_changed')
             cid = str(uuid.UUID(row['connection_id']))
+            if cid != expected:
+                raise SetupConflict('agent_connection_changed')
             if self.bridge_bind(cid, 'codex') in (None, 'bound'):
                 return None
             return {'provider': 'codex', 'mode': 'subscription', 'ready': False, 'login_state': 'idle',
@@ -673,24 +690,32 @@ class Onboarding:
                       else cid)
         return cid, generation
 
-    def codex_device(self, action, owner_session):
+    def codex_device(self, action, owner_session, *, expected=None):
         """R6a-CX: Codex login and state of the holder's persistent profile through the bridge launcher, the way
         holder_device does it for Grok. A launcher not ready for Codex is 'idle' in status, not an error."""
         if not isinstance(owner_session, str) or not owner_session:
             raise SetupConflict('agent_connection_changed')
+        observed = self.codex_holder_login.pending_id()
         cid, generation = self.codex_binding()
+        if expected is not None and cid != expected:
+            raise SetupConflict('agent_connection_changed')
         if action == 'status':
             try:
-                state = self.codex_holder_login.status(owner_session, cid, generation)
+                state = self.codex_holder_login.status(owner_session, cid, generation, observed=observed)
             except grok_holder_login.Unavailable as problem:
                 if not str(problem).endswith('_not_ready'):
                     raise
                 state = {'ready': False, 'login_state': 'idle', 'holder_verified': False}
             if state.get('holder_verified') is True:
+                if self.codex_binding() != (cid, generation):
+                    raise SetupConflict('agent_connection_changed')
                 # R6a-CX: the card has just read OVERENE for the selected CID: take the selection over.
                 self._adopt_from_card('codex', cid)
         else:
-            state = self.codex_holder_login.begin(owner_session, cid, generation)
+            state = self.codex_holder_login.begin(owner_session, cid, generation, observed=observed)
+        # The launcher may have blocked while the owner changed the selection.
+        if self.codex_binding() != (cid, generation):
+            raise SetupConflict('agent_connection_changed')
         return {'provider': 'codex', 'mode': 'subscription', **state, 'connection_id': cid}
 
     def holder_disconnect(self, data):
@@ -699,15 +724,15 @@ class Onboarding:
         running login attempt end, and only the one for the disconnected CID.
         The holder's persistent profile is never touched from the console."""
         expected = self.addressed(data)
+        if not expected or data.get('connection_id') != expected:
+            raise SetupConflict('agent_connection_changed')
         with self.lock, self.store.provider_lock('grok'):
             row = self.selection('grok')
             if row is None:
-                if expected is not None:
-                    raise SetupConflict('agent_connection_changed')
-                return {'ready': False, 'provider': 'grok', 'mode': 'subscription'}
+                raise SetupConflict('agent_connection_changed')
             current = str(uuid.UUID(row['connection_id']))
             if ((row['access_mode'], row['access_method']) != ('subscription', 'grok_device')
-                    or expected not in (None, current)):
+                    or expected != current):
                 raise SetupConflict('agent_connection_changed')
             self.dispatch.begin_action('grok', 'subscription', 'grok_device', 'disconnect', expected=current)
             self.holder_login.cancel(current)
@@ -801,35 +826,35 @@ class Onboarding:
         if (name, mode, method) == ('codex', 'subscription', 'chatgpt_device'):
             # No Unix owner or personal generation is bound to this legacy endpoint.
             # Only an explicitly addressed withdrawal of a *readiness* connection is meaningful here.
-            if action == 'disconnect' and set(data) == {'action','provider','mode','access_method','connection_id'}:
-                cid = data['connection_id']
+            if action == 'disconnect' and not set(data)-{'action','provider','mode','access_method','connection_id'}:
+                cid = data.get('connection_id')
+                if not cid:
+                    raise SetupConflict('agent_connection_changed')
                 if not isinstance(cid, str) or str(uuid.UUID(cid)) != cid:
                     raise ValueError('invalid_connection_id')
-                removed = self.dispatch.revoke_local(name, mode, method, cid)
-                if removed:
-                    # R7 F2 (as for Grok): only after exactly this CID was revoked does its login attempt end.
-                    self.codex_holder_login.cancel(cid)
-                return {'provider': name, 'ready': False, 'removed': removed}
-            if action in ('status', 'login', 'disconnect') and not set(data)-{'action','provider','mode','access_method'}:
+                if not self.dispatch.revoke_local(name, mode, method, cid):
+                    raise SetupConflict('agent_connection_changed')
+                # Only a successful targeted revoke may cancel the in-progress login.
+                self.codex_holder_login.cancel(cid)
+                return {'provider': name, 'ready': False, 'removed': True}
+            fields = {'action','provider','mode','access_method'}
+            if action == 'login':
+                fields.add('connection_id')
+            if action in ('status', 'login') and not set(data)-fields:
                 state = {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
                          'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
                 row = self.selection('codex')
                 if action == 'login':
+                    current = str(uuid.UUID(row['connection_id'])) if row else None
+                    if data.get('connection_id') != current:
+                        raise SetupConflict('agent_connection_changed')
                     if row is None:
-                        return dict(state, connection_id=self.codex_select())  # R6a.3c: selection only
+                        return dict(state, connection_id=self.codex_select(require_empty=True))
                     # R6a-CX: with a selection, the holder login through the launcher (another method: 409).
                     # R2-P132: the selected CID is bound to the bridge holder first; without one, no launcher.
-                    return self.codex_bind() or self.codex_device('login', owner_session)
+                    return self.codex_bind(current) or self.codex_device('login', owner_session, expected=current)
                 if action == 'status' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
                     return self.codex_device('status', owner_session)
-                if action == 'disconnect' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
-                    # "Odpojiť účet" on the card names no connection: the current selection is the expected one.
-                    # owner_codex_readiness('revoke') removes only exactly this CID under owner_setup_lock.
-                    cid = str(uuid.UUID(row['connection_id']))
-                    removed = self.dispatch.revoke_local(name, mode, method, cid)
-                    if removed:
-                        self.codex_holder_login.cancel(cid)  # R7 F2: after the revoke, only this CID
-                    return {'provider': name, 'ready': False, 'removed': removed}
                 return state
             if action != 'assign':
                 raise ValueError('personal_profile_required')
@@ -962,6 +987,9 @@ class Onboarding:
             thread = cur.fetchone()['id']
             if self.saved_assignment(cur, thread, rid, name, mode, method):
                 return {"request_id":rid}
+            if (name, mode, method) in FIRST_PLAN_UNROUTED:
+                # Nothing is recorded or spent; the console shows the reviewed "plan not sent" sentence (Konzola 12. 12.).
+                raise SetupConflict('first_plan_route_unavailable')
             cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)
             public=manager_bootstrap.read(cur)
             if data.get("brief_digest")!=public["digest"]:
@@ -1020,6 +1048,10 @@ class Onboarding:
         status, reply = 'not_sent', None
         may_finalize, holds_claim = True, False
         try:
+            if (name, mode, method) in FIRST_PLAN_UNROUTED:
+                # An attempt recorded before this guard (another process, an older release): it ends as not sent,
+                # before the cluster permit and before any provider call.
+                raise RuntimeError('official_application_unavailable')
             with self.store.cursor() as cur:
                 require_active_owner(cur)
                 cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)

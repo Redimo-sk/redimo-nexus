@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-function showOnboarding(parent,chat,providerKey) {
+function showOnboarding(parent,chat,providerKey,filteredMount=false) {
   const panel = add(parent,'section');
   panel.className='first-provider';
   const slots = new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot]));
@@ -58,6 +58,16 @@ function showOnboarding(parent,chat,providerKey) {
   const accountStatus=add(panel,'p');accountStatus.setAttribute('role','status');
   let generation = 0;
   let taskView=false, migration=false, displayed=null;
+  const holderChallenges=new WeakMap();
+  const holderCode=selected=>(selected.provider==='codex' && selected.access_method==='chatgpt_device') ||
+    (selected.provider==='grok' && selected.access_method==='grok_device');
+  const denied=error=>error?.status===401 || error?.status===403;
+  const hasHolderCode=session=>typeof session.connection_id==='string' && Boolean(session.connection_id.trim() && session.url && session.code);
+  function matchesHolderCode(node,session) {
+    const saved=holderChallenges.get(node);
+    return Boolean(hasHolderCode(session) && saved && saved.connection===session.connection_id
+      && saved.url===session.url && saved.code===session.code);
+  }
   async function call(data) {
     const response = await fetch('/provider',{method:'POST',
       headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -69,14 +79,27 @@ function showOnboarding(parent,chat,providerKey) {
         throw Error('Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.');
       }
       if(code==='agent_readiness_required' || code==='agent_busy') throw Error('Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
-      if(code==='agent_connection_changed') throw Object.assign(Error('Pripojenie agenta sa zmenilo. Pôvodný pokus nemožno opakovať cez iný účet.'),{reviewId});
+      // 2001373: the selected Codex holder has no plan route yet; nothing was recorded or started.
+      if(code==='first_plan_route_unavailable') throw Error('Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.');
+      if(code==='agent_connection_changed') throw Object.assign(Error('Pripojenie agenta sa zmenilo. Pôvodný pokus nemožno opakovať cez iný účet.'),{code,reviewId});
     }
-    if(response.status===403)throw await ownerAccessError(response);
+    if(response.status===403 || (response.status===401 && holderCode(data)))throw await ownerAccessError(response);
     if(response.status===502 && data.action==='login' && data.provider==='codex' && data.access_method==='chatgpt_device')
       throw Error('Nevieme, či sa prihlásenie do Codexu začalo, lebo Nexus nedostal odpoveď. Najprv obnov stav, aby sa nespustil druhý pokus. Karta ukáže, ako to dopadlo.');
     if (!response.ok) throw Error(response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
       'Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.');
     return response.json();
+  }
+  function selectionChanged(){
+    stopWatching();
+    ++generation;
+    displayed=null;taskView=false;
+    controls.replaceChildren();results.replaceChildren();accountStatus.textContent='';
+    const notice=add(controls,'p','Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.');
+    notice.setAttribute('role','status');
+    notice.tabIndex=-1;
+    action(controls,'Obnoviť stav',()=>refresh());
+    if(!panel.closest('[hidden]'))notice.focus();
   }
   function action(box,label,fn) {
     const b = button(box,label,async()=>{
@@ -133,7 +156,12 @@ function showOnboarding(parent,chat,providerKey) {
       try {
         const session=await call({action:'status',...selected});
         if(!valid())return;
-        if(loginState(session)!==initialState) {
+        const currentCode=controls.querySelector('[data-challenge]');
+        const holderCodeChanged=holderCode(selected) && (currentCode
+          ? loginState(session)!=='pending' || !matchesHolderCode(currentCode,session)
+          : loginState(session)==='pending' && hasHolderCode(session));
+        if(holderCodeChanged)currentCode?.remove();
+        if(loginState(session)!==initialState || holderCodeChanged) {
           const snapshot=await chat.snapshot();
           if(valid())await refresh(session,snapshot);
           return;
@@ -141,6 +169,15 @@ function showOnboarding(parent,chat,providerKey) {
         message.textContent=codexStep(selected,session,initialState) || loginText[initialState];
         delay=2500;
       } catch(error) {
+        if(valid() && holderCode(selected)){
+          controls.querySelector('[data-challenge]')?.remove();
+          if(denied(error)){
+            message.textContent=error.message;
+            results.replaceChildren();
+            stop();
+            return;
+          }
+        }
         if(valid())message.textContent=error.status===403?error.message:'Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
         delay=Math.min(delay*2,15000);
       } finally {
@@ -756,9 +793,19 @@ function showOnboarding(parent,chat,providerKey) {
     const device=deviceMethod(method);
     const sameChoice=shownChoice===name+'/'+choice;
     if(!sameChoice){controls.replaceChildren();results.replaceChildren();}
+    // Never leave an old link active while the status and the chat snapshot are in flight.
+    const holder=holderCode(selected);
+    if(holder)controls.querySelector('[data-challenge]')?.remove();
     let snapshot,session;
     try {
-      [snapshot,session]=await Promise.all([knownSnapshot || chat.snapshot(),knownSession || call({action:'status',...selected})]);
+      const reads=[knownSnapshot || chat.snapshot(),knownSession || call({action:'status',...selected})];
+      if(holder){
+        // A transient failure of one read must not mask a denial of the other.
+        const responses=await Promise.allSettled(reads);
+        const failed=responses.filter(r=>r.status==='rejected');
+        if(failed.length)throw (failed.find(r=>denied(r.reason)) || failed[0]).reason;
+        [snapshot,session]=responses.map(r=>r.value);
+      }else [snapshot,session]=await Promise.all(reads);
     } catch(e) {
       if(rev!==generation || !panel.isConnected)return;
       const previous=controls.querySelector('[data-login-state]');
@@ -766,8 +813,14 @@ function showOnboarding(parent,chat,providerKey) {
         // A reloaded tab has no previous status node. Recover its selected
         // device flow by reading status, without starting another login.
         const waiting=(sameChoice && previous) || add(controls,'p');
-        waiting.textContent=e.status===403?e.message:'Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
+        waiting.textContent=denied(e)?e.message:'Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
         waiting.setAttribute('role','status');
+        if(holder && denied(e)){
+          controls.replaceChildren(waiting);
+          results.replaceChildren();
+          action(controls,'Obnoviť stav',()=>refresh());
+          return;
+        }
         watchLogin(rev,selected,null,waiting);
         return;
       }
@@ -779,7 +832,7 @@ function showOnboarding(parent,chat,providerKey) {
     shownChoice=name+'/'+choice;
     controls.replaceChildren();results.replaceChildren();
     // R6a.3: a reloaded tab gets the pending code of its own owner session back from status.
-    if(!challenge && device && state==='pending' && session.url && session.code)challenge=challengeBlock(session);
+    if(!challenge && device && state==='pending' && session.url && session.code && (!holder || hasHolderCode(session)))challenge=challengeBlock(session);
     add(controls,'p',method.application || slot.application).dataset.userContent='';
 
     chat.connectionState(session.ready);
@@ -795,22 +848,48 @@ function showOnboarding(parent,chat,providerKey) {
     if(device && !step && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
     let continueLogin;
     if (session.ready || session.account_verified || (method.id!=='chatgpt_device' && (device && state==='pending' && !challenge && method.id!=='grok_device'))) {
-      action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
+      action(actions,'Odpojiť účet',async()=>{
+        if(rev!==generation || !panel.isConnected)return;
+        taskView=false;
+        if(!holder){await call({action:'disconnect',...selected});await refresh();return;}
+        if(!session.connection_id){await refresh();return;}
+        stopWatching();
+        let problem;
+        try {
+          await call({action:'disconnect',...selected,connection_id:session.connection_id});
+        } catch(e) {problem=e;}
+        if(rev!==generation || !panel.isConnected)return;
+        if(problem && denied(problem)){
+          controls.replaceChildren();results.replaceChildren();
+          action(controls,'Obnoviť stav',()=>refresh());
+          throw problem;
+        }
+        if(problem?.code==='agent_connection_changed'){selectionChanged();return;}
+        await refresh();
+        if(problem)throw problem;
+      });
     } else if (device && state!=='pending' && !session.holder_verified) {
       // R6a.2: a verified holder profile (OVERENE) never offers a second login.
       continueLogin=action(actions,loginLabel(),async()=>{
+        if(rev!==generation || !panel.isConnected)return;
         stopWatching();
         let auth;
         try {
-          auth=await call({action:'login',...selected});
+          // Only a first choice is unaddressed. Never infer the account from another tab.
+          auth=await call({action:'login',...selected,...(holder?{connection_id:session.connection_id ?? null}:{})});
         } catch(e) {
           if(rev!==generation || !panel.isConnected)return;
+          if(holder && denied(e))throw e;
+          if(holder && e.code==='agent_connection_changed'){selectionChanged();return;}
           await refresh();
           throw e;
         }
         if (rev!==generation || !panel.isConnected) return;
+        if(holder && ((session.connection_id && auth.connection_id!==session.connection_id) ||
+            (!session.connection_id && (auth.url || auth.code)))){await refresh();return;}
         // R6a.3: a just created selection (or a verified profile) has no code; show its state and the login again.
         if (!auth.url || !auth.code) { await refresh(auth); return; }
+        if(holder && !hasHolderCode(auth)){await refresh();return;}
         continueLogin.remove();
         message.dataset.loginState='pending';
         message.textContent=loginText.pending;
@@ -845,6 +924,7 @@ function showOnboarding(parent,chat,providerKey) {
   }
   function challengeBlock(auth) {
     const challenge=document.createElement('div');challenge.dataset.challenge='';
+    if(auth.connection_id)holderChallenges.set(challenge,{connection:auth.connection_id,url:auth.url,code:auth.code});
     const link=add(challenge,'a','Otvoriť prihlásenie');
     link.dataset.rdNavigation='managed';link.href=auth.url;link.target='_blank';link.rel='noopener noreferrer';
     add(challenge,'p','Na stránke poskytovateľa potvrď kód '+auth.code+'.');
@@ -891,7 +971,9 @@ function showOnboarding(parent,chat,providerKey) {
       const link=add(results,'a','Prejsť na rozhovor');
       link.href='#first-chat-title';
     }
-    if(previous?.status==='not_sent') add(results,'p','Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
+    // 2001373: a Codex chatgpt_device attempt ends as not sent while its holder has no plan route.
+    const unrouted=previous?.status==='not_sent' && previous.provider==='codex' && previous.mode==='subscription' && previous.access_method==='chatgpt_device';
+    if(previous?.status==='not_sent') add(results,'p',unrouted?'Neodoslané – po pripojení Codexa pošli znova':'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
     if(session.ready && (!previous || ['uncertain','not_sent'].includes(previous.status))) {
       add(results,'h3','Zadanie migrácie');
       for(const paragraph of snapshot.brief.split('\n\n'))add(results,'p',paragraph).dataset.userContent='';
@@ -904,7 +986,7 @@ function showOnboarding(parent,chat,providerKey) {
           if(!error.reviewId || !previous || rev!==generation || !controls.isConnected)throw error;
           controls.replaceChildren();
           add(controls,'h3','Posúdiť nové zadanie');
-          add(controls,'p',previous.status==='not_sent'?'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.':
+          add(controls,'p',unrouted?'Neodoslané – po pripojení Codexa pošli znova':previous.status==='not_sent'?'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.':
             'Predchádzajúci pokus mohol byť doručený. Pred ďalším odoslaním over jeho výsledok.');
           const summary=add(controls,'dl');
           add(summary,'dt','Aktuálne pripojenie');
@@ -966,10 +1048,22 @@ function showOnboarding(parent,chat,providerKey) {
     const previous=sessionStorage.getItem(modeKey);
     if(previous && methods.has(previous))mode.value=previous;
   }catch{}
-  refreshMode();
+  const selectedHolder=()=>holderCode({provider:providerKey,access_method:methods.get(mode.value)?.id});
+  let holderParked=false;
+  // A filtered mount calls migration synchronously. Read the selected holder only once.
+  if(!filteredMount || !selectedHolder())refreshMode();
   return {
-    migration(enabled,filter=null){
-      if(allowedMethod!==filter){
+    migration(enabled,filter=null,parking=false){
+      if(parking && selectedHolder()){
+        holderParked=true;
+        ++generation;stopWatching();
+        clearTimeout(installTimer);++installRevision;loginAfterInstall=null;
+        migration=false;taskView=false;displayed=null;
+        controls.replaceChildren();results.replaceChildren();accountStatus.textContent='';
+        return;
+      }
+      if(holderParked || allowedMethod!==filter){
+        holderParked=false;
         allowedMethod=filter;
         setModes(mode.value);
         if(allowedMethod && !mode.value && methods.size===1)mode.value=methods.keys().next().value;

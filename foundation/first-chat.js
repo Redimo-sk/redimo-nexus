@@ -212,6 +212,9 @@ function renderFirstChat(item, heading, detail) {
           add(label,'span','Úloha');label.append(' #'+row.task_id);
         }
         if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
+        // 2001373: a Codex chatgpt_device plan not sent while its holder has no plan route.
+        else if(row.status==='not_sent' && row.provider==='codex' && row.mode==='subscription' && row.access_method==='chatgpt_device')
+          add(answer,'p','Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.');
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');
       } else {
         const ownerEntry=chatEntry(content,'owner','CEO',chatTime(event.at));
@@ -329,7 +332,7 @@ function renderFirstChat(item, heading, detail) {
     if(!active)return;
     const credential=active.node.querySelector('input[name=credential]');
     if(credential)credential.value='';
-    active.ui.migration(false);parking.append(active.node);active=null;
+    active.ui.migration(false,null,true);parking.append(active.node);active=null;
   }
   const wizard=showSetupFlow(setupPanel,{
     park,snapshot,messagePrepared:sync,nominations:keys=>messageComposer.nominations(keys),
@@ -342,7 +345,7 @@ function renderFirstChat(item, heading, detail) {
           openAntigravityTerminal:async(source,id)=>ownerTerminal?.openAntigravityTerminal(source,id) ?? false,
           openClaudeSignIn:(...args)=>ownerTerminal?.openClaudeSignIn(...args),openClaudeManagerTerminal:(source,purpose)=>ownerTerminal?.openManager(source,purpose),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
-          allowsProvider:provider=>wizard.allowsProvider(provider)},key);
+          allowsProvider:provider=>wizard.allowsProvider(provider)},key,methods!==null);
         account={node,ui};accounts.set(key,account);
       }else parent.append(account.node);
       active=account;active.ui.migration(migration,methods);return active.ui;

@@ -839,5 +839,8 @@
   "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "الطرفية الشخصية لـ Antigravity ليست جاهزة بعد، لذلك لم يُنشأ الملف الشخصي.",
   "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "لا يمكن إعادة فتح تسجيل الدخول لهذا الملف الشخصي. اضغط التحقق من حالة الملف الشخصي. إذا تبيّن أن الملف الشخصي غير مسجَّل الدخول، يمكنك فصله بزر فصل الملف الشخصي وربط ملف Google شخصي جديد.",
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "ربط آخر لم يكتمل بعد. أكمله بزر متابعة الربط غير المكتمل، أو انتظر حتى تنتهي صلاحيته (15 دقيقة على الأكثر).",
-  "Pokračovať v rozpracovanom pripojení": "متابعة الربط غير المكتمل"
+  "Pokračovať v rozpracovanom pripojení": "متابعة الربط غير المكتمل",
+  "Plán sa neodoslal. Nič sa nespustilo. Vybraný účet Codex ešte nie je pripravený prijímať plány. Dokonči jeho pripojenie a pošli plán znova.": "The plan was not sent. Nothing was started. The selected Codex account is not ready to receive plans yet. Finish connecting it and send the plan again.",
+  "Neodoslané – po pripojení Codexa pošli znova": "Not sent – send again after Codex is connected",
+  "Vybraný účet sa medzitým zmenil, napríklad v inom okne. Nič sa neodpojilo ani nespustilo. Obnov stav a skontroluj, ktorý účet je teraz vybraný.": "The selected account changed in the meantime, for example in another window. Nothing was disconnected or started. Refresh the status and check which account is selected now."
 }

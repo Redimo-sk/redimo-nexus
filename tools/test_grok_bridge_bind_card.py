@@ -194,9 +194,9 @@ def run(prefix):
                         patch("onboarding.agent_readiness.bridge_bind", recording_bind), \
                         patch("grok_holder_login._ask", recording_ask):
 
-                    def login():
+                    def login(expected=None):
                         try:
-                            return ob.invoke(dict(CARD), owner_session="owner-a")
+                            return ob.invoke(dict(CARD, connection_id=expected), owner_session="owner-a")
                         except Exception as exc:
                             return exc
 
@@ -214,7 +214,7 @@ def run(prefix):
                     # --- 2. holder installed by root; clean installation without the system thread ---------------
                     sql(f"USE nexus; INSERT INTO bridge_grok_holder(login_name) VALUES('{HOLDER}')")
                     canonical = sql("USE nexus; SELECT COUNT(*) FROM owner_canonical_project_thread")
-                    answer = login()
+                    answer = login(cid)
                     print("EVIDENCE login 2 (holder, owner_canonical_project_thread rows=%s) -> %r; bind=%r"
                           % (canonical, answer, binds[-1:]), flush=True)
                     check(canonical == "0" and binds[-1] == (cid, "thread_missing") and answer == dict(IDLE, connection_id=cid),
@@ -231,7 +231,7 @@ def run(prefix):
                                           env=env, capture_output=True, text=True)
                     check(done.returncode == 0, "install-canonical-thread.sh (setup-ubuntu.sh step) succeeded",
                           done.stderr[-800:])
-                    answer = login()
+                    answer = login(cid)
                     after_first = state(cid)
                     print("EVIDENCE login 3 -> %r; bind=%r; launcher=%r; state=%s"
                           % (answer, binds[-1:], asked, after_first), flush=True)
@@ -244,7 +244,7 @@ def run(prefix):
                     # --- 4. a repeated login changes nothing; the bridge is in place, so it binds nothing -------
                     # R6a-CX poistka (architekt 11. 12.): with a bridge thread the card skips owner_grok_bridge_bind.
                     sel = selected()
-                    answer = login()
+                    answer = login(cid)
                     print("EVIDENCE login 4 -> %r; bind=%r; state=%s" % (answer, binds[-1:], state(cid)), flush=True)
                     check(len(binds) == 3 and state(cid) == after_first and selected() == sel,
                           "repeated login with the bridge in place: no bind, nothing changed",

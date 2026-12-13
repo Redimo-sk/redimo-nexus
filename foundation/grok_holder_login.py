@@ -101,16 +101,18 @@ def _ask(path, op, cid, seconds):
         conn.connect(path)
         conn.settimeout(seconds)
         conn.sendall((json.dumps({'op': op, 'connection': cid}) + '\n').encode('ascii'))
-        return conn, _line(conn)
+        return conn, _line(conn, first_login=(op == 'login'))
     except BaseException:
         conn.close()
         raise
 
 
-def _line(conn):
+def _line(conn, *, first_login=False):
     data = b''
     while b'\n' not in data:
-        piece = conn.recv(1024)
+        # The launcher may send the verdict before the challenge is read.
+        # Do not consume bytes of the next message in the first login read.
+        piece = conn.recv(1 if first_login else 1024)
         if not piece:
             raise Unavailable('grok_holder_unavailable')
         data += piece
@@ -144,6 +146,9 @@ class Attempt:
             conn.close()  # the launcher sees EOF and ends the helper and its CLI
 
 
+_UNOBSERVED = object()
+
+
 class HolderLogin:
     """One attempt per profile; the same owner session continues it, another session gets 409."""
 
@@ -157,6 +162,18 @@ class HolderLogin:
         self.verified = None  # (cid, generation, attempt id) of the last OVERENE seen by this attempt
         self.last = None      # the last finished attempt (its fixed result only)
         self.result_grace = RESULT_GRACE_SECONDS
+
+    def pending_id(self):
+        """Observe the attempt before reading the selection, without nesting DB and login locks."""
+        with self.lock:
+            return self.attempt.id if self.attempt is not None else None
+
+    def _close_replaced(self, attempt, observed):
+        # Called under self.lock. A newer attempt may own a different selection now.
+        if observed is not _UNOBSERVED and attempt.id != observed:
+            raise SetupConflict('agent_connection_changed')
+        self.attempt = None
+        attempt.close()
 
     def _expire(self):
         attempt = self.attempt
@@ -227,7 +244,7 @@ class HolderLogin:
             return window, ms, end_ms, subscription_plan({'subscription_tier': event.get('plan')})
         return window, ms, end_ms
 
-    def status(self, owner, cid, generation):
+    def status(self, owner, cid, generation, *, observed=_UNOBSERVED):
         with self.lock:
             self._expire()
             attempt = self.attempt
@@ -237,8 +254,7 @@ class HolderLogin:
                     if attempt.matches(owner, cid, generation) and attempt.challenge is not None:
                         return self._public(attempt)
                     return {'ready': False, 'login_state': 'pending', 'holder_verified': False}
-                self.attempt = None
-                attempt.close()  # the generation changed: the attempt ends
+                self._close_replaced(attempt, observed)
             last = self.last
         verified = self.state(cid)
         login_state = 'ready' if verified else 'idle'
@@ -246,7 +262,7 @@ class HolderLogin:
             login_state = 'expired'
         return {'ready': verified, 'login_state': login_state, 'holder_verified': verified}
 
-    def begin(self, owner, cid, generation):
+    def begin(self, owner, cid, generation, *, observed=_UNOBSERVED):
         with self.lock:
             self._expire()
             attempt = self.attempt
@@ -255,8 +271,7 @@ class HolderLogin:
                     return self._public(attempt)
                 if attempt.cid == cid and attempt.generation == generation:
                     raise SetupConflict('grok_login_pending')  # another owner session
-                self.attempt = None
-                attempt.close()
+                self._close_replaced(attempt, observed)
             if self.state(cid):
                 return {'ready': True, 'login_state': 'ready', 'holder_verified': True}
             try:
@@ -283,7 +298,7 @@ class HolderLogin:
                 result = {'stav': event['stav'], 'dovod': str(event['dovod'])}
             else:
                 result = {'stav': 'NEOVERENE', 'dovod': 'vyprsalo' if event == {'error': 'vyprsalo'} else 'zlyhanie'}
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, Unavailable):
             result = {'stav': 'NEOVERENE', 'dovod': 'zlyhanie'}
         with self.lock:
             if self.attempt is not attempt:

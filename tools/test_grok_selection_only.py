@@ -170,9 +170,9 @@ class NoSelectionTest(Base):
         def click():
             try:
                 results.append(ob.invoke(dict(GROK, action="login"), owner_session="owner-a"))
-            except Exception as exc:  # the second click meets the new selection on the R6a.2 path
+            except Exception as exc:  # the second click must stop before the launcher
                 errors.append(exc)
-        with mock.patch.object(console, "_ask", side_effect=OSError("no launcher")):
+        with mock.patch.object(console, "_ask", side_effect=AssertionError("unexpected launcher")) as launch:
             threads = [threading.Thread(target=click) for _ in range(2)]
             for t in threads:
                 t.start()
@@ -181,7 +181,9 @@ class NoSelectionTest(Base):
         self.assertEqual(len(self.db.changes), 1)
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["connection_id"], self.db.selected["connection_id"])
-        self.assertEqual([type(e) for e in errors], [console.Unavailable])
+        self.assertEqual([type(e) for e in errors], [SetupConflict])
+        self.assertEqual(str(errors[0]), "agent_connection_changed")
+        launch.assert_not_called()
 
     def test_two_concurrent_cards_make_one_selection(self):
         # Two console processes: separate in-memory locks; only the expected-CID change decides.
@@ -233,7 +235,7 @@ class SecondLoginTest(Base):
         first = ob.invoke(dict(GROK, action="login"), owner_session="owner-a")
         before = self.snapshot(ob)
         with self.assertRaises(console.Unavailable):
-            ob.invoke(dict(GROK, action="login"), owner_session="owner-a")
+            ob.invoke(dict(GROK, action="login", connection_id=first["connection_id"]), owner_session="owner-a")
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual(len(self.db.changes), 1)
         self.assertEqual(self.db.selected["connection_id"], first["connection_id"])
@@ -248,7 +250,7 @@ class SecondLoginTest(Base):
         self.assertEqual(first["connection_id"], CID)
         self.assertEqual(fx.lines("calls").count("login"), 0)
         before = self.snapshot(ob)
-        second = ob.invoke(dict(GROK, action="login"), owner_session="owner-a")
+        second = ob.invoke(dict(GROK, action="login", connection_id=first["connection_id"]), owner_session="owner-a")
         self.assertEqual((second["login_state"], second["url"], second["code"], second["connection_id"]),
                          ("pending", URL, MARKER, CID))
         self.assertEqual(self.snapshot(ob), before)
@@ -265,7 +267,7 @@ class ExistingSelectionTest(Base):
         before = self.snapshot(ob)
         for action in ("status", "login"):
             with self.subTest(action=action), self.assertRaises(console.Unavailable):
-                ob.invoke(dict(GROK, action=action), owner_session="owner-a")  # no launcher here
+                ob.invoke(dict(GROK, action=action, connection_id=CID), owner_session="owner-a")  # no launcher here
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual(ob.dispatch.sessions["grok"].generation, "generation-1")
         self.assertEqual(self.db.changes, [])
@@ -293,7 +295,7 @@ class PendingReloadTest(Base):
         self.addCleanup(fx.close)
         fx.scenario(url=URL)
         ob = card(self.db, str(fx.sock))
-        first = ob.invoke(dict(GROK, action="login"), owner_session="owner-a")
+        first = ob.invoke(dict(GROK, action="login", connection_id=CID), owner_session="owner-a")
         again = ob.invoke(dict(GROK, action="status"), owner_session="owner-a")
         self.assertEqual((again["login_state"], again["url"], again["code"]), ("pending", first["url"], first["code"]))
         self.assertLessEqual(again["expires_in"], first["expires_in"])
@@ -372,7 +374,7 @@ class GrokDisconnectTest(Base):
         with mock.patch.object(onboarding.Onboarding, "selection", lambda self, name: next(reads)):
             self.db.selected = moved  # changed elsewhere after the card read it
             with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
-                ob.invoke(dict(GROK, action="disconnect"), owner_session="owner-a")
+                ob.invoke(dict(GROK, action="disconnect", connection_id=CID), owner_session="owner-a")
         self.assertEqual(self.db.selected, moved)
         self.assertEqual(self.db.changes, [])
 
@@ -492,7 +494,7 @@ class BridgeBindTest(Base):
         cid = self.db.selected["connection_id"]
         self.assertEqual(result, dict(onboarding.HOLDER_NOT_READY, connection_id=cid))
         with self.assertRaises(console.Unavailable):  # R6a.2 with an unreachable launcher, as today
-            self.login(ob)
+            self.login(ob, connection_id=cid)
         self.assertEqual(self.db.binds, [cid, cid])
         self.assertEqual(len(self.db.changes), 1)
 
@@ -511,6 +513,7 @@ class BridgeBindExistingTest(Base):
     selected = dict(DEVICE, connection_id=CID)
 
     def login(self, ob, **extra):
+        extra.setdefault("connection_id", CID)
         return ob.invoke(dict(GROK, action="login", **extra), owner_session="owner-a")
 
     def test_bind_before_the_login_of_an_existing_selection(self):

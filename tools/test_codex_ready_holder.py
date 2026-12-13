@@ -379,7 +379,7 @@ class RosterTest(Base):
 
 class CardStatusTest(Base):
     def status(self, verified):
-        return lambda login, owner, cid, gen: {"ready": verified, "login_state": "ready" if verified else "idle",
+        return lambda login, owner, cid, gen, *, observed: {"ready": verified, "login_state": "ready" if verified else "idle",
                                                "holder_verified": verified}
 
     def test_status_verified_takes_over(self):
@@ -426,7 +426,7 @@ class CardStatusTest(Base):
         ob = card()
         self.fake_refresh(ob)
 
-        def not_ready(login, owner, cid, gen):
+        def not_ready(login, owner, cid, gen, *, observed):
             raise console.Unavailable("codex_holder_not_ready")
         self.patch(console.HolderLogin, "status", not_ready)
         out = ob.codex_device("status", "owner-a")
@@ -504,7 +504,7 @@ class IsolationTest(Base):
         grok.confirmed_action = True
         ob.dispatch.sessions["grok"] = grok
         self.patch(console.HolderLogin, "status",
-                   lambda login, owner, cid, gen: {"ready": True, "login_state": "ready", "holder_verified": True})
+                   lambda login, owner, cid, gen, *, observed: {"ready": True, "login_state": "ready", "holder_verified": True})
         ob.codex_device("status", "owner-a")
         self.assertIs(ob.dispatch.sessions["grok"], grok)
         self.assertEqual(ob.dispatch.sessions["codex"].generation, CID)

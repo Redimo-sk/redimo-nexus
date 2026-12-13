@@ -8,6 +8,7 @@ synthetic CLI run as real processes, so process ends, the profile lock and the p
 """
 import contextlib
 import dataclasses
+import errno
 import grp
 import io
 import json
@@ -122,7 +123,7 @@ def wait_for(predicate, seconds=10):
 class Fixture:
     """Synthetic CLI, holder profile and a launcher login socket served under the test's uid."""
 
-    def __init__(self, console_uid=None, holder_uid=None, provider="grok", work=None):
+    def __init__(self, console_uid=None, holder_uid=None, provider="grok", work=None, *, start_listener=True):
         self.dir = Path(tempfile.mkdtemp(prefix="grok-login-"))
         os.chmod(self.dir, 0o700)
         self.cli = self.dir / "grok"
@@ -148,7 +149,28 @@ class Fixture:
         self.patch = mock.patch.object(L, "spawn", self.spawn)
         self.patch.start()
         self.srv = L.login_server(self.sock, grp.getgrgid(os.getgid()).gr_name)
-        threading.Thread(target=L.login_listener, args=(self.handler, self.srv), daemon=True).start()
+        self.stopping = threading.Event()
+        self.listen_target = L.login_listener
+        self.listener = None
+        self.listener_error = None
+        if start_listener:
+            self.listener = threading.Thread(target=self.listen, args=(self.handler, self.srv), daemon=True)
+            self.listener.start()
+
+    def listen(self, handler, srv):
+        # Exercise the real accept loop. Only our deliberate shutdown of the
+        # listening Unix socket may end it with EINVAL on Linux.
+        self.listener = threading.current_thread()
+        try:
+            self.listen_target(handler, srv)
+        except OSError as exc:
+            if srv is self.srv and self.stopping.is_set() and exc.errno == errno.EINVAL:
+                return
+            self.listener_error = exc
+        except Exception as exc:
+            self.listener_error = exc
+        else:
+            self.listener_error = AssertionError("listener exited without shutdown")
 
     def scenario(self, **values):
         (self.dir / "scenario.json").write_text(json.dumps(values))
@@ -198,20 +220,30 @@ class Fixture:
         return conn
 
     def close(self):
-        self.patch.stop()
-        self.srv.close()
+        self.stopping.set()
+        try:
+            self.srv.shutdown(socket.SHUT_RDWR)
+            if self.listener is not None:
+                self.listener.join(3)
+        finally:
+            self.srv.close()
+            self.patch.stop()
         for child in self.helpers:
             L.stop(child)
         for pid in self.cli_pids():
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, 9)
         shutil.rmtree(self.dir, ignore_errors=True)
+        if self.listener is None or self.listener.is_alive():
+            raise AssertionError("listener did not start or did not stop")
+        if self.listener_error is not None:
+            raise self.listener_error
 
 
 def read_json(conn):
     data = b""
     while b"\n" not in data:
-        piece = conn.recv(1024)
+        piece = conn.recv(1)  # Keep a verdict queued after the challenge.
         if not piece:
             break
         data += piece
@@ -294,12 +326,29 @@ class LoginSocketTest(unittest.TestCase):
         path = self.fx.dir / "launch.sock"
         threading.Thread(target=L.listener, args=(SimpleNamespace(holders={"me": me}), wake, path),
                          daemon=True).start()
-        self.assertTrue(wait_for(path.exists))
-        waker = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        waker.connect(str(path))
-        self.assertEqual(waker.recv(16), b"ok\n")
-        self.assertTrue(wake["me"].wait(2))
-        conn.close()
+        # bind() creates the socket file before listen(). Wait for the first
+        # successful connection, never retry a request once accepted.
+        def connected():
+            nonlocal waker
+            pending = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                pending.settimeout(2)
+                pending.connect(str(path))
+            except (FileNotFoundError, ConnectionRefusedError):
+                pending.close()
+                return False
+            except BaseException:
+                pending.close()
+                raise
+            waker = pending
+            return True
+
+        waker = None
+        with conn:
+            self.assertTrue(wait_for(connected, seconds=2))
+            with waker:
+                self.assertEqual(waker.recv(16), b"ok\n")
+                self.assertTrue(wake["me"].wait(2))
 
     def test_second_login_ends_the_first_helper_and_cli(self):
         self.fx = Fixture()
@@ -600,7 +649,7 @@ class WorkFlagTest(unittest.TestCase):
                 L.Config({"holders": [dict(base, work="no")]}, "grok")
 
     def test_work_false_serves_login_but_starts_no_cycle(self):
-        fx = Fixture(work=False)
+        fx = Fixture(work=False, start_listener=False)
         out = io.StringIO()
         try:
             registrar = SimpleNamespace(pw_name=L.reg.GROK_REGISTRAR)
@@ -624,6 +673,7 @@ class WorkFlagTest(unittest.TestCase):
                   mock.patch.object(L.seccomp, "install"),
                   mock.patch.object(L, "listener"),
                   mock.patch.object(L, "login_server", return_value=fx.srv),
+                  mock.patch.object(L, "login_listener", fx.listen),
                   mock.patch.object(L, "HolderLogin", return_value=fx.handler),
                   mock.patch.object(L, "cycle") as cycle,
                   mock.patch.object(L, "serve_forever", serve_forever),

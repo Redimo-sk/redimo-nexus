@@ -109,7 +109,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await page.waitForFunction(b=>document.querySelector('main')?.dataset.nxBox===b,box);
     };
     const revealContext=()=>showBox('context');
-    const profileFlow=deviceFlow && process.argv.includes('--codex-profile');let selection=null;
+    const profileFlow=deviceFlow && process.argv.includes('--codex-profile');const previous='aaaaaaaa-bbbb-4ccc-8ddd-000000000002';
+    let selection=deviceFlow && !profileFlow?previous:null;
     let loginState=deviceFlow?(profileFlow?'personal_profile_required':'reconnect_required'):'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
     const opened=[];
@@ -176,27 +177,30 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(deviceFlow && request.provider==='codex'){
           assert.equal(counts.consent,1);assert.equal(request.mode,'subscription');assert.equal(request.access_method,'chatgpt_device');
           if(request.action==='disconnect'){
-            assert.equal(loginState,'reconnect_required');loginState='idle';
+            assert.equal(loginState,'reconnect_required');assert.equal(request.connection_id,previous);
+            selection=null;loginState='personal_profile_required';
             return r.fulfill({json:{ready:false,login_state:'idle'}});
           }
           // Server contract (onboarding.py, chatgpt_device): without a selection status names the missing
           // personal profile and the first login only selects it (its answer carries the connection_id).
-          if(profileFlow && !selection){
+          if(!selection){
             const profile={provider:'codex',mode:'subscription',ready:false,native_status:'unverified',
               login_state:'personal_profile_required',profile_endpoint:'/codex-profile'};
             if(request.action==='status')return r.fulfill({json:profile});
-            assert.equal(request.action,'login');counts.login++;
+            assert.equal(request.action,'login');assert.equal(request.connection_id,null);counts.login++;
             selection='aaaaaaaa-bbbb-4ccc-8ddd-000000000001';loginState='idle';
             return r.fulfill({json:{...profile,connection_id:selection}});
           }
           if(request.action==='login'){
+            assert.equal(request.connection_id,selection);assert.notEqual(selection,previous);
             counts.login++;loginState='pending';
-            return r.fulfill({json:{url:'https://auth.openai.com/codex/device',code:'QA-SAMPLE'}});
+            return r.fulfill({json:{connection_id:selection,url:'https://auth.openai.com/codex/device',code:'QA-SAMPLE'}});
           }
           assert.equal(request.action,'status');
           if(outage)return r.fulfill({status:503,json:{}});
           data['/setup'].ready_providers=loginState==='ready'?['codex']:[];
-          return r.fulfill({json:{ready:loginState==='ready',account_verified:loginState==='reconnect_required',login_state:loginState}});
+          const challenge=loginState==='pending'?{url:'https://auth.openai.com/codex/device',code:'QA-SAMPLE'}:{};
+          return r.fulfill({json:{connection_id:selection,...challenge,ready:loginState==='ready',account_verified:loginState==='reconnect_required',login_state:loginState}});
         }
         return r.fulfill({json:{ready:false,login_state:'idle'}});
       }
@@ -569,7 +573,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await checkHelp(method);
       assert.deepEqual(mutations,[]);
       await account.getByRole('button',{name:'Odpojiť účet'}).click();
-      await account.locator('[data-login-state="idle"]').waitFor();
+      await account.locator('[data-login-state="personal_profile_required"]').waitFor();
+      await login.click(); // A new selection cannot issue a code in the same request.
+      await account.locator('[data-login-state="personal_profile_required"]').waitFor();
+      assert.equal(counts.login,1);assert.ok(selection);assert.notEqual(selection,previous);
+      assert.equal(await account.getByRole('link',{name:'Otvoriť prihlásenie'}).count(),0);
       assert.equal(await provider.inputValue(),'codex');
       assert.equal(await mode.locator('option:checked').innerText(),'Účet ChatGPT');
       for(const end of ['failed','expired','ready']){
@@ -594,8 +602,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       }
       await page.getByRole('button',{name:'Potvrdiť manažéra'}).click();
       await page.getByRole('heading',{name:'Uzly mozgu'}).waitFor();
-      assert.equal(counts.confirmed,1);assert.equal(counts.login,3);
-      assert.deepEqual(mutations,['disconnect','login','login','login']);assert.deepEqual(errors,[]);
+      assert.equal(counts.confirmed,1);assert.equal(counts.login,4);
+      assert.deepEqual(mutations,['disconnect','login','login','login','login']);assert.deepEqual(errors,[]);
       console.log('PASS real Chrome: consent, Codex subscription device flow, failure/retry, expiration/retry, reload during outage, automatic success and explicit slot confirmation.');
       return;
     }

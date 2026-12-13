@@ -207,11 +207,11 @@ class NoSelectionTest(Base):
 
     def test_second_login_makes_no_further_cid(self):
         ob = card(self.db)
-        ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
+        first = ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         before = self.snapshot(ob)
         # R6a-CX: with the selection the second login goes to the launcher (none here); no CID either way.
         with self.assertRaises(grok_holder_login.Unavailable):
-            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
+            ob.invoke(dict(CODEX, action="login", connection_id=first["connection_id"]), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual(len(self.db.changes), 1)
 
@@ -270,7 +270,8 @@ class NoSelectionTest(Base):
 
     def test_plain_disconnect_writes_nothing(self):
         ob = card(self.db)
-        self.assertEqual(ob.invoke(dict(CODEX, action="disconnect")), PROFILE)
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            ob.invoke(dict(CODEX, action="disconnect"))
         self.assertEqual((self.db.changes, self.db.revokes, ob.dispatch.sessions), ([], [], {}))
 
     def test_without_personal_slot_nothing_is_offered(self):
@@ -301,7 +302,7 @@ class ExistingSelectionTest(Base):
         before = self.snapshot(ob)
         self.assertEqual(ob.invoke(dict(CODEX, action="status"), owner_session=OWNER), dict(IDLE, connection_id=CID))
         with self.assertRaises(grok_holder_login.Unavailable):  # R6a-CX: holder login, no launcher here
-            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
+            ob.invoke(dict(CODEX, action="login", connection_id=CID), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertIs(ob.dispatch.sessions["codex"], before[1]["codex"])
         self.assertEqual((self.db.changes, self.db.revokes), ([], []))
@@ -309,8 +310,8 @@ class ExistingSelectionTest(Base):
     def test_disconnect_of_a_foreign_cid_changes_nothing(self):
         ob = card(self.db)
         before = self.snapshot(ob)
-        result = ob.invoke(dict(CODEX, action="disconnect", connection_id=OTHER))
-        self.assertEqual(result, {"provider": "codex", "ready": False, "removed": False})
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            ob.invoke(dict(CODEX, action="disconnect", connection_id=OTHER))
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual((self.db.changes, self.db.revokes), ([], []))
 
@@ -321,8 +322,8 @@ class ExistingSelectionTest(Base):
         reads = iter([{"codex": dict(DEVICE, connection_id=CID)}])
         with mock.patch.object(agent_dispatch, "selected_local_connections", lambda cur: next(reads)):
             self.db.selected = moved
-            result = ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
-        self.assertEqual(result, {"provider": "codex", "ready": False, "removed": False})
+            with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+                ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
         self.assertEqual(self.db.selected, moved)
         self.assertEqual(self.db.revokes, [("revoke", CID)])
         self.assertEqual(self.db.changes, [])
@@ -355,8 +356,14 @@ class ExistingSelectionTest(Base):
                 ob = card(self.db)
                 calls, patched = self.order(ob)
                 with patched:
-                    ob.invoke(data, owner_session=OWNER)
-                self.assertEqual(calls, [("revoke", CID), ("cancel", CID)])
+                    if "connection_id" in data:
+                        ob.invoke(data, owner_session=OWNER)
+                        self.assertEqual(calls, [("revoke", CID), ("cancel", CID)])
+                    else:
+                        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+                            ob.invoke(data, owner_session=OWNER)
+                        self.assertEqual(calls, [])
+                        self.assertEqual(self.db.selected["connection_id"], CID)
 
     def test_failed_or_refused_revoke_keeps_the_attempt(self):
         ob = card(self.db)
@@ -365,8 +372,8 @@ class ExistingSelectionTest(Base):
         reads = iter([{"codex": dict(DEVICE, connection_id=CID)}])
         with patched, mock.patch.object(agent_dispatch, "selected_local_connections", lambda cur: next(reads)):
             self.db.selected = moved
-            result = ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
-        self.assertFalse(result["removed"])
+            with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+                ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
         self.assertEqual(calls, [("revoke", CID)])
         ob = card(self.db)
         ob.codex_holder_login.cancel = mock.Mock()
@@ -415,8 +422,8 @@ class OtherCodexMethodTest(Base):
     def test_disconnect_of_its_cid_through_the_device_route_changes_nothing(self):
         ob = card(self.db)
         before = self.snapshot(ob)
-        result = ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
-        self.assertEqual(result, {"provider": "codex", "ready": False, "removed": False})
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            ob.invoke(dict(CODEX, action="disconnect", connection_id=CID))
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual((self.db.changes, self.db.revokes), ([], []))
 
