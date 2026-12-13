@@ -93,7 +93,9 @@ def scenario(s, peer):
     assert sorted(peer.events[seen:]) == [('A', PROBE), ('B', PROBE)]
     assert s.work(cb, gb, 'second') == {'text': 'B/second'}
     count = len(peer.events)
-    assert s.work(ca, ga, 'stale') == {'error': 'conflict'} and len(peer.events) == count
+    # Unit 0095: B got a K9 place of its own, A's connection stays bound; a wrong generation of it is refused.
+    assert s.sql("SELECT state FROM k9_connection WHERE connection_id='%s'" % ca) == 'active'
+    assert s.work(ca, ga + 1, 'stale') == {'error': 'conflict'} and len(peer.events) == count
     wrong = s.work(cb, gb, 'wrong-model', 'other-model')
     assert 'error' in wrong and len(peer.events) == count
     for prompt, code in [('reject', 'provider_rejected_key'), ('redirect', 'provider_failed'),
@@ -117,7 +119,8 @@ def scenario(s, peer):
         assert not any(value.encode() in item for item in evidence)
     return {'distinct_vault_leaves': 2, 'distinct_account_ids': 2, 'distinct_connection_ids': 2,
             'concurrent_verified_accounts': 2, 'overlap_proven_by_tls_barrier': True,
-            'selected_work_A_then_B': True, 'superseded_work': 'conflict', 'after_removing_A_only_B_answered': True,
+            'selected_work_A_then_B': True, 'first_connection_stays_bound': True, 'wrong_generation_work': 'conflict',
+            'after_removing_A_only_B_answered': True,
             'wrong_model_no_request': True, 'redirect_not_followed': True, 'rejected_key_and_malformed_output': True,
             'private_lease_and_work_files_remaining': 0, 'raw_keys_in_checked_outputs': 0,
             'external_routes': 0, 'upstream_model_calls': 0}

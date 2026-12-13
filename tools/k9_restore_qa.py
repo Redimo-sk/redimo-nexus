@@ -283,8 +283,9 @@ class Restore(qa.Scenario):
 
     # ---- phases --------------------------------------------------------------------------------------------
     def phase_a(self):
-        """T0: four synthetic accounts, P on Claude with the personal slot (work path), Q, R, S on Groq."""
-        self.make('P', 'claude', 'p1')
+        """T0: four synthetic accounts, P on DeepSeek (work path), Q, R, S on Groq, each in its own K9 place
+        (unit 0095)."""
+        self.make('P', 'deepseek', 'p1')
         self.p_connection = self.status(self.acc['P'][1])['connection_id']
         self.p_generation = self.generation(self.p_connection)
         for label, name in (('Q', 'q1'), ('R', 'r1'), ('S', 's1')):

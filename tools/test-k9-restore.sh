@@ -38,7 +38,7 @@ for id in 61101 61102 61103 61104 61105; do
         echo "K9 restore: id $id is taken" >&2; exit 2
     fi
 done
-for name in nexus-k9 nexus-console nexus-owners nxv-claude nxv-groq nexus-k9-workers; do
+for name in nexus-k9 nexus-console nexus-owners nxv-deepseek nxv-groq nexus-k9-workers; do
     if getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; then
         echo "K9 restore: name $name is taken" >&2; exit 2
     fi
@@ -48,16 +48,16 @@ for file in passwd group shadow gshadow; do cp -p "/etc/$file" "$accounts/$file"
 add() { echo "$2" >> "$accounts/$1"; }
 add group 'nexus-k9:x:61101:'
 add group 'nexus-owners:x:61102:'
-add group 'nxv-claude:x:61103:'
+add group 'nxv-deepseek:x:61103:'
 add group 'nxv-groq:x:61104:'
-add group 'nexus-k9-workers:x:61105:nexus-k9,nxv-claude,nxv-groq'
-for name in nexus-k9 nexus-owners nxv-claude nxv-groq; do add gshadow "$name:!::"; done
-add gshadow 'nexus-k9-workers:!::nexus-k9,nxv-claude,nxv-groq'
+add group 'nexus-k9-workers:x:61105:nexus-k9,nxv-deepseek,nxv-groq'
+for name in nexus-k9 nexus-owners nxv-deepseek nxv-groq; do add gshadow "$name:!::"; done
+add gshadow 'nexus-k9-workers:!::nexus-k9,nxv-deepseek,nxv-groq'
 add passwd 'nexus-k9:x:61101:61101:K9 broker:/nonexistent:/usr/sbin/nologin'
 add passwd 'nexus-console:x:61102:61102:Nexus console:/nonexistent:/usr/sbin/nologin'
-add passwd 'nxv-claude:x:61103:61103:K9 worker claude:/nonexistent:/usr/sbin/nologin'
+add passwd 'nxv-deepseek:x:61103:61103:K9 worker deepseek:/nonexistent:/usr/sbin/nologin'
 add passwd 'nxv-groq:x:61104:61104:K9 worker groq:/nonexistent:/usr/sbin/nologin'
-for name in nexus-k9 nexus-console nxv-claude nxv-groq; do add shadow "$name:!:20000:0:99999:7:::"; done
+for name in nexus-k9 nexus-console nxv-deepseek nxv-groq; do add shadow "$name:!:20000:0:99999:7:::"; done
 for file in passwd group shadow gshadow; do
     chmod --reference="/etc/$file" "$accounts/$file"
     chown --reference="/etc/$file" "$accounts/$file"

@@ -185,10 +185,10 @@ class Measure(qa.Scenario):
                                  for entry in self.api({'action': 'list'})[1]['accounts']), 'reconcile', 60)
         return service
 
-    def catalogue(self, claude, groq=GROQ, restart=True):
+    def catalogue(self, main, groq=GROQ, restart=True):
         """k9-methods.json of the test tree with these model lists (None: no field models), as a new release."""
         doc = json.loads(self.original.decode('utf-8'))
-        for method, models in (('anthropic_vault_api', claude), ('groq_vault_api', groq)):
+        for method, models in (('deepseek_vault_api', main), ('groq_vault_api', groq)):
             doc['methods'][method].pop('models', None)
             if models is not None:
                 doc['methods'][method]['models'] = models
@@ -259,6 +259,15 @@ class Measure(qa.Scenario):
         except FileNotFoundError:
             return []
         return [line for line in text.splitlines() if line.startswith('k9-broker: admit ')]
+
+    @staticmethod
+    def refusals():
+        """Codes of the binding refusals in the broker's journal so far ('k9 binding refused: <code>')."""
+        try:
+            text = (QA.logs / 'broker.log').read_text(encoding='utf-8', errors='replace')
+        except FileNotFoundError:
+            return []
+        return [line.rsplit(': ', 1)[-1] for line in text.splitlines() if line.startswith('k9 binding refused: ')]
 
     def vault_writes(self):
         """KV writes under nexus/data that OpenBao answered without error (file audit device)."""
@@ -371,6 +380,9 @@ class Measure(qa.Scenario):
             assert status == 200 and final['state'] == 'ready', (status, final)
         return account
 
+    # Every rotate goes through the owner's console (CONSOLE_PORT, OWNER_ACTOR): unit 0095 binds a rotated key only
+    # with the consent of the owner who accepted the risk terms; through the other actor's console (CONSOLE_PORT_B) the
+    # key would be stored without a K9 place. Concurrent previews and applies use the second console.
     def rotate_body(self, account, generation, expected_model=None, model=None):
         body = {'action': 'rotate', 'account_id': account, 'credential': self.new_key(), **CONSENT,
                 'expected_generation': generation, 'request_id': str(uuid.uuid4())}
@@ -473,10 +485,10 @@ class Measure(qa.Scenario):
     # ---- K1: list L1 (qa-a default, qa-b, qa-c) ------------------------------------------------------------
     def k1_accounts(self):
         """B has the same name as A and no model change touches it; D and R are unpinned with the confirmed default;
-        A is stored last and holds the personal slot."""
-        self.acc['B'] = self.make('claude', 'Účet A')
+        A is stored last; each account holds a K9 place of its own (unit 0095)."""
+        self.acc['B'] = self.make('deepseek', 'Účet A')
         for name in ('D', 'R', 'A'):
-            self.acc[name] = self.make('claude', 'Účet ' + name)
+            self.acc[name] = self.make('deepseek', 'Účet ' + name)
         for name, account in sorted(self.acc.items()):
             row = self.sql("SELECT CONCAT_WS(' ', binding_state, is_current, is_active) FROM k9_work_scope "
                            "WHERE account_id='%s'" % account)
@@ -566,7 +578,7 @@ class Measure(qa.Scenario):
 
     def c3(self):
         a, b = self.acc['A'], self.acc['B']
-        t = self.make('claude', 'Účet T')
+        t = self.make('deepseek', 'Účet T')
         target = self.select(t)
         _, x = self.preview(target)
         a_row, b_row = self.row(a), self.row(b)
@@ -577,11 +589,11 @@ class Measure(qa.Scenario):
         record('C3', 'remove pred apply X: 409 stale_target, 0 zápisov; A aj B bez zmeny',
                sr == 200 and (sx, ax) == (409, {'error': 'stale_target'}) and d == ZERO and self.row(a) == a_row
                and self.row(b) == b_row, http=[sr, sx], chyba=ax.get('error'), rozdiel=d)
-        # Removing the current account ends the agent's personal slot (readiness_personal_transition ... NULL); the
-        # other bindings stay active but their scope is inactive until a new connection takes the slot again.
+        # Unit 0095: removing T releases T's own K9 place only; A keeps its place, so its scope stays current and
+        # active (the INFO line shows both states).
         flags = self.sql("SELECT CONCAT_WS(' ', is_current, is_active) FROM k9_work_scope WHERE account_id='%s' "
                          "AND binding_state='active'" % a)
-        self.acc['T2'] = self.make('claude', 'Účet T2')
+        self.acc['T2'] = self.make('deepseek', 'Účet T2')
         print('INFO C3: väzba A po odstránení aktuálneho účtu T (is_current is_active) %s, po novom pripojení T2 %s'
               % (flags, self.sql("SELECT CONCAT_WS(' ', is_current, is_active) FROM k9_work_scope WHERE "
                                  "account_id='%s' AND binding_state='active'" % a)), flush=True)
@@ -642,7 +654,7 @@ class Measure(qa.Scenario):
         ta, box_a = self.background(lambda: self.call(body))
         self.reached('apply-locked')
         tr, box_r = self.background(
-            lambda: self.call(self.rotate_body(a, generation, expected_model=model), CONSOLE_PORT_B))
+            lambda: self.call(self.rotate_body(a, generation, expected_model=model)))
         time.sleep(1.0)
         waited = 'at' not in box_r
         self.release('apply-locked')
@@ -661,7 +673,7 @@ class Measure(qa.Scenario):
         before = self.counts()
         self.arm('rotate-locked')
         tr, box_r = self.background(
-            lambda: self.call(self.rotate_body(a, generation, expected_model=chosen), CONSOLE_PORT_B))
+            lambda: self.call(self.rotate_body(a, generation, expected_model=chosen)))
         self.reached('rotate-locked')
         body = self.apply_body(target, p['revision'], p['selectable'][0])
         ta, box_a = self.background(lambda: self.call(body))
@@ -697,7 +709,7 @@ class Measure(qa.Scenario):
         a = self.acc['A']
         target = self.select(a)
         agent = target['agent_id']
-        # Any other readiness connection of the same agent: the slot moves away from A's binding.
+        # Another readiness connection of the agent of A's K9 place (an earlier generation): the selection moves away.
         other = self.sql("SELECT connection_id FROM readiness_connection WHERE agent_id=%d AND connection_id<>'%s' "
                          "ORDER BY generation DESC LIMIT 1" % (agent, target['connection_id']))
         assert other, 'no other readiness connection of the agent'
@@ -839,7 +851,9 @@ class Measure(qa.Scenario):
         first, model1, origin1 = box.get('value', ({}, None, None))
         record('M-4', 'pracovník pozastavený počas work, potom apply, potom pokračovanie: bežiace volanie so starým '
                'modelom, ďalšie s novým', status == 200 and 'text' in first and 'text' in second and model1 == old
-               and model2 == new and origin1 == origin2 == 'pinned', stary=old, novy=new, prve=model1, druhe=model2)
+               and model2 == new and origin1 == origin2 == 'pinned', stary=old, novy=new, prve=model1, druhe=model2,
+               http=status, kluce=[sorted(first), sorted(second)], chyby=[first.get('error'), second.get('error')],
+               povod=[origin1, origin2], vlakno=box.get('error'))
 
     def m4_rules(self):
         a, d_acc = self.acc['A'], self.acc['D']
@@ -867,7 +881,7 @@ class Measure(qa.Scenario):
         chosen = self.row(a)['model']
         other = next(m for m in ('qa-a', 'qa-b', 'qa-c') if m != chosen)
         before = self.counts()
-        s1, a1 = self.store_raw('claude', 'M-4 konflikt', model='qa-b', expected='qa-c')
+        s1, a1 = self.store_raw('deepseek', 'M-4 konflikt', model='qa-b', expected='qa-c')
         s2, a2 = self.call(self.rotate_body(a, generation, expected_model=other))
         s3, a3 = self.verify(a, generation, expected_model=other)
         conflict = (409, {'error': 'conflict'})
@@ -887,14 +901,14 @@ class Measure(qa.Scenario):
         checks.append(('pripnutý: verify s model "" a expected_model = m → prijaté, sonda dostane m, potvrdenie bez '
                        'zmeny', s == 200 and final['state'] == 'ready' and self.provider.seen()[-1][1] == row['model']
                        and self.row(a)['confirmed_model'] == row['confirmed_model']))
-        loose = self.make('claude', 'M-12 nepripnutý', expected=None, verify=False)
+        loose = self.make('deepseek', 'M-12 nepripnutý', expected=None, verify=False)
         unconfirmed = self.row(loose)['confirmed_model'] is None
         s, final = self.verify(loose, 1, model='', expected_model='qa-a')
         after = self.row(loose)
         checks.append(('nepripnutý s confirmed NULL: verify s model "" a expected_model = E → prijaté, confirmed = E',
                        unconfirmed and s == 200 and final['state'] == 'ready' and after['confirmed_model'] == 'qa-a'
                        and after['confirmed_origin'] == 'owner'))
-        s, answer = self.store_raw('claude', 'M-12 nový', model='qa-c', expected='qa-c')
+        s, answer = self.store_raw('deepseek', 'M-12 nový', model='qa-c', expected='qa-c')
         fresh = self.row(answer['account_id']) if s == 200 else {}
         checks.append(('nový účet: store s model a rovnakým expected_model → confirmed = model, pôvod owner',
                        s == 200 and fresh.get('confirmed_model') == 'qa-c' and fresh.get('confirmed_origin') == 'owner'))
@@ -955,14 +969,20 @@ class Measure(qa.Scenario):
                        and view2.get('target') == new and entries[a].get('target') == new
                        and (s_old, a_old) == (409, {'error': 'stale_target'}) and s_new == 200
                        and (s_app, a_app) == (409, {'error': 'stale_target'}) and self.delta(before)['zmeny'] == 0))
+        # Unit 0095: B rotates in a K9 place of its own, so its new generation is bound and is the target at once (V2
+        # point 1.2); an account without a target is measured below (two active bindings of one account).
         s_b, _ = call(self.rotate_body(b, self.row(b)['generation'],
                                        expected_model=self.status(b)['effective_model']['id']))
         vb, entries = status(b), listed()
-        checks.append(('rotácia neaktuálnej väzby: target null, bez connection_id',
-                       s_b == 200 and vb.get('target') is None and 'connection_id' not in vb
-                       and entries[b].get('target') is None))
+        new_b = self.scope(b)
+        checks.append(('rotácia účtu v jeho vlastnom mieste K9: nová väzba je hneď cieľ v status aj list',
+                       s_b == 200 and new_b is not None and vb.get('target') == new_b
+                       and vb.get('connection_id') == new_b['connection_id'] and entries[b].get('target') == new_b))
         self.ready(a)
-        current = self.select(a)
+        # Unit 0095: a binding row written into an account's history stays there and blocks the next rebind of its K9
+        # place (k9_slot_selection_changed), so the two bindings are measured on an account of their own.
+        dual = self.make('deepseek', 'M-13 dve väzby')
+        current = self.select(dual)
         free = self.sql("SELECT rc.connection_id FROM readiness_connection rc LEFT JOIN k9_connection k "
                         "ON k.connection_id=rc.connection_id WHERE k.connection_id IS NULL "
                         "ORDER BY rc.generation DESC LIMIT 1")
@@ -970,7 +990,7 @@ class Measure(qa.Scenario):
         if free:
             try:
                 self.sql("INSERT INTO k9_connection(connection_id,account_id,account_generation,state,bound_at) "
-                         "VALUES ('%s','%s',%d,'active',UTC_TIMESTAMP(3))" % (free, a, self.row(a)['generation']))
+                         "VALUES ('%s','%s',%d,'active',UTC_TIMESTAMP(3))" % (free, dual, self.row(dual)['generation']))
                 inserted = True
             except Exception as exc:
                 record('M-13', 'dve aktívne väzby jedného účtu: väzbu sa nepodarilo vložiť, nemerané', False,
@@ -980,10 +1000,10 @@ class Measure(qa.Scenario):
                    critical=False)
         if inserted:
             try:
-                view3 = status(a)
+                view3 = status(dual)
                 listing = self.expect({'action': 'list'}, 200)
                 answers.append(listing)
-                mine = [entry for entry in listing['accounts'] if entry['account_id'] == a]
+                mine = [entry for entry in listing['accounts'] if entry['account_id'] == dual]
                 s3, a3 = preview(current)
             finally:
                 self.sql("UPDATE k9_connection SET state='superseded', ended_at=UTC_TIMESTAMP(3) "
@@ -992,7 +1012,7 @@ class Measure(qa.Scenario):
                            'stale_target', len(mine) == 1 and mine[0].get('target') is None
                            and 'connection_id' not in mine[0] and view3.get('target') is None
                            and 'connection_id' not in view3 and (s3, a3) == (409, {'error': 'stale_target'})))
-        record('M-13', 'skrytá väzba xai: sada nemá metódu xai_vault_api (OVERLAY groq, claude); pokrývajú ju '
+        record('M-13', 'skrytá väzba xai: sada nemá metódu xai_vault_api (OVERLAY groq, deepseek); pokrývajú ju '
                'jednotkové skúšky K3D1Listing a K3ModelApply.test_a_replay_is_a_historical_receipt', False,
                critical=False)
         agent = self.select(a)['agent_id']
@@ -1024,7 +1044,7 @@ class Measure(qa.Scenario):
                            and self.delta(before)['zmeny'] == 0
                            and (row1['model'], row1['revision']) == (row0['model'], row0['revision'])))
         self.ready(a)
-        temp = self.make('claude', 'M-13 odstránený', verify=False)
+        temp = self.make('deepseek', 'M-13 odstránený', verify=False)
         s_rm, _ = call({'action': 'remove', 'account_id': temp, 'confirm': True, 'request_id': str(uuid.uuid4()),
                         'expected_generation': self.row(temp)['generation']})
         checks.append(('po remove účet v list nie je', s_rm == 200 and temp not in listed()))
@@ -1051,13 +1071,13 @@ class Measure(qa.Scenario):
                         % account)
 
     def pruned(self, account):
-        versions = self.versions('claude', account)
+        versions = self.versions('deepseek', account)
         current = max(versions)
         return self.row(account)['kv_version'] == current and all(versions[n] for n in versions if n < current)
 
     def m14(self):
         """D1.8 M-14: rotate stopped between the vault and SQL; the same request again, and a model change between."""
-        account = self.make('claude', 'M-14')
+        account = self.make('deepseek', 'M-14')
         self.select(account)
         answers = []
         chosen = self.status(account)['effective_model']['id']
@@ -1095,6 +1115,7 @@ class Measure(qa.Scenario):
         after = self.sql("SELECT CONCAT(state, '/', IFNULL(reason, '-')) FROM k9_account WHERE account_id='%s'"
                          % account)
         phase = self.sql("SELECT phase FROM k9_request WHERE request_id='%s'" % body['request_id'])
+        seen = len(self.refusals())
         s3, a3 = self.call(self.rotate_body(account, row0['generation'], expected_model=other))
         answers.append(a3)
         row3, d = self.row(account), self.delta(before)
@@ -1106,6 +1127,10 @@ class Measure(qa.Scenario):
                and after == 'failed/vault_unavailable' and s3 == 200
                and row3['generation'] == row0['generation'] + 1 and row3['model'] == other and d['trezor'] == 2
                and self.pruned(account), po_prerusení=held, po_opakovani=after, http=[s_a, s1, s2, s3], rozdiel=d)
+        # V2 point 1.2 (unit 0095): the new rotation binds generation +1 in the account's K9 place, although the retry
+        # refused above closed a request with the consent for that same generation.
+        record('M-14', 'nová rotate po opakovaní odmietnutom v druhej transakcii viaže generáciu +1 v mieste K9 '
+               '(0095 bind)', s3 == 200 and self.scope(account) is not None, odmietnutia_vazby=self.refusals()[seen:])
         shown = json.dumps(answers, ensure_ascii=False, default=str)
         record('M-14', 'v odpovediach 0 výskytov fiktívneho kľúča, secret_ref a kv_version (žurnál a audit: kontrola '
                'únik na konci)', not any(value in shown for value in QA.canaries.values())
@@ -1138,7 +1163,7 @@ class Measure(qa.Scenario):
             before = self.counts()
             self.arm(point)
             tr, box_r = self.background(
-                lambda: self.call(self.rotate_body(r, row0['generation'], expected_model=chosen), CONSOLE_PORT_B))
+                lambda: self.call(self.rotate_body(r, row0['generation'], expected_model=chosen)))
             self.reached(point)
             body = self.apply_body(target, p['revision'], p['selectable'][0])
             ta, box_a = self.background(lambda: self.call(body))
@@ -1163,7 +1188,7 @@ class Measure(qa.Scenario):
         before = self.counts()
         self.arm('rotate-between')
         tr, box_r = self.background(
-            lambda: self.call(self.rotate_body(r, row0['generation'], expected_model=chosen), CONSOLE_PORT_B))
+            lambda: self.call(self.rotate_body(r, row0['generation'], expected_model=chosen)))
         self.reached('rotate-between')
         body = self.apply_body(target, p['revision'], p['selectable'][0])
         began = time.monotonic()
@@ -1182,13 +1207,13 @@ class Measure(qa.Scenario):
         before = self.counts()
         self.arm('rotate-between')
         body = self.rotate_body(r, row0['generation'], expected_model=chosen)
-        tr, box_r = self.background(lambda: self.call(body, CONSOLE_PORT_B))
+        tr, box_r = self.background(lambda: self.call(body))
         self.reached('rotate-between')
         self.sql("UPDATE k9_account SET model='%s', model_revision=model_revision+1 WHERE account_id='%s'" % (other, r))
         self.release('rotate-between')
         tr.join(60)
         first = box_r.get('value', (None, {}))
-        again = self.call(body, CONSOLE_PORT_B)
+        again = self.call(body)
         phase = self.sql("SELECT phase FROM k9_request WHERE request_id='%s'" % body['request_id'])
         d = self.delta(before)
         record('M-11', 'zápis mimo fence počas prvej pauzy: druhá transakcia rotate vráti conflict (pripnutý účet), '
@@ -1197,10 +1222,10 @@ class Measure(qa.Scenario):
                http=[first[0], again[0]], faza=phase, rozdiel=d)
         target = self.select(r)
         row0 = self.row(r)
+        seen = len(self.refusals())
         self.arm('rotate-locked')
         tr, box_r = self.background(lambda: self.call(
-            self.rotate_body(r, row0['generation'], expected_model=self.status(r)['effective_model']['id']),
-            CONSOLE_PORT_B))
+            self.rotate_body(r, row0['generation'], expected_model=self.status(r)['effective_model']['id'])))
         self.reached('rotate-locked')
         locked = self.local('root', "SET SESSION innodb_lock_wait_timeout=3; START TRANSACTION; SELECT account_id "
                                     "FROM k9_account WHERE account_id='%s' FOR UPDATE; ROLLBACK" % r, False)
@@ -1209,13 +1234,25 @@ class Measure(qa.Scenario):
         record('M-11', 'počas druhej pauzy čaká SELECT … FOR UPDATE z druhého spojenia až na commit rotate '
                '(innodb_lock_wait_timeout=3 → 1205)', locked.returncode != 0 and '1205' in (locked.stderr or '')
                and box_r.get('value', (None,))[0] == 200, rc=locked.returncode)
+        # V2 point 1.2 (unit 0095): this rotation binds generation +1 in R's K9 place, although the rotation refused in
+        # its second transaction above (the write out of the fence) closed a request with the consent for that same
+        # generation.
+        bound = self.scope(r)
+        record('M-11', 'rotate po rotate odmietnutom v druhej transakcii viaže generáciu +1 v mieste K9 (0095 bind)',
+               box_r.get('value', (None,))[0] == 200 and bound is not None, odmietnutia_vazby=self.refusals()[seen:])
+        if bound is None:
+            # Only so that the rest of the phase is measured: a rotation to a generation that no refused request
+            # claimed binds the place again. The finding above stays recorded.
+            status_r, _ = self.call(self.rotate_body(r, self.row(r)['generation'],
+                                                     expected_model=self.status(r)['effective_model']['id']))
+            assert status_r == 200 and self.scope(r) is not None, 'the next rotation did not bind the K9 place of R'
         bad, tally = [], {'rotate': 0, 'apply': 0}
         for i in range(20):
             target = self.select(r)
             _, p = self.preview(target)
             row0, chosen = self.row(r), p['record']['effective_model']['id']
             bodies = {'apply': (self.apply_body(target, p['revision'], p['selectable'][0]), CONSOLE_PORT),
-                      'rotate': (self.rotate_body(r, row0['generation'], expected_model=chosen), CONSOLE_PORT_B)}
+                      'rotate': (self.rotate_body(r, row0['generation'], expected_model=chosen), CONSOLE_PORT)}
             before, out, barrier = self.counts(), {}, threading.Barrier(2)
 
             def go(name):
@@ -1267,8 +1304,8 @@ class Measure(qa.Scenario):
 
     def m6_broken(self):
         self.catalogue(L1)
-        throwaway = [self.make('claude', 'Dočasný %d' % i) for i in range(1, 13)]
-        main = self.make('claude', 'Hlavný M')
+        throwaway = [self.make('deepseek', 'Dočasný %d' % i) for i in range(1, 13)]
+        main = self.make('deepseek', 'Hlavný M')
         target = self.select(main)
         for i, (rule, models) in enumerate(broken_lists()):
             self.catalogue(models)
@@ -1279,7 +1316,7 @@ class Measure(qa.Scenario):
             v2 = self.verify(main, generation, model='qa-a')
             w1 = self.run_work(main, 'M-6 porušený %d prázdny' % i)[0]
             w2 = self.run_work(main, 'M-6 porušený %d model' % i, model='qa-a')[0]
-            stored = self.store_raw('claude', 'M-6 porušený %d' % i, expected=None)
+            stored = self.store_raw('deepseek', 'M-6 porušený %d' % i, expected=None)
             rotated = self.call(self.rotate_body(main, generation))
             applied = self.call(self.apply_body(target, p.get('revision', 1), 'qa-a'))
             d = self.delta(before)
@@ -1295,11 +1332,11 @@ class Measure(qa.Scenario):
 
     def m6_no_list(self):
         self.catalogue(None)
-        self.acc['Z'] = self.make('claude', 'M-7 Z bez zoznamu')
-        pinned = self.make('claude', 'M-6 F pripnutý', model='qa-free')
-        loose = self.make('claude', 'M-6 N0')
+        self.acc['Z'] = self.make('deepseek', 'M-7 Z bez zoznamu')
+        pinned = self.make('deepseek', 'M-6 F pripnutý', model='qa-free')
+        loose = self.make('deepseek', 'M-6 N0')
         checks = []
-        s, a = self.store_raw('claude', 'M-6 zlý tvar', model='qa free', expected=None)
+        s, a = self.store_raw('deepseek', 'M-6 zlý tvar', model='qa free', expected=None)
         checks.append(('store so zlým tvarom modelu → 400 invalid_request', (s, a) == (400, {'error': 'invalid_request'})))
         s, _ = self.call(self.rotate_body(pinned, 1, model='qa-free2', expected_model='qa-free2'))
         checks.append(('rotate s modelom prejde kontrolou tvaru', s == 200 and self.row(pinned)['model'] == 'qa-free2'))
@@ -1344,9 +1381,9 @@ class Measure(qa.Scenario):
         checks.append(('Z: work aj verify → 409 stale_model (verify s record), 0 volaní', answer == {'error': 'stale_model'}
                        and s == 409 and a.get('error') == 'stale_model' and set(a) == {'error', 'record'}
                        and self.delta(before) == ZERO))
-        unpinned = self.make('claude', 'M-7 U')
-        pinned = self.make('claude', 'M-7 P', model='qa-c')
-        loose = self.make('claude', 'M-7 N', expected=None, verify=False)
+        unpinned = self.make('deepseek', 'M-7 U')
+        pinned = self.make('deepseek', 'M-7 P', model='qa-c')
+        loose = self.make('deepseek', 'M-7 N', expected=None, verify=False)
         self.catalogue(L1_D2)
         vu, vp, vn = self.status(unpinned), self.status(pinned), self.status(loose)
         checks.append(('U: model_stale true, účinný d2', vu['model_stale'] is True
@@ -1376,8 +1413,8 @@ class Measure(qa.Scenario):
         checks.append(('N: verify → 409 model_unconfirmed s record', s4 == 409 and a4.get('error') == 'model_unconfirmed'
                        and set(a4) == {'error', 'record'}))
         before = self.counts()
-        s5, a5 = self.store_raw('claude', 'M-7 store stale', expected='qa-a')
-        s6, a6 = self.store_raw('claude', 'M-7 store conflict', model='qa-c', expected='qa-a')
+        s5, a5 = self.store_raw('deepseek', 'M-7 store stale', expected='qa-a')
+        s6, a6 = self.store_raw('deepseek', 'M-7 store conflict', model='qa-c', expected='qa-a')
         checks.append(('store bez model s expected_model ≠ E → 409 stale_model; s model a iným expected_model → 409 '
                        'conflict; 0 zápisov do trezoru a 0 riadkov', (s5, a5.get('error')) == (409, 'stale_model')
                        and (s6, a6) == (409, {'error': 'conflict'}) and self.delta(before) == ZERO))
@@ -1388,8 +1425,8 @@ class Measure(qa.Scenario):
     def m8(self):
         checks = []
         self.catalogue([item('qa-m')])
-        pinned = self.make('claude', 'M-8 P', model='qa-m')
-        loose = self.make('claude', 'M-8 N')
+        pinned = self.make('deepseek', 'M-8 P', model='qa-m')
+        loose = self.make('deepseek', 'M-8 N')
         target = self.select(pinned)
         _, p = self.preview(target)
         before = self.counts()
@@ -1414,7 +1451,7 @@ class Measure(qa.Scenario):
                        p['model_change'] is True and p['selectable'] == ['qa-a1'] and status == 200
                        and self.delta(before)['zmeny'] == 1))
         self.catalogue([item('qa-d1', True)])
-        default = self.make('claude', 'M-8 N2')
+        default = self.make('deepseek', 'M-8 N2')
         target = self.select(default)
         _, p = self.preview(target)
         before = self.counts()
@@ -1427,7 +1464,7 @@ class Measure(qa.Scenario):
 
     def m4_no_default(self):
         self.catalogue(NO_DEFAULT)
-        loose = self.make('claude', 'M-4 Nx')
+        loose = self.make('deepseek', 'M-4 Nx')
         self.select(loose)
         before = self.counts()
         s1, a1 = self.verify(loose, 1, model='qa-x')
@@ -1466,8 +1503,8 @@ class Measure(qa.Scenario):
 
     def m10(self):
         self.catalogue(L1)
-        pinned = self.make('claude', 'M-10 pripnutý', model='qa-b')
-        loose = [self.make('claude', 'M-10 nepripnutý %d' % i, expected=None, verify=False) for i in (1, 2)]
+        pinned = self.make('deepseek', 'M-10 pripnutý', model='qa-b')
+        loose = [self.make('deepseek', 'M-10 nepripnutý %d' % i, expected=None, verify=False) for i in (1, 2)]
         accounts = [pinned] + loose
         before = {account: self.row(account) for account in accounts}
         # The runner and its units from the source foundation, as test_agent_readiness installed the schema.
@@ -1553,10 +1590,9 @@ class Measure(qa.Scenario):
                zlyhane=[name for name, ok in checks if not ok])
 
     def m2d_two_accounts(self):
-        """The same request_id on two accounts at once needs two current targets: Claude and a Groq slot."""
+        """The same request_id on two accounts at once needs two current targets: the K9 places of a DeepSeek and a
+        Groq account (unit 0095; no manager slot is involved any more)."""
         try:
-            self.sql("CALL owner_change_setup_roster(UUID(),2,'managers','3','[\"codex\",\"claude\",\"groq\"]'); "
-                     "CALL readiness_bind_selected_managers()")
             groq = self.make('groq', 'M-2d G')
         except Exception as exc:
             record('M-2d', 'rovnaký request_id na dvoch účtoch súbežne: druhé miesto (groq) sa nedalo pripraviť', False,
