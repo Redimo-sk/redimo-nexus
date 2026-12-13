@@ -820,6 +820,20 @@
   "sha256": "feab2b02f19859998774eb217cbd82924b39831ae49d3398d317b5a425b76bb9",
   "rerunnable": true,
   "rollback": "Forward-only expand. Restore the previous application: the console then confirms the Grok registration detail against the selection, owner and canonical thread only (R7 2001247 finding 1 open again). Nothing is removed (No-Delete): the view owner_grok_live_binding and its SELECT grant to nexus_owner_console stay; the previous application does not read them. No existing table, column, row or grant is changed by this unit."
+  },
+  {
+  "id": "0101",
+  "file": "bridge-capture-skip-counter.sql",
+  "kind": "expand",
+  "sha256": "128b192533d12c752773fab0ba73ec81a132f9f19980eb26afd07870fcca8096",
+  "rerunnable": true,
+  "rollback": "Forward-only expand. Re-run 0071 bridge-owner-capture-resilience.sql (CREATE OR REPLACE) to restore the previous trigger and view: captures are skipped silently again. Nothing is removed (No-Delete): bridge_capture_skip with its rows, its data_class row and owner_bridge_capture_health with SELECT for nexus_owner_console stay; the previous application does not read them.",
+  "allow": [
+   {
+    "rule": "trigger on an existing table",
+    "reason": "Replaces the 0071 capture trigger with the same statements. Only the optional capture handles ordinary SQL errors, and every handled error is now counted in bridge_capture_skip (time, reason, error number, ids; no text). Deadlocks, lock timeouts, interruptions, killed queries and rolled-back transactions are re-raised, also from the counter insert, so the caller cannot report a lost message as saved."
+   }
+  ]
  }
  ]
 }

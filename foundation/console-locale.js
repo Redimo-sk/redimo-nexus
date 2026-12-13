@@ -22,7 +22,12 @@ const templates = [
   [/^Skúška prihlásenia s ([1-5])\. adresou neprešla, nič sa neuložilo\. Skontroluj túto adresu, najlepšie podľa aplikácie bota, a skús znova\.$/,
     'Skúška prihlásenia s {index}. adresou neprešla, nič sa neuložilo. Skontroluj túto adresu, najlepšie podľa aplikácie bota, a skús znova.', ['index']],
   [/^Adresa ([1-5])\. je v zozname dvakrát\. Jeden výskyt odstráň a ulož znova\.$/,
-    'Adresa {index}. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.', ['index']]
+    'Adresa {index}. je v zozname dvakrát. Jeden výskyt odstráň a ulož znova.', ['index']],
+  // 2000786: the count of skipped Codex captures (Slovak and Czech share the forms 1, 2–4 and 5+).
+  [/^Spolu ([2-4]) správy pre Codexa sa k nemu nedostali, naposledy$/,
+    'Spolu {n} správy pre Codexa sa k nemu nedostali, naposledy', ['n']],
+  [/^Spolu (\d+) správ pre Codexa sa k nemu nedostalo, naposledy$/,
+    'Spolu {n} správ pre Codexa sa k nemu nedostalo, naposledy', ['n']]
 ];
 function translate(text) {
   const key=text.trim();
