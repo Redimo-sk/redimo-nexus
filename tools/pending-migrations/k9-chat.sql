@@ -3,10 +3,11 @@
 -- 2001342 and 2001471. Migration 0097. No backfill on install.
 -- The K9 chat route of contract 2001341: one selection per owner message and recipient agent, the owner's chat consent
 -- read for it, and the gate the K9 broker checks when it admits and when it leases a work call. Never a key, a prompt
--- or an answer (P4). Unit 0095 (Z1b) owns owner_api_chat_consent and api_chat_consent_wording; this unit reads them
--- and adds consent revisions only through its DEFINER procedures k9_chat_consent_write and k9_chat_consent_revoke.
--- The card views at the end name both tables when they are created, so the unit that brings the Z1b part is
--- installed before this unit. Nothing here may run before every unit is installed.
+-- or an answer (P4). The Z1b unit of Codex owns owner_api_chat_consent and api_chat_consent_wording (its number is
+-- given when the release is composed; unit 0095, the K9 API place, does not bring them); this unit reads them and
+-- adds consent revisions only through its DEFINER procedures k9_chat_consent_write and k9_chat_consent_revoke.
+-- The card views at the end name both tables when they are created, so the Z1b unit is installed before this
+-- unit. Nothing here may run before every unit is installed.
 -- This part: the selection table, the consent read, the broker gate, the owner's consent write, the system
 -- revocation and the card views. The select, claim, finish, pending and sweep procedures follow in this unit.
 -- Freshness of the decision (contract 2001341 point 5a): the broker's transaction has read the account and its scope

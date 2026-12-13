@@ -3,8 +3,8 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """DB QA of the owner's chat consent in unit 0097 (contract 2001341 point 8): k9_chat_consent_write,
 k9_chat_consent_revoke, owner_api_chat_consent_state and owner_api_chat_wording_current, on API places the broker made
-as in test_k9_broker_slot_db, with the QA stand-in of the chat consent tables of unit 0095 (Z1b). Synthetic accounts
-only: no key, no vault, no provider, no network. Run only in a disposable container (NEXUS_K9_SLOT_QA=1)."""
+as in test_k9_broker_slot_db, with the QA stand-in of the chat consent tables of Z1b (Codex's own unit). Synthetic
+accounts only: no key, no vault, no provider, no network. Run only in a disposable container (NEXUS_K9_SLOT_QA=1)."""
 from pathlib import Path
 import sys
 import unittest

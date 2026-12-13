@@ -32,7 +32,7 @@ def setUpModule():
         raise unittest.SkipTest('set NEXUS_K9_SLOT_QA=1 in a disposable container without network')
     os.environ['NEXUS_K9_READINESS_QA'] = '1'
     base.setUpModule()
-    # The chat consent of unit 0095 Z1b as K9 assumes it (contract 2001341 point 8, O1), until the unit brings it.
+    # The chat consent of Z1b of Codex as K9 assumes it (contract 2001341 point 8, O1), until its unit brings it.
     with base.tx('root') as c:
         for statement in qa.chat_standin().split('; '):
             c.execute(statement)

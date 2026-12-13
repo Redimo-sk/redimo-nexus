@@ -86,7 +86,7 @@ RISK_ACCEPTED = ("SET @terms=SHA2('fixture terms',256); "
 
 def z1b_standin():
     """The allowed api_worker rule of every method of the run (the rule catalogue of contract 2001341 brings the real
-    ones; an existing allowed rule is kept) and the QA stand-in for Z1b of unit 0095: bind writes seat.allowed_rule_id
+    ones; an existing allowed rule is kept) and the QA stand-in for Z1b of Codex: bind writes seat.allowed_rule_id
     from that rule. Until it does, this trigger sets it for a K9 place seat created without one; afterwards it changes
     nothing. Built at call time from OVERLAY, which the Qwen run replaces."""
     methods = ' UNION ALL '.join("SELECT '%s' AS provider,'%s' AS method" % (provider, method)
@@ -108,9 +108,9 @@ CHAT_TEXT = 'K9 QA: the owner allows the chat over the API key of this agent.'
 
 
 def chat_standin():
-    """The QA stand-in for the chat consent of Z1b in unit 0095 (contract 2001341 point 8 and O1) as K9 assumes it: the
-    consent table and the current wording of every method of the run, until unit 0095 brings them (IF NOT EXISTS keeps
-    theirs). Built at call time from OVERLAY, which the Qwen run replaces."""
+    """The QA stand-in for the chat consent of Z1b of Codex (contract 2001341 point 8 and O1) as K9 assumes it: the
+    consent table and the current wording of every method of the run, until the Z1b unit brings them (IF NOT EXISTS
+    keeps theirs). Built at call time from OVERLAY, which the Qwen run replaces."""
     methods = ' UNION ALL '.join("SELECT '%s' AS method" % method for method, _ in OVERLAY.values())
     ascii_ = 'CHARACTER SET ascii COLLATE ascii_bin'
     return ("CREATE TABLE IF NOT EXISTS owner_api_chat_consent (instance_uuid CHAR(36) {a} NOT NULL,"
