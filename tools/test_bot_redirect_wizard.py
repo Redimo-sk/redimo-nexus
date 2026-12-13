@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
 """OAuth return addresses of the bot gateway in the console (2001291): the real bot_connect.py against a fake gateway
-control socket that follows the contract of 2001161 (Grok Boti, e06a0ea7) with the source extension of me 419399:
+control socket that follows the contract of 2001161 (Grok Boti, e06a0ea7) with the source extension:
 redirect_stav / redirect_nastav, every address {adresa, zdroj: env | sprievodca}, revision over the union, the gateway's
 own test (register, authorize S256, token) before it stores, bot_redirect_missing for a public grok-bot client.
 Checks: empty list -> 409 bot_redirect_missing on create and refresh (B1 and mcp not stopped); an exact https

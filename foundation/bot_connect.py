@@ -5,7 +5,7 @@
 GET lists the bots and their connection state. POST {action: create | refresh | disconnect} creates a bot with its
 first connection, issues a new one-time address, or revokes the selected connection.
 
-OAuth return addresses (2001291, contract of the gateway 2001161 with the zdroj extension, me 419399): GET adds
+OAuth return addresses (2001291, contract of the gateway 2001161 with the zdroj extension): GET adds
 "redirect" {entries: [{uri, source: env | wizard}], revision} or null when the gateway is off or does not know the
 operation. POST {action: redirect, uris, revision} replaces the wizard's part (0 to 5 exact https addresses; the
 node configuration's part is never changed here). The gateway tries every new address (register, authorize S256,
