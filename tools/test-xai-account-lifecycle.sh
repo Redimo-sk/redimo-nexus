@@ -28,7 +28,8 @@ python3 -IB foundation/nexus_migrate.py apply --clean --socket "$q/s" --client "
 # The historical pending template must never run over a registered installation.
 db nexus <<'SQL' >/dev/null
 SET @terms=SHA2('fixture terms',256);
-INSERT INTO risk_owner_install SELECT 1,UUID(),owner_id,'unix:1000:fixture' FROM owner_thread WHERE thread_key='first';
+INSERT INTO risk_owner_install SELECT 1,i.instance_uuid,t.owner_id,'unix:1000:fixture'
+ FROM owner_thread t JOIN instance_identity i ON i.singleton=1 WHERE t.thread_key='first';
 INSERT INTO risk_owner_terms VALUES(@terms,'fixture terms');
 INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
  SELECT instance_id,owner_id,@terms,1 FROM risk_owner_install;

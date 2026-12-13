@@ -36,7 +36,10 @@ ERRORS = frozenset(('invalid_request', 'unsupported_method', 'consent_required',
                     'not_found', 'conflict', 'busy', 'vault_locked', 'vault_unavailable', 'unavailable',
                     # model change of an account (contract K3 v4 point 5)
                     'model_unsupported', 'no_change', 'stale_target', 'stale_revision', 'request_mismatch',
-                    'stale_model', 'model_unconfirmed'))
+                    'stale_model', 'model_unconfirmed',
+                    # dedicated K9 place of an API key (interface 2001367 V2, 2001358)
+                    'instance_changed', 'not_connected', 'api_not_allowed', 'identity_confirm_required',
+                    'identity_confirm_stale'))
 ADAPTER_ERRORS = frozenset(('provider_rejected_key', 'provider_unreachable', 'model_unavailable',
                             'provider_timeout', 'provider_invalid_output', 'provider_failed'))
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')

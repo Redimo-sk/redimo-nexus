@@ -13,14 +13,18 @@ contract K3 point 5 (record, revision, models, selectable); nothing else of the 
 import k9_protocol as wire
 
 ACTIONS = frozenset(('consent_text', 'methods', 'list', 'status', 'store', 'rotate', 'verify', 'remove', 'result',
-                     'wallet_grant', 'wallet_revoke', 'wallet_status', 'model_preview', 'model_apply'))
+                     'wallet_grant', 'wallet_revoke', 'wallet_status', 'model_preview', 'model_apply',
+                     'connect', 'identity_text'))
 CONSENTED = frozenset(('store', 'rotate', 'wallet_grant', 'wallet_revoke', 'wallet_status'))
 # The owner principal also names who looked at and who changed a model (k9_model_change.actor, contract K3 point 5).
-WITH_ACTOR = CONSENTED | frozenset(('model_preview', 'model_apply'))
+WITH_ACTOR = CONSENTED | frozenset(('model_preview', 'model_apply', 'connect'))
 STATUS = {'invalid_request': 400, 'unsupported_method': 400, 'consent_required': 400, 'label_invalid': 400,
           'model_unsupported': 400, 'no_change': 400, 'not_found': 404, 'conflict': 409, 'busy': 409,
           'consent_stale': 409, 'stale_target': 409, 'stale_revision': 409, 'stale_model': 409,
-          'model_unconfirmed': 409, 'request_mismatch': 409, 'vault_locked': 423, 'vault_unavailable': 424}
+          'model_unconfirmed': 409, 'request_mismatch': 409, 'vault_locked': 423, 'vault_unavailable': 424,
+          # dedicated K9 place (interface 2001367 V2 point 1.7)
+          'instance_changed': 409, 'not_connected': 409, 'api_not_allowed': 409,
+          'identity_confirm_required': 400, 'identity_confirm_stale': 409}
 # The fields a refusal passes on with its code (contract K3 point 5); every other refusal is {"error"} only.
 PASSED = {'stale_revision': ('record', 'revision', 'models', 'selectable'), 'stale_model': ('record',),
           'model_unconfirmed': ('record',)}

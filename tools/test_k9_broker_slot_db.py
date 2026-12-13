@@ -1,0 +1,257 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""K9 2001358 (interface 2001367 V2 points 1-2, 3.5): the broker on the dedicated K9 place of unit 0095 and the
+readiness report of unit 0096, against a throwaway MariaDB with the registered schema (P4).
+
+Runs only as root in a disposable container without network, with NEXUS_K9_SLOT_QA=1 (the K9 workshop). It
+reuses the database and the owner fixture of test_k9_readiness_report_db. Workers are simulated: a worker redeems
+its ticket and answers QA; no provider, no real key, no vault."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_k9_readiness_report_db as base  # noqa: E402
+
+GROK, DEEPSEEK = 1001, 1002
+
+
+def setUpModule():
+    if os.environ.get('NEXUS_K9_SLOT_QA') != '1':
+        raise unittest.SkipTest('set NEXUS_K9_SLOT_QA=1 in a disposable container without network')
+    os.environ['NEXUS_K9_READINESS_QA'] = '1'
+    base.setUpModule()
+
+
+def tearDownModule():
+    base.tearDownModule()
+
+
+class Vault:
+    """The vault as the broker sees it: versions only; the key itself is never kept (a digest stands for it)."""
+    cluster_id = base.CLUSTER
+
+    def __init__(self):
+        self.items = {}
+
+    def ready(self):
+        pass
+
+    def state(self):
+        return 'ready'
+
+    def issue(self, method, account):
+        return 'qa-only'
+
+    def versions(self, ref):
+        n = len(self.items.get(ref, ()))
+        return n, ({str(n): {'destroyed': False}} if n else {})
+
+    def write(self, ref, key, version):
+        assert len(self.items.get(ref, ())) == version
+        self.items.setdefault(ref, []).append(hashlib.sha256(key.encode()).hexdigest())
+        return version + 1
+
+    def prune(self, ref, version):
+        pass
+
+    def remove(self, ref):
+        self.items.pop(ref, None)
+
+
+def scalar(query, args=()):
+    with base.tx('root') as c:
+        c.execute(query, args)
+        row = c.fetchone()
+    return None if row is None else list(row.values())[0]
+
+
+class BrokerSlot(unittest.TestCase):
+    def setUp(self):
+        wire = base.broker.wire
+        self.wire = wire
+        run = Path(tempfile.mkdtemp(prefix='k9-slot-run-'))
+        self.addCleanup(shutil.rmtree, run, True)
+        self.b = b = base.broker.Broker(base.broker.Database(str(base.DB.sock), user='qak9'), Vault(), run=run)
+        b.worker_uids = {'nxv-grok': GROK, 'nxv-deepseek': DEEPSEEK}
+        b.workers = {GROK: 'nxv-grok', DEEPSEEK: 'nxv-deepseek'}
+        self.trace = []
+
+        def offline_rpc(path, data, **options):
+            if path.name == 'lease-files.sock':
+                return {'written': True} if data['action'] == 'put' else {'deleted': True}
+            if data['action'] == 'stop':
+                return {'stopped': True}
+            worker = options['expect_uid']
+            assert b.reader(worker, dict(action='lease', ticket=data['ticket']))['ref'].endswith(':' + data['account_id'])
+            assert b.reader(worker, dict(action='consume', ticket=data['ticket'])) == {'released': True}
+            self.trace.append((data['action'], data['account_id'], data.get('connection_id')))
+            return {'text': 'QA'}
+        patcher = patch.object(wire, 'rpc', offline_rpc)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        shown = base.broker.consent_text()
+        self.consent = dict(api_consent=True, consent_version=shown['version'], consent_lang=shown['lang'],
+                            consent_sha256=shown['sha256'], actor=base.ACTOR)
+        identity = b.identity_text({'action': 'identity_text'})
+        assert hashlib.sha256(identity['text'].encode()).hexdigest() == identity['sha256']
+        self.confirm = dict(version=identity['version'], lang=identity['lang'], sha256=identity['sha256'])
+
+    def refused(self, call, data, code):
+        try:
+            answer = call(data)
+        except self.wire.Refused as exc:
+            self.assertEqual(exc.code, code)
+            return
+        self.fail('%s answered %r instead of %s' % (data['action'], answer, code))
+
+    def store(self, provider='deepseek', method='deepseek_vault_api', **extra):
+        answer = self.b.store(dict(action='store', provider=provider, access_method=method, label='QA',
+                                   credential='qa-only-' + uuid.uuid4().hex, request_id=base.uid(),
+                                   **self.consent, **extra))
+        self.assertEqual(answer['state'], 'key_saved')
+        return answer['account_id']
+
+    @staticmethod
+    def binding(account):
+        with base.tx('root') as c:
+            c.execute("""SELECT connection_id,account_generation,state FROM k9_connection WHERE account_id=%s
+                         ORDER BY bound_at""", (account,))
+            return list(c.fetchall())
+
+    @staticmethod
+    def granted(account):
+        return scalar('SELECT access_granted_at IS NOT NULL FROM k9_account WHERE account_id=%s', (account,))
+
+    def connect(self, account, generation=1, rid=None, **extra):
+        return self.b.connect(dict(action='connect', account_id=account, expected_generation=generation,
+                                   request_id=rid or base.uid(), actor=base.ACTOR, **extra))
+
+    def verified(self, account, generation=1):
+        self.assertEqual(self.b.verify(dict(action='verify', account_id=account, expected_generation=generation,
+                                            request_id=base.uid(), expected_model=''))['state'], 'verifying')
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            state = self.b.status(dict(action='status', account_id=account))
+            if state['state'] != 'verifying':
+                return state
+            time.sleep(0.025)
+        self.fail('the probe did not end')
+
+    def decision(self, accepted):
+        with base.tx('root') as c:
+            c.execute("""INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
+                         SELECT instance_id,owner_id,SHA2('fixture terms',256),%s FROM risk_owner_install""",
+                      (accepted,))
+
+    def test_store_binds_rotation_binds_its_generation_removal_releases(self):
+        account = self.store()
+        rows = self.binding(account)
+        self.assertEqual([(r['account_generation'], r['state']) for r in rows], [(1, 'active')])
+        self.assertEqual(self.granted(account), 1)
+        self.assertEqual(scalar('SELECT COUNT(*) FROM k9_api_slot_current WHERE account_id=%s', (account,)), 1)
+        rotated = self.b.rotate(dict(action='rotate', account_id=account, expected_generation=1,
+                                     request_id=base.uid(), credential='qa-only-' + uuid.uuid4().hex,
+                                     **self.consent))
+        self.assertEqual((rotated['generation'], rotated['state']), (2, 'key_saved'))
+        rows = self.binding(account)
+        self.assertEqual([(r['account_generation'], r['state']) for r in rows], [(1, 'superseded'), (2, 'active')])
+        self.assertNotEqual(rows[0]['connection_id'], rows[1]['connection_id'])
+        self.assertEqual(self.granted(account), 1)
+        removed = self.b.remove(dict(action='remove', account_id=account, expected_generation=2,
+                                     request_id=base.uid(), confirm=True))
+        self.assertEqual(removed['state'], 'removed')
+        self.assertEqual([r['state'] for r in self.binding(account)], ['superseded', 'removed'])
+        self.assertEqual(scalar('SELECT COUNT(*) FROM k9_api_slot_current WHERE account_id=%s', (account,)), 0)
+
+    def test_refused_binding_keeps_the_key_and_connect_binds_it_later(self):
+        self.decision(0)
+        try:
+            account = self.store()
+            self.assertEqual(self.binding(account), [])
+            self.assertEqual(self.granted(account), 0)
+            rid = base.uid()
+            self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=account,
+                         expected_generation=1, request_id=rid, actor=base.ACTOR), 'consent_required')
+            self.assertEqual(scalar('SELECT COUNT(*) FROM k9_request WHERE request_id=%s', (rid,)), 0)
+        finally:
+            self.decision(1)
+        self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=account, expected_generation=2,
+                     request_id=base.uid(), actor=base.ACTOR), 'conflict')
+        self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=account, expected_generation=1,
+                     request_id=base.uid(), actor=base.ACTOR, identity_confirm=self.confirm), 'invalid_request')
+        rid = base.uid()
+        answer = self.connect(account, rid=rid)
+        self.assertEqual(answer, {'account_id': account, 'generation': 1, 'state': 'key_saved', 'bound': True})
+        self.assertEqual(self.connect(account, rid=rid), answer)
+        self.assertEqual([(r['account_generation'], r['state']) for r in self.binding(account)], [(1, 'active')])
+        self.assertEqual(self.granted(account), 1)
+        self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=account, expected_generation=1,
+                     request_id=base.uid(), actor=base.ACTOR), 'conflict')
+
+    def test_xai_needs_the_identity_confirmation_verify_never_binds(self):
+        before = scalar('SELECT COUNT(*) FROM k9_account')
+        rid = base.uid()
+        self.refused(lambda d: self.b.store(d), dict(action='store', provider='grok', access_method='xai_vault_api',
+                     label='QA', credential='qa-only-x', request_id=rid, **self.consent,
+                     identity_confirm=dict(self.confirm, sha256='0' * 64)), 'identity_confirm_stale')
+        self.refused(lambda d: self.b.store(d), dict(action='store', provider='deepseek',
+                     access_method='deepseek_vault_api', label='QA', credential='qa-only-y', request_id=base.uid(),
+                     **self.consent, identity_confirm=self.confirm), 'invalid_request')
+        self.assertEqual((scalar('SELECT COUNT(*) FROM k9_account'),
+                          scalar('SELECT COUNT(*) FROM k9_request WHERE request_id=%s', (rid,))), (before, 0))
+        unbound = self.store('grok', 'xai_vault_api')
+        self.assertEqual(self.binding(unbound), [])
+        vrid = base.uid()
+        self.refused(lambda d: self.b.verify(d), dict(action='verify', account_id=unbound, expected_generation=1,
+                     request_id=vrid, expected_model=''), 'not_connected')
+        self.assertEqual(scalar('SELECT COUNT(*) FROM k9_request WHERE request_id=%s', (vrid,)), 0)
+        self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=unbound, expected_generation=1,
+                     request_id=base.uid(), actor=base.ACTOR), 'identity_confirm_required')
+        crid = base.uid()
+        self.assertTrue(self.connect(unbound, rid=crid, identity_confirm=self.confirm)['bound'])
+        self.assertEqual(scalar('SELECT consent_request_id<>approval_request_id FROM k9_identity_approval '
+                                'WHERE approval_request_id=%s', (crid,)), 1)
+        account = self.store('grok', 'xai_vault_api', identity_confirm=self.confirm)
+        cid = self.binding(account)[0]['connection_id']
+        self.assertEqual(scalar('SELECT COUNT(*) FROM k9_identity_approval WHERE account_id=%s', (account,)), 1)
+        state = self.verified(account)
+        self.assertEqual((state['state'], state['connection_id']), ('ready', cid))
+        self.assertEqual(self.trace[-1], ('probe', account, None))
+        # The probe thread reports right after it records ready (V2 point 3.5).
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not scalar('SELECT COUNT(*) FROM readiness_report WHERE connection_id=%s',
+                                                    (cid,)):
+            time.sleep(0.025)
+        with base.tx('root') as c:
+            c.execute('SELECT authenticated,availability,evidence FROM readiness_report WHERE connection_id=%s',
+                      (cid,))
+            self.assertEqual(c.fetchone(), {'authenticated': 1, 'availability': 'ready', 'evidence': 'official_api'})
+        generation = scalar('SELECT generation FROM readiness_connection WHERE connection_id=%s', (cid,))
+        work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
+        self.refused(lambda d: self.b.work(d), work, 'api_not_allowed')
+        self.assertEqual(self.trace[-1], ('probe', account, None))
+        with base.tx('root') as c:
+            c.execute("""SELECT s.id,s.provider_id,s.product FROM seat s JOIN readiness_connection rc
+                         ON rc.seat_id=s.id WHERE rc.connection_id=%s""", (cid,))
+            seat = c.fetchone()
+            c.execute("""INSERT INTO provider_rule(provider_id,product,usage_mode,decision,source_url,
+                         source_checked_at,source,created_by) VALUES (%s,%s,'api_worker','allowed',
+                         'https://example.invalid',UTC_TIMESTAMP(),'qa','qa')""", (seat['provider_id'], seat['product']))
+            c.execute('UPDATE seat SET allowed_rule_id=%s WHERE id=%s', (c.lastrowid, seat['id']))
+        before = scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,))
+        time.sleep(0.01)
+        self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
+        self.assertEqual(self.trace[-1], ('work', account, cid))
+        self.assertGreater(scalar('SELECT last_reply_at FROM readiness_report WHERE connection_id=%s', (cid,)), before)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

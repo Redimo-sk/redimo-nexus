@@ -11,6 +11,7 @@ on. The broker token comes only from
 $CREDENTIALS_DIRECTORY/k9-broker-token; its policy has no read on any value."""
 import argparse
 from contextlib import contextmanager
+import datetime
 import hashlib
 import json
 import os
@@ -65,11 +66,15 @@ FIELDS = {
     'list': ({'action'}, {'provider'}),
     'status': ({'action', 'account_id'}, set()),
     'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id', 'actor'},
-              {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model', 'expected_model'}),
+              {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model', 'expected_model',
+               'identity_confirm'}),
     'rotate': ({'action', 'account_id', 'credential', 'expected_generation', 'request_id', 'actor'},
-               {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model', 'expected_model'}),
+               {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model', 'expected_model',
+               'identity_confirm'}),
     'verify': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'model', 'expected_model'}),
     'remove': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'confirm'}),
+    'connect': ({'action', 'account_id', 'expected_generation', 'request_id', 'actor'}, {'identity_confirm'}),
+    'identity_text': ({'action'}, set()),
     'result': ({'action', 'request_id'}, set()),
     'work': ({'action', 'connection_id', 'generation', 'model', 'prompt'}, set()),
     'balance': ({'action', 'connection_id', 'generation'}, set()),
@@ -262,6 +267,69 @@ def running_model(stored):
         return {}
     model = doc.get('model')
     return {'model': model if isinstance(model, str) and model else None, 'model_origin': doc['model_origin']}
+
+
+# The owner's explicit confirmation that an xAI key is theirs and becomes their own Grok API worker (interface
+# 2001367 V2 point 2.1): a sentence of its own, apart from the K9 consent. The console thread with the lawyer gives
+# the final wording; this draft holds until then.
+IDENTITY_TEXTS = {
+    'k9-xai-identita-1': ('sk', 'Potvrdzujem, že tento kľúč xAI patrí mne a Nexus z neho vytvorí samostatného '
+                                'pracovníka Grok API, ktorý patrí mne.'),
+}
+IDENTITY_CURRENT = 'k9-xai-identita-1'
+XAI = ('grok', 'xai_vault_api')
+# Refusals SIGNALled by the procedures of unit 0095 and their console codes (interface V2 point 1.7).
+SLOT_CODES = {'k9_slot_consent_required': 'consent_required', 'k9_slot_existing_binding': 'conflict',
+              'k9_slot_retired_generation': 'conflict', 'k9_slot_selection_changed': 'conflict',
+              'k9_slot_account_changed': 'conflict', 'k9_slot_release_conflict': 'conflict',
+              'k9_slot_instance_changed': 'instance_changed', 'k9_slot_unavailable': 'unavailable',
+              'k9_slot_invalid_request': 'invalid_request', 'k9_slot_transaction_required': 'unavailable'}
+
+
+def identity_text():
+    """The current identity sentence for grok/xai_vault_api: {version, lang, text, sha256}, as consent_text."""
+    lang, text = IDENTITY_TEXTS[IDENTITY_CURRENT]
+    return {'version': IDENTITY_CURRENT, 'lang': lang, 'text': text,
+            'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}
+
+
+def identity_of(data, key=None, required=False):
+    """identity_confirm {version, lang, sha256} sent with an xAI store, rotate or connect. None when it is absent
+    (the key is then stored without a binding); connect needs it (identity_confirm_required). A well-formed one that
+    is not the current sentence is identity_confirm_stale and nothing is recorded, as consent_stale."""
+    confirm = data.get('identity_confirm')
+    if confirm is None:
+        wire.require(not required, 'identity_confirm_required')
+        return None
+    wire.require(isinstance(confirm, dict) and set(confirm) == {'version', 'lang', 'sha256'})
+    version, lang, digest = confirm['version'], confirm['lang'], confirm['sha256']
+    wire.require(isinstance(version, str) and CONSENT_VERSION.fullmatch(version) is not None
+                 and (key is None or key not in version))
+    wire.require(isinstance(lang, str) and CONSENT_LANG.fullmatch(lang) is not None)
+    wire.require(isinstance(digest, str) and CONSENT_SHA.fullmatch(digest) is not None)
+    current = identity_text()
+    wire.require((version, lang, digest) == (current['version'], current['lang'], current['sha256']),
+                 'identity_confirm_stale')
+    return version, lang, digest
+
+
+def slot_code(exc):
+    """The console code of a k9_slot_* refusal of a 0095 procedure; None for any other database error."""
+    args = getattr(exc, 'args', ())
+    if len(args) >= 2 and args[0] == 1644 and isinstance(args[1], str):
+        return SLOT_CODES.get(args[1])
+    return None
+
+
+def utc_now():
+    """UTC now in milliseconds, the precision of DATETIME(3) that unit 0096 compares with bound_at."""
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
+def note(event, code):
+    """One journal line of a refused binding or readiness report: the event and the code, never a request field."""
+    print('k9 %s refused: %s' % (event, code), file=sys.stderr, flush=True)
 
 
 class RequestTaken(Exception):
@@ -550,27 +618,149 @@ class Broker:
         row = cur.fetchone()
         return bool(row and row['is_current'] == 1)
 
-    def connect(self, cur, provider, method, account, generation):
-        """A new readiness connection of the provider's personal slot, bound to this account (decision 2)."""
-        if (provider, method) == ('grok', 'xai_vault_api'):
-            # Only the independently allocated, owner-approved account may be
-            # bound. Never revoke the device login or reuse a retired generation.
-            cur.execute("""SELECT t.connection_id FROM xai_k9_account_target t
-                           WHERE t.account_id=%s AND NOT EXISTS
-                           (SELECT 1 FROM k9_connection b WHERE b.connection_id=t.connection_id)""", (account,))
-            rows = cur.fetchall()
-            if len(rows) != 1:
-                return None
-            connection = rows[0]['connection_id']
-        else:
-            connection = str(uuid.uuid4())
-            cur.execute('CALL readiness_personal_transition(%s,%s,%s,%s)', (provider, 'api', method, connection))
-            row = self.drain(cur)
-            if not row or int(row.get('bound') or 0) != 1:
-                return None
-        cur.execute("""INSERT INTO k9_connection(connection_id,account_id,account_generation,state,bound_at)
-                       VALUES (%s,%s,%s,'active',UTC_TIMESTAMP(3))""", (connection, account, generation))
-        return connection
+    @staticmethod
+    def call(cur, sql, args):
+        """CALL of a 0095 procedure: a k9_slot_* refusal ends with its console code (interface V2 point 1.7) and
+        the caller's transaction is rolled back; any other database error as before."""
+        import pymysql
+        try:
+            cur.execute(sql, args)
+        except pymysql.MySQLError as exc:
+            code = slot_code(exc)
+            if code is None:
+                raise
+            raise wire.Refused(code) from None
+        return Broker.drain(cur)
+
+    def approve(self, cur, account, generation, consent_rid, approval_rid, actor, identity):
+        """The owner's identity approval of an xAI key generation (V2 point 2.2), recorded by the procedure with the
+        request that carried it: the store or rotate itself, or the connect click."""
+        row = self.call(cur, 'CALL k9_xai_slot_approve(%s,%s,%s,%s,%s,%s,%s,%s)',
+                        (account, generation, consent_rid, approval_rid, actor) + tuple(identity))
+        wire.require(row is not None and int(row.get('approved') or 0) == 1, 'conflict')
+
+    def bind_slot(self, cur, account, generation, provider, method, consent_rid, approval_rid=None, keep=True):
+        """The dedicated K9 place of a saved key (contract 2001357, unit 0095) in the caller's transaction under the
+        fence. The broker proposes the readiness connection (uuid4); the procedures' answer counts. For
+        grok/xai_vault_api the target is issued first and only on the owner's identity approval (approval_rid).
+        keep=True (store, rotate): a k9_slot_* refusal undoes this step only (savepoint) and the key stays saved
+        without a binding, its code goes to the journal. keep=False (connect): the refusal ends the transaction with
+        its code. readiness_personal_transition is never called. Returns the bound connection id or None."""
+        if (provider, method) == XAI and approval_rid is None:
+            return None
+        proposed = str(uuid.uuid4())
+        cur.execute('SAVEPOINT k9_slot')
+        try:
+            if (provider, method) == XAI:
+                issued = self.call(cur, 'CALL k9_xai_slot_issue(%s,%s,%s,%s,%s)',
+                                   (account, generation, consent_rid, approval_rid, proposed))
+                if not issued or int(issued.get('issued') or 0) != 1 or not issued.get('connection_id'):
+                    cur.execute('ROLLBACK TO SAVEPOINT k9_slot')
+                    return None
+                proposed = issued['connection_id']
+            bound = self.call(cur, 'CALL k9_api_slot_bind(%s,%s,%s,%s,%s,%s,%s)',
+                              (account, generation, provider, method, self.vault.cluster_id, proposed, consent_rid))
+        except wire.Refused as exc:
+            if not keep:
+                raise
+            cur.execute('ROLLBACK TO SAVEPOINT k9_slot')
+            note('binding', exc.code)
+            return None
+        if not bound or int(bound.get('bound') or 0) != 1 or not bound.get('connection_id'):
+            cur.execute('ROLLBACK TO SAVEPOINT k9_slot')
+            return None
+        return bound['connection_id']
+
+    @staticmethod
+    def xai_connected(cur, account, generation, connection):
+        """The current active binding of this xAI generation with its valid 0077 target (V2 point 1.5)."""
+        if not connection:
+            return False
+        cur.execute("""SELECT 1 FROM k9_work_scope w JOIN xai_k9_account_target t
+                       ON t.account_id=w.account_id AND t.connection_id=w.connection_id
+                       WHERE w.connection_id=%s AND w.account_id=%s AND w.account_generation=%s
+                       AND w.binding_state='active' AND w.is_current=1""", (connection, account, generation))
+        return cur.fetchone() is not None
+
+    def report(self, account, generation, reply):
+        """The readiness report of the place (unit 0096) after a successful probe, work answer or alive check, in a
+        transaction of its own, only for the current active binding of this generation. A refused report changes
+        nothing (V2 point 3.5) and goes to the journal by its code only."""
+        try:
+            with self.db.transaction() as cur:
+                cur.execute("""SELECT connection_id,connection_generation FROM k9_work_scope WHERE account_id=%s
+                               AND account_generation=%s AND binding_state='active' AND is_current=1""",
+                            (account, generation))
+                rows = cur.fetchall()
+                if len(rows) != 1:
+                    return False
+                cur.execute('CALL k9_readiness_report(%s,%s,%s,%s,%s)',
+                            (rows[0]['connection_id'], account, generation, rows[0]['connection_generation'], reply))
+                self.drain(cur)
+            return True
+        except wire.Refused as exc:
+            note('readiness report', exc.code)
+            return False
+
+    @staticmethod
+    def written(cur, row):
+        """The request id of the one finished store or rotate that saved this generation's key under the matching
+        consent (V2 point 1.3); a gap, two of them or only pending ones are consent_required."""
+        cur.execute("""SELECT r.request_id,r.phase,r.response FROM k9_consent c JOIN k9_request r
+                       ON r.request_id=c.request_id AND r.action=c.action AND r.account_id=c.account_id
+                       WHERE c.account_id=%s AND c.generation=%s AND c.action IN ('store','rotate')
+                       AND c.provider=%s AND c.access_method=%s""",
+                    (row['account_id'], row['generation'], row['provider'], row['access_method']))
+        done = []
+        for found in cur.fetchall():
+            try:
+                answer = json.loads(found['response']) if found['phase'] == 'done' else None
+            except (TypeError, ValueError):
+                answer = None
+            if (isinstance(answer, dict) and answer.get('state') == 'key_saved'
+                    and answer.get('generation') == row['generation']):
+                done.append(found['request_id'])
+        wire.require(len(done) == 1, 'consent_required')
+        return done[0]
+
+    def connect(self, data):
+        """Console action connect (V2 point 1.3): the owner's explicit choice to bind a saved account of this
+        generation that has no binding, on the consent of its one finished store or rotate; for xAI with the
+        identity confirmation of this click. One transaction: a refusal writes nothing. Never run at start, by a
+        list or by a migration; a verify request id is never a consent."""
+        shape(data)
+        account = wire.identifier(data['account_id'])
+        expected = generation_of(data['expected_generation'])
+        rid = wire.identifier(data['request_id'])
+        actor = data['actor']
+        wire.require(isinstance(actor, str) and ACTOR_TEXT.fullmatch(actor) is not None)
+        fp = fingerprint(data)
+        with self.fence(account), self.db.transaction() as cur:
+            prior = self.prior(cur, rid, 'connect', fp)
+            if prior is not None:
+                wire.require(prior['phase'] == 'done', 'conflict')
+                return json.loads(prior['response'])
+            row = self.account(cur, account, lock=True)
+            wire.require(row is not None and row['state'] != 'removed', 'not_found')
+            wire.require(row['generation'] == expected, 'conflict')
+            wire.require(row['state'] in ('key_saved', 'failed', 'ready'), 'busy')
+            wire.require(not row['connection_id'], 'conflict')
+            xai = (row['provider'], row['access_method']) == XAI
+            wire.require(xai or 'identity_confirm' not in data)
+            identity = identity_of(data, required=True) if xai else None
+            consent_rid = self.written(cur, row)
+            self.begin(cur, rid, 'connect', fp, account)
+            if identity is not None:
+                self.approve(cur, account, expected, consent_rid, rid, actor, identity)
+            connection = self.bind_slot(cur, account, expected, row['provider'], row['access_method'], consent_rid,
+                                        rid if identity is not None else None, keep=False)
+            if connection:
+                cur.execute('UPDATE k9_account SET access_granted_at=UTC_TIMESTAMP(3) WHERE account_id=%s',
+                            (account,))
+            answer = {'account_id': account, 'generation': expected, 'state': self.account(cur, account)['state'],
+                      'bound': connection is not None}
+            self.finish(cur, rid, answer)
+        return answer
 
     def put(self, ref, key, expected, retry):
         current, versions = self.vault.versions(ref)
@@ -620,10 +810,15 @@ class Broker:
             pass
 
     # ---- console actions (route /api-key-account) ----------------------------------------------------------
+    def identity_text(self, data):
+        shape(data)
+        return identity_text()
+
     def console(self, uid, data):
         handler = {'consent_text': self.consent_text, 'methods': self.method_list, 'list': self.list,
                    'status': self.status, 'store': self.store, 'rotate': self.rotate, 'verify': self.verify,
                    'remove': self.remove, 'result': self.result, 'work': self.work,
+                   'connect': self.connect, 'identity_text': self.identity_text,
                    'balance': self.balance, 'wallet_grant': self.wallet_grant, 'wallet_revoke': self.wallet_revoke,
                    'wallet_status': self.wallet_status, 'wallet_check': self.wallet_check,
                    'wallet_revision': self.wallet_revision, 'model_preview': self.model_preview,
@@ -750,6 +945,8 @@ class Broker:
         spec = self.methods[method]
         wire.require(catalog_of(spec)['state'] != 'invalid', 'unsupported_method')
         consent = consent_of(data, key)
+        wire.require((provider, method) == XAI or 'identity_confirm' not in data)
+        identity = identity_of(data, key) if (provider, method) == XAI else None
         wire.require(label_ok(data['label'], key), 'label_invalid')
         model = model_of(data.get('model'), key)
         wire.require(model is None or catalog_of(spec)['state'] == 'missing' or model in listed_ids(spec),
@@ -786,6 +983,8 @@ class Broker:
                                (%s,%s,%s,%s,%s,%s,%s,'storing',1,0,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))""",
                             (account, provider, method, wire.principal(provider), ref, data['label'], model))
                 self.consent(cur, rid, account, 'store', 1, provider, method, consent)
+                if identity is not None:
+                    self.approve(cur, account, 1, rid, rid, consent[0], identity)
         else:
             account = prior['account_id']
         with self.fence(account):
@@ -796,13 +995,16 @@ class Broker:
             version = self.put(row['secret_ref'], key, 0, prior is not None)
             del key
             with self.db.transaction() as cur:
-                connection = self.connect(cur, provider, method, account, 1)
+                # V2 point 1.1: the key is saved first, as the place binds only a saved key; a refused binding
+                # leaves it saved without one (deferred binding, access_granted_at NULL), never storing.
                 cur.execute("""UPDATE k9_account SET state='key_saved',kv_version=%s,key_saved_at=UTC_TIMESTAMP(3),
-                               state_changed_at=UTC_TIMESTAMP(3),
-                               access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL),
+                               state_changed_at=UTC_TIMESTAMP(3),access_granted_at=NULL,
                                confirmed_model=%s,confirmed_origin=%s,confirmed_source=%s
                                WHERE account_id=%s AND state='storing'""",
-                            (version, 1 if connection else 0) + confirmed + (account,))
+                            (version,) + confirmed + (account,))
+                if self.bind_slot(cur, account, 1, provider, method, rid, rid if identity is not None else None):
+                    cur.execute('UPDATE k9_account SET access_granted_at=UTC_TIMESTAMP(3) WHERE account_id=%s',
+                                (account,))
                 row = self.account(cur, account)
                 answer = {'account_id': account, 'provider': provider, 'access_method': method,
                           'label': row['label'], 'state': 'key_saved', 'key_saved_at': wire.stamp(row['key_saved_at']),
@@ -828,6 +1030,9 @@ class Broker:
         with self.fence(account):
             with self.db.transaction() as cur:
                 row = self.account(cur, account, lock=True)
+                xai = (row['provider'], row['access_method']) == XAI
+                wire.require(xai or 'identity_confirm' not in data)
+                identity = identity_of(data, key) if xai else None
                 wire.require(row['generation'] == expected, 'conflict')
                 wire.require(row['state'] != 'verifying', 'busy')
                 # Preliminary comparison of the model (contract K3 point 7 step 4), before the request and consent
@@ -839,6 +1044,8 @@ class Broker:
                     self.begin(cur, rid, 'rotate', fp, account)
                     self.consent(cur, rid, account, 'rotate', expected + 1, row['provider'], row['access_method'],
                                  consent)
+                    if identity is not None:
+                        self.approve(cur, account, expected + 1, rid, rid, consent[0], identity)
             if refused is not None:
                 raise refused
             self.checkpoint('rotate-between')
@@ -860,11 +1067,8 @@ class Broker:
                         del key
                         written = True
                         self.checkpoint('rotate-written')
-                        rebind = self.is_current(cur, row['connection_id'])
                         cur.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
                                        WHERE account_id=%s AND state='active'""", (account,))
-                        connection = self.connect(cur, row['provider'], row['access_method'], account,
-                                                  expected + 1) if rebind else None
                         # model_revision counts real changes of the model only (contract K3 point 4), computed here
                         # from the locked row, not by the order of assignments in UPDATE. The model stays a property
                         # of the account unless the owner names one; a named one (or expected_model) confirms E.
@@ -877,10 +1081,16 @@ class Broker:
                         cur.execute("""UPDATE k9_account SET generation=%s,kv_version=%s,state='key_saved',
                                        reason=NULL,verified_at=NULL,model=%s,model_revision=%s,confirmed_model=%s,
                                        confirmed_origin=%s,confirmed_source=%s,key_saved_at=UTC_TIMESTAMP(3),
-                                       state_changed_at=UTC_TIMESTAMP(3),access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL)
+                                       state_changed_at=UTC_TIMESTAMP(3),access_granted_at=NULL
                                        WHERE account_id=%s""",
-                                    (expected + 1, version, new_model, revision) + confirmed
-                                    + (1 if connection else 0, account))
+                                    (expected + 1, version, new_model, revision) + confirmed + (account,))
+                        # V2 point 1.2: the new generation binds its own place on this rotation's consent (an
+                        # explicit act of the holder); xAI only with the identity approval of this generation. A
+                        # refusal leaves it saved without a binding. The next generation is never asked ahead.
+                        if self.bind_slot(cur, account, expected + 1, row['provider'], row['access_method'], rid,
+                                          rid if identity is not None else None):
+                            cur.execute('UPDATE k9_account SET access_granted_at=UTC_TIMESTAMP(3) '
+                                        'WHERE account_id=%s', (account,))
                         row = self.account(cur, account)
                         answer = {'account_id': account, 'state': 'key_saved',
                                   'key_saved_at': wire.stamp(row['key_saved_at']), 'generation': expected + 1}
@@ -936,16 +1146,10 @@ class Broker:
                                                True)
                 if refused is not None:
                     raise self.refusal(cur, row, refused)
-                if (row['provider'], row['access_method']) == ('grok', 'xai_vault_api'):
-                    # Enrollment can finish after the key was stored. Recheck
-                    # the exact authority before a potentially billable probe.
-                    cid = row['connection_id'] or self.connect(cur, row['provider'], row['access_method'],
-                                                               account, expected)
-                    self.check_xai_target(cur, account, cid)
-                    if not row['connection_id']:
-                        cur.execute("UPDATE k9_account SET access_granted_at=UTC_TIMESTAMP(3) WHERE account_id=%s",
-                                    (account,))
-                        row = dict(row, connection_id=cid)
+                if (row['provider'], row['access_method']) == XAI:
+                    # Verify never binds (V2 point 1.5): the billable xAI probe runs only on the current place of
+                    # this generation with its 0077 target; otherwise the card offers Connect.
+                    wire.require(self.xai_connected(cur, account, expected, row['connection_id']), 'not_connected')
                 self.begin(cur, rid, 'verify', fp, account, 'running')
                 # The model of this probe is fixed now (contract K3 point 5). The running request keeps it, so that
                 # a verification cut by a restart ends with the same model and origin (recover()).
@@ -975,6 +1179,7 @@ class Broker:
         finally:
             redeemed = self.drop_ticket(ticket)
         code = answer.get('error')
+        reply = utc_now()
         # Success counts only when the account's worker UID redeemed this very ticket.
         if code is None and isinstance(answer.get('text'), str) and redeemed:
             state, reason = 'ready', None
@@ -989,6 +1194,7 @@ class Broker:
                     reason = 'vault_unavailable'
             except wire.Refused:
                 pass
+        recorded = False
         try:
             with self.fence(account), self.db.transaction() as cur:
                 cur.execute("""UPDATE k9_account SET state=%s,reason=%s,state_changed_at=UTC_TIMESTAMP(3),
@@ -1004,8 +1210,12 @@ class Broker:
                 result['model'] = model or None
                 result['model_origin'] = model_origin
                 self.finish(cur, rid, result)
+                recorded = state == 'ready'
         except wire.Refused:
             pass
+        if recorded:
+            # V2 point 3.5: a successful probe reports the place's readiness (unit 0096) on its own.
+            self.report(account, row['generation'], reply)
 
     def remove(self, data):
         shape(data)
@@ -1033,18 +1243,16 @@ class Broker:
                     wire.require(row['state'] != 'removed', 'not_found')
                     wire.require(row['generation'] == expected, 'conflict')
                     self.begin(cur, rid, 'remove', fp, account)
-                    cur.execute("SELECT connection_id FROM k9_connection WHERE account_id=%s AND state='active'",
-                                (account,))
+                    cur.execute("""SELECT connection_id FROM k9_connection WHERE account_id=%s
+                                   AND account_generation=%s AND state='active'""", (account, row['generation']))
                     active = cur.fetchone()
-                    current = active is not None and self.is_current(cur, active['connection_id'])
                     cur.execute("""UPDATE k9_connection SET state='removed',ended_at=UTC_TIMESTAMP(3)
                                    WHERE account_id=%s AND state='active'""", (account,))
                     cur.execute("""UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),
                                    state_changed_at=UTC_TIMESTAMP(3) WHERE account_id=%s""", (account,))
-                    if current and (row['provider'], row['access_method']) != ('grok', 'xai_vault_api'):
-                        cur.execute('CALL readiness_personal_transition(%s,%s,%s,NULL)',
-                                    (row['provider'], 'api', row['access_method']))
-                        self.drain(cur)
+                    released = self.call(cur, 'CALL k9_api_slot_release(%s,%s,%s)',
+                                         (account, row['generation'], active['connection_id'] if active else None))
+                    wire.require(released is not None and int(released.get('released') or 0) == 1, 'conflict')
             self.stop(row)
             self.release(account=account)
             self.vault.remove(row['secret_ref'])
@@ -1302,6 +1510,9 @@ class Broker:
         self.vault.ready()
         with self.db.transaction() as cur:
             row = self.admit(cur, connection, generation)
+            cur.execute('SELECT api_allowed FROM k9_work_api_rule WHERE connection_id=%s', (connection,))
+            rule = cur.fetchone()
+            wire.require(rule is not None and int(rule['api_allowed']) == 1, 'api_not_allowed')
             model, model_origin, spec = self.work_model(row, model)
         ticket = self.ticket(row, 'work', connection, generation)
         self.admitted('work', row['account_id'], model, model_origin, spec)
@@ -1314,7 +1525,9 @@ class Broker:
             answer = {'error': exc.code}
         finally:
             redeemed = self.drop_ticket(ticket)
+        reply = utc_now()
         if set(answer) == {'text'} and isinstance(answer['text'], str) and redeemed:
+            self.report(row['account_id'], row['generation'], reply)
             return {'text': answer['text']}
         code = answer.get('error')
         return {'error': code if code in wire.ERRORS or code in wire.ADAPTER_ERRORS else 'unavailable'}

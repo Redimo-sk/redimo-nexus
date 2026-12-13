@@ -73,45 +73,19 @@ class Native:
     def disconnect(self):
         self.cid = None
 
-def publish_target(account,broker):
-    # This is the identity owner's boundary, simulated only inside this QA DB.
-    # No application path is allowed to insert this identity or its permissions.
+def allow_api(cid):
+    # The owner's decision on the provider rule for API workers (owner_readiness_scope), simulated in this QA DB
+    # only: without it the issued worker is not dispatchable (V2 point 1.6, api_not_allowed).
     with tx('root') as c:
-        c.execute("""SELECT p.id,t.owner_id,a.primary_device_id,k.secret_ref FROM provider p
-            JOIN readiness_personal_slot ps ON ps.provider_id=p.id JOIN agent a ON a.id=ps.agent_id
-            JOIN owner_thread t ON t.owner_id=a.owner_person_id AND t.thread_key='first'
-            JOIN k9_account k ON k.account_id=%s WHERE p.provider_key='grok'""", (account,))
-        r=c.fetchone(); p,o,d=r['id'],r['owner_id'],r['primary_device_id']
-        c.execute("""INSERT INTO subscription(subscription_key,provider_id,plan_name,account_label,billing_kind,payer_label,
-                   source,owner_person_id,created_by) VALUES(UUID(),%s,'QA','QA','usage','QA','qa',%s,'qa')""",(p,o))
-        sub=c.lastrowid
-        c.execute("""INSERT INTO seat(seat_key,subscription_id,provider_id,product,status,primary_device_id,source,
-                   owner_person_id,created_by) VALUES(UUID(),%s,%s,'xai_vault_api','active',%s,'qa',%s,'qa')""",(sub,p,d,o))
-        seat=c.lastrowid
-        c.execute("""INSERT INTO agent(agent_key,display_name,agent_kind,model_family,seat_id,primary_device_id,status,
-                   source,owner_person_id,created_by) VALUES(UUID(),'QA','lead','other',%s,%s,'active','qa',%s,'qa')""",(seat,d,o))
-        agent=c.lastrowid
-        c.execute("""INSERT INTO app_client(device_id,product,os_user,agent_id,owner_person_id,source,created_by)
-                   VALUES(%s,'xai_vault_api',%s,%s,%s,'qa','qa')""", (d,account,agent,o))
-        app=c.lastrowid
-        cid=uid()
-        c.execute("""INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,
-                   access_method,required_windows,quota_policy) VALUES(%s,%s,%s,%s,'qak9','api','xai_vault_api','credits','numeric')""",
-                   (cid,agent,seat,app))
-        c.execute('INSERT INTO readiness_selected VALUES(%s,%s)',(agent,cid))
-        c.execute("""INSERT INTO identity(identity_key,agent_id,gateway,trust_level_code,auth_method,secret_ref,state,
-            approved_by,approved_at,source,owner_person_id,created_by) VALUES(UUID(),%s,'none','D4','vault_helper',
-            %s,'active','qa',CURRENT_TIMESTAMP(3),'qa',%s,'qa')""",(agent,r['secret_ref'],o))
-        ident=c.lastrowid
-    with broker.db.transaction() as c:
-        assert broker.connect(c,'grok','xai_vault_api',account,1) is None
-    with tx('root') as c:
-        c.execute("""INSERT INTO xai_k9_account_binding
-             (account_id,account_generation,identity_id,connection_id,connection_generation,consent_request_id)
-             SELECT %s,1,%s,rc.connection_id,rc.generation,cc.request_id FROM readiness_connection rc
-             JOIN k9_consent cc ON cc.account_id=%s AND cc.generation=1 WHERE rc.connection_id=%s""",
-             (account,ident,account,cid))
-        return cid
+        c.execute("""SELECT s.id,s.allowed_rule_id,s.provider_id,s.product FROM seat s JOIN readiness_connection rc
+                     ON rc.seat_id=s.id WHERE rc.connection_id=%s""",(cid,))
+        s=c.fetchone()
+        if s['allowed_rule_id'] is None:
+            c.execute("""INSERT INTO provider_rule(provider_id,product,usage_mode,decision,source_url,source_checked_at,
+                         source,created_by) VALUES(%s,%s,'api_worker','allowed','https://example.invalid',
+                         UTC_TIMESTAMP(),'qa','qa') ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)""",
+                      (s['provider_id'],s['product']))
+            c.execute('UPDATE seat SET allowed_rule_id=%s WHERE id=%s',(c.lastrowid,s['id']))
 
 def snapshot(cid):
     with tx('root') as c:
@@ -156,15 +130,27 @@ def run(api_first,remove_api,real=None):
     assert hashlib.sha256(shown['text'].encode()).hexdigest()==shown['sha256']
     consent=dict(api_consent=True,consent_version=shown['version'],consent_lang=shown['lang'],
                  consent_sha256=shown['sha256'],actor='unix:1000:fixture')
+    identity=b.console(0,{'action':'identity_text'})
+    assert hashlib.sha256(identity['text'].encode()).hexdigest()==identity['sha256']
+    confirm=dict(version=identity['version'],lang=identity['lang'],sha256=identity['sha256'])
     def api_connect():
         fixture='qa-only-'+uid()
         account=b.store(dict(action='store',provider='grok',access_method='xai_vault_api',label='QA',
                              credential=fixture,request_id=uid(),**consent))['account_id']
         expected[account]=hashlib.sha256(fixture.encode()).hexdigest()
         assert 'connection_id' not in b.status(dict(action='status',account_id=account))
-        with b.db.transaction() as c:
-            assert b.connect(c,'grok','xai_vault_api',account,1) is None
-        cid=publish_target(account,b)
+        # V2 point 1.5: verify never binds; without the current place the card offers Connect.
+        try:
+            b.verify(dict(action='verify',account_id=account,expected_generation=1,request_id=uid(),expected_model=''))
+            raise AssertionError('verify of an xAI key without its place')
+        except wire.Refused as exc:
+            assert exc.code=='not_connected', exc.code
+        # V2 point 1.3: the owner's Connect with the identity confirmation issues the target and binds it.
+        done=b.connect(dict(action='connect',account_id=account,expected_generation=1,request_id=uid(),
+                            actor='unix:1000:fixture',identity_confirm=confirm))
+        assert done['bound'] is True and done['generation']==1 and done['state']=='key_saved', done
+        cid=b.status(dict(action='status',account_id=account))['connection_id']
+        allow_api(cid)
         # Contract K3 v4 point 7 step 4: an unpinned account without a confirmed model needs expected_model; the
         # method has no model list, so its effective model is the unknown model ''.
         assert b.verify(dict(action='verify',account_id=account,expected_generation=1,request_id=uid(),

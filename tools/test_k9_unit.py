@@ -442,16 +442,19 @@ class ConsentCursor:
                               'SELECT k.*, b.connection_id FROM k9_account')):
             row = db.accounts.get(args[0])
             self.result = [dict(row, connection_id=None)] if row else []
-        elif text.startswith('CALL readiness_personal_transition'):
-            self.result = [{'bound': 0}]
+        elif text in ('SAVEPOINT k9_slot', 'ROLLBACK TO SAVEPOINT k9_slot'):
+            pass
+        elif text.startswith('CALL k9_api_slot_bind'):
+            # The place stays unbound here (the dedicated K9 place has its own database test).
+            self.result = [{'bound': 0, 'agent_id': None, 'connection_id': None, 'connection_generation': None}]
         elif text.startswith("UPDATE k9_account SET state='key_saved'"):
-            version, _, confirmed, origin, source, account = args
+            version, confirmed, origin, source, account = args
             db.accounts[account].update(state='key_saved', kv_version=version, key_saved_at=self.NOW,
                                         confirmed_model=confirmed, confirmed_origin=origin, confirmed_source=source)
         elif text.startswith("UPDATE k9_connection SET state='superseded'"):
             pass
         elif text.startswith('UPDATE k9_account SET generation=%s'):
-            generation, version, model, revision, confirmed, origin, source, _, account = args
+            generation, version, model, revision, confirmed, origin, source, account = args
             db.accounts[account].update(generation=generation, kv_version=version, state='key_saved',
                                         key_saved_at=self.NOW, model=model, model_revision=revision,
                                         confirmed_model=confirmed, confirmed_origin=origin, confirmed_source=source)
