@@ -533,13 +533,13 @@ denied('k9_slot_release_conflict',invalid_active_release)
 denied('k9_slot_release_conflict',lambda c:remove(c,xb,xa3_row['connection_id']))
 denied('k9_slot_release_conflict',lambda c:remove(c,no,uid()))
 denied('k9_slot_release_conflict',lambda c:release(c,no,None))
-def orphan_noop(c):
+def wrong_unbound_cid(c):
     r=start_store(c)
     approve(c,r)
     saved(c,r)
     assert issue(c,r)['issued']==1
-    remove(c,r,None)
-denied('k9_slot_release_conflict',orphan_noop)
+    remove(c,r,uid())
+denied('k9_slot_release_conflict',wrong_unbound_cid)
 with tx('qak9') as c:
     deferred=start_store(c)
     approve(c,deferred)
@@ -755,3 +755,180 @@ for choice in ('grok','deepseek'):
         assert one(c,"SELECT status FROM seat WHERE id=%s",(sid,))['status']=='retired'
 assert card(xb)==xb_saved and selected(grok)==grok_before and baseline()==before
 print('PASS work scope exposes the exact agent, shared xAI and non-xAI subscriptions survive a late sibling seat')
+
+# 2001446: A denied attempt never established the target generation. A fresh request
+# must work even when its predecessor has a durable refusal for that same number.
+def refusal_then_retry(provider, error):
+    if provider == 'grok':
+        prior, old = confirmed_store()
+    else:
+        with tx('qak9') as c:
+            prior = account(c, provider)
+            old = bind(c, prior)
+    with tx('qak9') as c:
+        rejected = next_request(c, prior, confirmed=provider == 'grok')
+    with tx('qak9') as c:
+        answer = dict(error=error)
+        if error == 'stale_model':
+            answer['record'] = dict(account_id=prior[0], account_generation=prior[2])
+        Broker.finish(c, rejected[1], answer)
+    with tx('qak9') as c:
+        fresh = next_request(c, prior, confirmed=provider == 'grok')
+        assert rejected[1] != fresh[1] and rejected[2] == fresh[2] == 2
+    with tx('qak9') as c:
+        saved(c, fresh)
+        if provider == 'grok':
+            new = publish(c, fresh)
+        else:
+            new = bind(c, fresh)
+            finish(c, fresh)
+        assert new['bound'] == 1 and new['agent_id'] == old['agent_id']
+        assert new['connection_id'] != old['connection_id']
+        assert new['connection_generation'] > old['connection_generation']
+    denied('k9_slot_consent_required', lambda c: bind(c, rejected))
+    with tx('qak9') as c:
+        assert bind(c, fresh) == new
+        assert json.loads(one(c, 'SELECT response FROM k9_request WHERE request_id=%s',
+                              (rejected[1],))['response']) == answer
+
+def ambiguous_completion():
+    # Conflicting or malformed outcomes cannot be treated as terminal refusals.
+    with tx('qak9') as c:
+        previous = account(c)
+        bind(c, previous)
+    def retry(c, wrong):
+        earlier = next_request(c, previous)
+        Broker.finish(c, earlier[1], wrong)
+        later = next_request(c, previous)
+        saved(c, later)
+        bind(c, later)
+    for wrong in (dict(error='conflict', state='key_saved'),
+                  dict(error='stale_model', record=dict(account_id=uid(), account_generation=1)),
+                  dict(error='stale_model', record=dict(account_id=previous[0], account_generation=2)),
+                  dict(error='unknown'), dict()):
+        denied('k9_slot_consent_required', lambda c: retry(c, wrong))
+
+assert card(xb) == xb_saved and selected(grok) == grok_before and baseline() == before
+
+# R7 N2: once this account used the local issuer it cannot switch to an
+# external 0077 target just because the next generation has a new CID.
+def later_external():
+    prior, old = confirmed_store()
+    fresh = skip(prior)
+    target = uid()
+    # The unique identity reference remains in place. Simulate an external
+    # reassignment in the later generation without changing the prior issuance.
+    with tx() as c:
+        c.execute("UPDATE agent SET source='qa_external' WHERE id=%s", (old['agent_id'],))
+        assert c.rowcount == 1
+        c.execute("""INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,
+                      access_method,required_windows,quota_policy)
+                     SELECT %s,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows,quota_policy
+                     FROM readiness_connection WHERE connection_id=%s""", (target, old['connection_id']))
+        c.execute('UPDATE readiness_selected SET connection_id=%s WHERE connection_id=%s',
+                  (target, old['connection_id']))
+        assert c.rowcount == 1
+        c.execute("""INSERT INTO xai_k9_account_binding(account_id,account_generation,identity_id,connection_id,
+                     connection_generation,consent_request_id)
+                     SELECT z.account_id,%s,z.identity_id,rc.connection_id,rc.generation,%s
+                     FROM k9_xai_issued z JOIN readiness_connection rc ON rc.connection_id=%s
+                     WHERE z.account_id=%s AND z.account_generation=1""", (fresh[2], fresh[1], target, prior[0]))
+        assert c.rowcount == 1
+    with tx('qak9') as c:
+        assert one(c, 'SELECT connection_id FROM xai_k9_account_target WHERE account_id=%s',
+                   (fresh[0],)) == dict(connection_id=target)
+        assert bind(c, fresh)['bound'] == 0
+    assert selected(target)['connection_id'] == target
+    assert local_state(prior)['active'] == 1
+
+# R7 N3: committed issuance without any corresponding K9 connection,
+# including one after an earlier, superseded binding and a later gap.
+def unbound_issue(prior=None):
+    with tx('qak9') as c:
+        if prior is None:
+            r = start_store(c)
+            assert approve(c, r)['approved'] == 1
+        else:
+            r = next_request(c, prior, confirmed=True)
+    with tx('qak9') as c:
+        saved(c, r)
+        target = issue(c, r)
+        assert target['issued'] == 1
+        finish(c, r)
+    return r, target['connection_id']
+
+def retire_unbound(prior=None):
+    r, target = unbound_issue(prior)
+    assert selected(target)['connection_id'] == target
+    assert local_state(r)['active'] == 1
+    end = skip(r) if prior else r
+    denied('k9_slot_release_conflict', lambda c: remove(c, end, target))
+    def displaced(c):
+        c.execute('UPDATE agent SET source=%s WHERE id=(SELECT agent_id FROM readiness_connection WHERE connection_id=%s)',
+                  ('other', target))
+        assert c.rowcount == 1
+        remove(c, end, None)
+    denied('k9_slot_release_conflict', displaced, 'root')
+    def switched(c):
+        new = uid()
+        c.execute("""INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,
+                      access_method,required_windows,quota_policy)
+                     SELECT %s,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows,quota_policy
+                     FROM readiness_connection WHERE connection_id=%s""", (new, target))
+        c.execute('UPDATE readiness_selected SET connection_id=%s WHERE connection_id=%s', (new, target))
+        assert c.rowcount == 1
+        remove(c, end, None)
+    denied('k9_slot_release_conflict', switched, 'root')
+    assert selected(target)['connection_id'] == target and local_state(r)['active'] == 1
+    with tx('qak9') as c:
+        assert remove(c, end, None) == dict(released=1)
+    is_retired(r)
+    with tx('qak9') as c:
+        assert release(c, end, None) == dict(released=1)
+    assert selected(target)['connection_id'] is None
+    is_retired(r)
+
+# R7 N8: verify the exact byte comparison in the installed procedure as
+# well as the refusal of an existing reference. The unique index on identity
+# can reject a collision independently of this guard.
+def exact_ref():
+    with tx('qak9') as c:
+        r = start_store(c)
+        assert approve(c, r)['approved'] == 1
+    with tx('qak9') as c:
+        saved(c, r)
+    def occupied(c):
+        c.execute("""INSERT INTO identity(identity_key,agent_id,gateway,trust_level_code,auth_method,secret_ref,state,
+                     approved_by,approved_at,source,owner_person_id,created_by)
+                     SELECT UUID(),z.agent_id,'none','D4','vault_helper',k.secret_ref,'disabled',
+                     'qa',CURRENT_TIMESTAMP(3),'qa',ap.owner_id,'qa' FROM k9_account k CROSS JOIN k9_xai_issued z
+                     JOIN k9_identity_approval ap ON ap.approval_request_id=z.approval_request_id
+                     WHERE k.account_id=%s AND z.account_id=%s AND z.account_generation=1""", (r[0], xb[0]))
+        assert c.rowcount == 1
+        issue(c, r)
+    denied('k9_slot_existing_binding', occupied, 'root')
+    with tx() as c:
+        routine = one(c, """SELECT ROUTINE_DEFINITION AS body FROM information_schema.ROUTINES
+                            WHERE ROUTINE_SCHEMA='nexus' AND ROUTINE_NAME='k9_xai_slot_issue'
+                            AND ROUTINE_TYPE='PROCEDURE'""")['body']
+        assert 'WHERE BINARY h.secret_ref=BINARY ref_arg FOR UPDATE' in routine
+
+failed = []
+checks = [('2001446-' + provider + '-' + error, lambda p=provider, e=error: refusal_then_retry(p, e))
+          for provider in ('deepseek', 'grok') for error in ('conflict', 'stale_model')]
+checks.extend([('2001446-ambiguous', ambiguous_completion), ('N2', later_external), ('N3-first', retire_unbound),
+               ('N3-gap', lambda: retire_unbound(confirmed_store()[0])), ('N8', exact_ref)])
+for title, check in checks:
+    try:
+        check()
+    except (AssertionError, pymysql.MySQLError) as error:
+        trace = error.__traceback__
+        while trace.tb_next is not None and trace.tb_next.tb_frame.f_code.co_filename == __file__:
+            trace = trace.tb_next
+        print('FAIL', title, type(error).__name__, trace.tb_lineno,
+              error.args[0] if isinstance(error, pymysql.MySQLError) else 'assertion')
+        failed.append(title)
+    else:
+        print('PASS', title)
+assert not failed, failed
+assert card(xb) == xb_saved and selected(grok) == grok_before and baseline() == before

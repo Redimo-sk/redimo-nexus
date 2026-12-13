@@ -207,7 +207,18 @@ BEGIN
  IF setup_lock IS NULL OR inst IS NULL OR oid IS NULL OR holder IS NULL OR CHAR_LENGTH(holder)>120
   OR COALESCE(latest_decision,0)<>1 OR EXISTS(
    SELECT 1 FROM k9_consent cc JOIN k9_request rq ON rq.request_id=cc.request_id
-    WHERE cc.account_id=acct AND cc.generation=gen AND cc.request_id<>consent_rid AND rq.phase='done' FOR UPDATE)
+    WHERE cc.account_id=acct AND cc.generation=gen AND cc.request_id<>consent_rid AND rq.phase='done'
+    -- A rejected model comparison ends the request without establishing gen.
+    -- Only the two terminal rotation refusals are exempt. Ambiguous records still block.
+    AND NOT COALESCE(gen>1 AND cc.action='rotate' AND rq.action=cc.action AND rq.account_id=acct
+     AND rq.finished_at IS NOT NULL AND JSON_VALID(rq.response)
+     AND JSON_TYPE(rq.response)='OBJECT' AND (
+      (BINARY JSON_VALUE(rq.response,'$.error')=BINARY 'conflict' AND JSON_LENGTH(rq.response)=1)
+      OR (BINARY JSON_VALUE(rq.response,'$.error')=BINARY 'stale_model' AND JSON_LENGTH(rq.response)=2
+       AND BINARY JSON_VALUE(rq.response,'$.record.account_id')=BINARY acct
+       AND JSON_TYPE(JSON_EXTRACT(rq.response,'$.record.account_generation'))='INTEGER'
+       AND JSON_VALUE(rq.response,'$.record.account_generation')=gen-1)),0)
+   FOR UPDATE)
  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_consent_required'; END IF;
 END//
 
@@ -314,7 +325,7 @@ issue_body: BEGIN
  SELECT z.account_generation INTO prior FROM k9_xai_issued z
   WHERE z.account_id=acct ORDER BY z.account_generation DESC LIMIT 1 FOR UPDATE;
  IF prior IS NULL THEN
-  IF EXISTS (SELECT 1 FROM identity h WHERE h.secret_ref=ref_arg FOR UPDATE)
+  IF EXISTS (SELECT 1 FROM identity h WHERE BINARY h.secret_ref=BINARY ref_arg FOR UPDATE)
    OR EXISTS (SELECT 1 FROM xai_k9_account_binding xb WHERE xb.account_id=acct FOR UPDATE)
    OR EXISTS (SELECT 1 FROM k9_connection b WHERE b.account_id=acct FOR UPDATE)
   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_existing_binding'; END IF;
@@ -423,7 +434,18 @@ bind_body: BEGIN
  WHERE d.instance_id=inst AND d.owner_id=oid ORDER BY d.seq DESC LIMIT 1 FOR UPDATE;
  IF setup_lock IS NULL OR consent_id IS NULL OR COALESCE(latest_decision,0)<>1 OR EXISTS(
   SELECT 1 FROM k9_consent cc JOIN k9_request rq ON rq.request_id=cc.request_id
-  WHERE cc.account_id=acct AND cc.generation=gen AND cc.request_id<>consent_rid AND rq.phase='done' FOR UPDATE)
+  WHERE cc.account_id=acct AND cc.generation=gen AND cc.request_id<>consent_rid AND rq.phase='done'
+    -- A rejected model comparison ends the request without establishing gen.
+    -- Only the two terminal rotation refusals are exempt. Ambiguous records still block.
+    AND NOT COALESCE(gen>1 AND cc.action='rotate' AND rq.action=cc.action AND rq.account_id=acct
+     AND rq.finished_at IS NOT NULL AND JSON_VALID(rq.response)
+     AND JSON_TYPE(rq.response)='OBJECT' AND (
+      (BINARY JSON_VALUE(rq.response,'$.error')=BINARY 'conflict' AND JSON_LENGTH(rq.response)=1)
+      OR (BINARY JSON_VALUE(rq.response,'$.error')=BINARY 'stale_model' AND JSON_LENGTH(rq.response)=2
+       AND BINARY JSON_VALUE(rq.response,'$.record.account_id')=BINARY acct
+       AND JSON_TYPE(JSON_EXTRACT(rq.response,'$.record.account_generation'))='INTEGER'
+       AND JSON_VALUE(rq.response,'$.record.account_generation')=gen-1)),0)
+   FOR UPDATE)
  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_consent_required'; END IF;
  SET is_xai=(prov='grok' AND method='xai_vault_api');
  SELECT b.connection_id INTO old_cid FROM k9_connection b WHERE b.account_id=acct AND b.state='active' FOR UPDATE;
@@ -451,7 +473,7 @@ bind_body: BEGIN
    JOIN readiness_connection c ON c.connection_id=x.connection_id AND c.generation=x.generation
    JOIN agent a ON a.id=c.agent_id AND a.owner_person_id=oid
    WHERE x.account_id=acct AND xb.account_generation=gen AND xb.consent_request_id=consent_id
-    AND ((a.source<>'k9_api_slot' AND NOT EXISTS (SELECT 1 FROM k9_xai_issued own WHERE own.account_id=acct AND own.account_generation=gen FOR UPDATE))
+    AND ((a.source<>'k9_api_slot' AND NOT EXISTS (SELECT 1 FROM k9_xai_issued own WHERE own.account_id=acct FOR UPDATE))
      OR EXISTS (SELECT 1 FROM k9_xai_owned z WHERE z.account_id=acct
      AND z.account_generation=gen AND z.connection_id=x.connection_id AND z.instance_uuid=inst AND z.owner_id=oid FOR UPDATE))
    FOR UPDATE;
@@ -525,6 +547,8 @@ release_body: BEGIN
  DECLARE retiring CHAR(36) CHARACTER SET ascii COLLATE ascii_bin;
  DECLARE setup_lock TINYINT;
  DECLARE owned_xai BOOL DEFAULT FALSE;
+ DECLARE issue_gen INT UNSIGNED;
+ DECLARE issue_cid CHAR(36) CHARACTER SET ascii COLLATE ascii_bin;
  DECLARE iid,owned_sub BIGINT UNSIGNED;
  DECLARE shared_sub BOOL DEFAULT TRUE;
  DECLARE binding_gen INT UNSIGNED;
@@ -536,38 +560,60 @@ release_body: BEGIN
  IF retiring IS NULL OR gen=0 OR setup_lock IS NULL OR EXISTS (SELECT 1 FROM k9_connection b WHERE b.account_id=acct
     AND (b.state='active' OR b.account_generation>gen OR b.ended_at IS NULL) FOR UPDATE)
  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
- IF cid IS NULL AND NOT EXISTS (SELECT 1 FROM k9_connection b WHERE b.account_id=acct FOR UPDATE) THEN
-  -- A never-bound, already removed key has nothing to release. Check for orphaned objects
-  -- first. An approval alone is audit history, not an issued object.
-  IF EXISTS(SELECT 1 FROM k9_api_slot s WHERE s.account_id=acct FOR UPDATE)
-   OR EXISTS(SELECT 1 FROM k9_xai_issued z WHERE z.account_id=acct FOR UPDATE)
-   OR EXISTS(SELECT 1 FROM xai_k9_account_binding xb WHERE xb.account_id=acct FOR UPDATE)
-   OR EXISTS(SELECT 1 FROM identity h JOIN k9_account k ON BINARY h.secret_ref=BINARY k.secret_ref
-     WHERE k.account_id=acct FOR UPDATE)
-   OR EXISTS(SELECT 1 FROM app_client a WHERE a.source='k9_api_slot' AND BINARY a.os_user=BINARY acct FOR UPDATE)
-  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
-  SELECT 1 AS released;
-  LEAVE release_body;
- END IF;
+ -- A committed issue can precede its K9 binding. Only the newest issuance may
+ -- supply the missing target, never a caller's CID or an external 0077 row.
  IF cid IS NULL THEN
-  -- No binding for the removed generation after one or more deferred rotations.
-  -- Never guess a CID when any newer or competing binding exists.
-  SELECT b.connection_id,b.account_generation INTO actual,binding_gen FROM k9_connection b
-   WHERE b.account_id=acct ORDER BY b.account_generation DESC LIMIT 1 FOR UPDATE;
-  IF actual IS NULL OR binding_gen>=gen OR EXISTS (SELECT 1 FROM k9_connection b WHERE b.account_id=acct
-     AND b.account_generation=binding_gen AND (b.connection_id<>actual OR b.state<>'superseded') FOR UPDATE)
-  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
- ELSE
-  SET actual=cid;
-  SET binding_gen=gen;
+  SELECT z.account_generation,z.connection_id INTO issue_gen,issue_cid
+   FROM k9_xai_issued z WHERE z.account_id=acct ORDER BY z.account_generation DESC LIMIT 1 FOR UPDATE;
+  IF issue_gen IS NOT NULL AND NOT EXISTS (
+   SELECT 1 FROM k9_connection b WHERE b.account_id=acct AND b.account_generation>=issue_gen FOR UPDATE) THEN
+   IF issue_gen>gen OR EXISTS (SELECT 1 FROM xai_k9_account_binding xb
+     WHERE xb.account_id=acct AND xb.account_generation>issue_gen FOR UPDATE)
+    OR EXISTS (SELECT 1 FROM k9_connection b WHERE b.account_id=acct AND b.state<>'superseded' FOR UPDATE)
+    OR EXISTS (SELECT 1 FROM k9_connection b WHERE b.connection_id=issue_cid FOR UPDATE)
+   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
+   SET actual=issue_cid;
+   SET binding_gen=issue_gen;
+   SELECT z.agent_id,z.seat_id,z.app_id INTO aid,sid,app_ref FROM k9_xai_owned z
+    WHERE z.account_id=acct AND z.account_generation=binding_gen AND z.connection_id=actual FOR UPDATE;
+   IF aid IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
+   SET owned_xai=TRUE;
+  END IF;
  END IF;
- SELECT c.agent_id,c.seat_id,c.app_id INTO aid,sid,app_ref
- FROM k9_account k JOIN k9_connection b ON b.account_id=k.account_id AND b.account_generation=binding_gen
- JOIN readiness_connection c ON c.connection_id=b.connection_id AND c.access_mode='api' AND c.access_method=k.access_method
- JOIN seat st ON st.id=c.seat_id JOIN provider p ON p.id=st.provider_id AND BINARY p.provider_key=BINARY k.provider
- WHERE k.account_id=acct AND b.connection_id=actual AND b.state=IF(cid IS NULL,'superseded','removed')
-  AND b.ended_at IS NOT NULL FOR UPDATE;
- IF aid IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
+ IF NOT owned_xai THEN
+  IF cid IS NULL AND NOT EXISTS (SELECT 1 FROM k9_connection b WHERE b.account_id=acct FOR UPDATE) THEN
+   -- A never-bound, already removed key has nothing to release. Check for orphaned objects
+   -- first. An approval alone is audit history, not an issued object.
+   IF EXISTS(SELECT 1 FROM k9_api_slot s WHERE s.account_id=acct FOR UPDATE)
+    OR EXISTS(SELECT 1 FROM k9_xai_issued z WHERE z.account_id=acct FOR UPDATE)
+    OR EXISTS(SELECT 1 FROM xai_k9_account_binding xb WHERE xb.account_id=acct FOR UPDATE)
+    OR EXISTS(SELECT 1 FROM identity h JOIN k9_account k ON BINARY h.secret_ref=BINARY k.secret_ref
+      WHERE k.account_id=acct FOR UPDATE)
+    OR EXISTS(SELECT 1 FROM app_client a WHERE a.source='k9_api_slot' AND BINARY a.os_user=BINARY acct FOR UPDATE)
+   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
+   SELECT 1 AS released;
+   LEAVE release_body;
+  END IF;
+  IF cid IS NULL THEN
+   -- No binding for the removed generation after one or more deferred rotations.
+   -- Never guess a CID when any newer or competing binding exists.
+   SELECT b.connection_id,b.account_generation INTO actual,binding_gen FROM k9_connection b
+    WHERE b.account_id=acct ORDER BY b.account_generation DESC LIMIT 1 FOR UPDATE;
+   IF actual IS NULL OR binding_gen>=gen OR EXISTS (SELECT 1 FROM k9_connection b WHERE b.account_id=acct
+      AND b.account_generation=binding_gen AND (b.connection_id<>actual OR b.state<>'superseded') FOR UPDATE)
+   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
+  ELSE
+   SET actual=cid;
+   SET binding_gen=gen;
+  END IF;
+  SELECT c.agent_id,c.seat_id,c.app_id INTO aid,sid,app_ref
+  FROM k9_account k JOIN k9_connection b ON b.account_id=k.account_id AND b.account_generation=binding_gen
+  JOIN readiness_connection c ON c.connection_id=b.connection_id AND c.access_mode='api' AND c.access_method=k.access_method
+  JOIN seat st ON st.id=c.seat_id JOIN provider p ON p.id=st.provider_id AND BINARY p.provider_key=BINARY k.provider
+  WHERE k.account_id=acct AND b.connection_id=actual AND b.state=IF(cid IS NULL,'superseded','removed')
+   AND b.ended_at IS NOT NULL FOR UPDATE;
+  IF aid IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='k9_slot_release_conflict'; END IF;
+ END IF;
  IF EXISTS (SELECT 1 FROM k9_xai_issued z WHERE z.account_id=acct FOR UPDATE) THEN
   SELECT z.identity_id INTO iid FROM k9_xai_owned z LEFT JOIN readiness_selected sel ON sel.agent_id=z.agent_id
    WHERE z.account_id=acct AND z.account_generation=binding_gen AND z.connection_id=actual
