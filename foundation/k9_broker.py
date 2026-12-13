@@ -595,7 +595,9 @@ class Broker:
         """Contract 2001341 point 5a, unit 0097: the claimed K9 chat selection admits this call. k9_chat_work_gate checks
         the selection (calling, this connection and generation, admitted when leasing) and the owner's current chat
         consent revision; k9_chat_work_admit also marks the selection admitted, exactly once. The broker has EXECUTE
-        on both and no right on the tables. Any database refusal counts as no."""
+        on both and no right on the tables. The gate reads what decides as committed, with locking reads held to the
+        commit of this transaction. Any database refusal counts as no; a lock wait or a deadlock is no answer of the
+        gate: the transaction ends as unavailable and writes nothing, never as api_not_allowed."""
         import pymysql
         try:
             if admit:
@@ -606,7 +608,9 @@ class Broker:
                 cur.execute('SELECT k9_chat_work_gate(%s,%s,%s,%s,1) AS ok', (selection, connection, generation,
                                                                              revision))
             row = cur.fetchone()
-        except pymysql.MySQLError:
+        except pymysql.MySQLError as exc:
+            if exc.args[:1] in ((1205,), (1213,)):
+                raise
             return False
         return row is not None and row['ok'] is not None and int(row['ok']) == 1
 

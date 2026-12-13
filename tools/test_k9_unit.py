@@ -3048,6 +3048,10 @@ class ChatGate(unittest.TestCase):
             missing = pymysql.err.OperationalError(1305, 'FUNCTION nexus.k9_chat_work_gate does not exist')
             self.assertFalse(broker.chat_gate(self.Cursor(error=missing), CHAT_SELECTION, CHAT_CONNECTION, 7, 2,
                                               admit=admit))
+            for code in (1205, 1213):  # a lock wait or a deadlock is no answer: the transaction ends as unavailable
+                busy = pymysql.err.OperationalError(code, 'lock')
+                with self.assertRaises(pymysql.MySQLError):
+                    broker.chat_gate(self.Cursor(error=busy), CHAT_SELECTION, CHAT_CONNECTION, 7, 2, admit=admit)
 
     def test_a_refused_admission_calls_no_worker(self):
         broker = self.broker(lambda admit: False)

@@ -8,6 +8,18 @@
 -- unit is installed (the functions name tables of unit 0095, wherever its Z1b part lands).
 -- This part: the selection table, the consent read and the broker gate. The select, claim, finish, pending and sweep
 -- procedures and the owner's consent write, release and card view follow in this unit.
+-- Freshness of the decision (contract 2001341 point 5a): the broker's transaction has read the account and its scope
+-- before the gate, so the gate reads what decides with locking reads and holds it to the commit: the selection
+-- (exclusive at the admission, which marks it; shared at the lease), the owner's rule (the merged view of unit 0096),
+-- the account's highest chat consent revision with the gap above it (a new revision waits) and its open wording. A
+-- revocation, a new grant, a closed wording or a withdrawn rule committed after an earlier consistent read of the same
+-- transaction is seen; one attempted later waits for the commit. The place (the views of unit 0095) is read as in
+-- k9_chat_consent_revision. No change of the isolation level, no new grant.
+-- Lock order: the selection, the readiness rows of the rule (the broker's own locking read of unit 0096 comes first),
+-- the consent, the wording. The gate never locks the account or binding rows: the K9 writers lock those first and
+-- the readiness rows after them (k9_readiness_report), so a lock on them after the readiness rows could deadlock. A
+-- writer of the tables of this unit takes its locks in the same order. A lock wait or a deadlock is no answer of the
+-- gate: the broker ends the call as unavailable, not as api_not_allowed.
 USE nexus;
 
 CREATE TABLE IF NOT EXISTS k9_chat_target (
@@ -76,29 +88,110 @@ RETURN COALESCE((SELECT c.revision FROM owner_api_chat_consent c
                                    AND BINARY x.access_method=BINARY c.access_method))
                  LIMIT 1),0)//
 
+-- Contract 2001341 point 5a, freshness: 1 when k9_chat_consent_revision(p_account) is p_rev as committed. The
+-- account's highest revision is read with a lock that also holds the gap above it (a new revision of the account waits
+-- for the commit of the calling transaction), and so is its wording; the place is read as in k9_chat_consent_revision.
+-- The wording is found by its key (the columns are ascii_bin; BINARY only repeats the byte comparison), so the lock
+-- holds that one row. Only k9_chat_work_gate calls it. No grant.
+CREATE OR REPLACE FUNCTION k9_chat_consent_held(p_account CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
+ p_rev INT UNSIGNED)
+RETURNS TINYINT(1) READS SQL DATA SQL SECURITY DEFINER
+BEGIN
+  DECLARE v_rev INT UNSIGNED DEFAULT NULL;
+  DECLARE v_state VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_instance CHAR(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_owner BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_provider VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_method VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_version VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_lang VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_sha CHAR(64) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_open TINYINT(1) DEFAULT 0;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_open=v_open;
+  IF p_account IS NULL OR p_rev IS NULL OR p_rev<1 THEN
+    RETURN 0;
+  END IF;
+  SELECT c.revision,c.state,c.instance_uuid,c.owner_id,c.provider_key,c.access_method,c.consent_version,
+         c.consent_lang,c.consent_sha256
+    INTO v_rev,v_state,v_instance,v_owner,v_provider,v_method,v_version,v_lang,v_sha
+    FROM owner_api_chat_consent c WHERE c.account_id=p_account ORDER BY c.revision DESC LIMIT 1 LOCK IN SHARE MODE;
+  IF NOT (v_rev<=>p_rev AND v_state<=>'granted') THEN
+    RETURN 0;
+  END IF;
+  SELECT 1 INTO v_open FROM api_chat_consent_wording w
+   WHERE w.access_method=v_method AND w.consent_version=v_version AND w.consent_lang=v_lang
+     AND BINARY w.access_method=BINARY v_method AND BINARY w.consent_version=BINARY v_version
+     AND BINARY w.consent_lang=BINARY v_lang AND BINARY w.consent_sha256=BINARY v_sha
+     AND w.valid_from<=UTC_TIMESTAMP(3) AND w.valid_to IS NULL LOCK IN SHARE MODE;
+  IF NOT (v_open<=>1) THEN
+    RETURN 0;
+  END IF;
+  RETURN EXISTS (SELECT 1 FROM k9_api_slot_current s WHERE s.account_id=p_account
+                   AND BINARY s.instance_uuid=BINARY v_instance AND s.owner_id=v_owner
+                   AND BINARY s.provider_key=BINARY v_provider AND BINARY s.access_method=BINARY v_method)
+      OR EXISTS (SELECT 1 FROM k9_xai_slot_current x JOIN agent a ON a.id=x.agent_id
+                  WHERE x.account_id=p_account AND BINARY x.instance_uuid=BINARY v_instance
+                    AND a.owner_person_id=v_owner AND BINARY x.provider_key=BINARY v_provider
+                    AND BINARY x.access_method=BINARY v_method);
+END//
+
 -- Contract 2001341 point 5a: the claimed selection admits a work call of exactly this connection and generation (of
 -- readiness_connection, BIGINT UNSIGNED) with the owner's current consent revision, while the owner's rule still
 -- allows the API worker (effective api_allowed of unit 0096). p_leased=0 at the admission (not yet admitted), 1 at
--- the lease (admitted).
+-- the lease (admitted). Everything that decides is read as committed and held to the commit (see the head of this
+-- file): the selection FOR UPDATE at the admission and LOCK IN SHARE MODE at the lease, the rule LOCK IN SHARE MODE,
+-- the consent through k9_chat_consent_held.
 CREATE OR REPLACE FUNCTION k9_chat_work_gate(
  p_sel CHAR(36) CHARACTER SET ascii COLLATE ascii_bin, p_cid CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
  p_gen BIGINT UNSIGNED, p_rev INT UNSIGNED, p_leased TINYINT(1))
 RETURNS TINYINT(1) READS SQL DATA SQL SECURITY DEFINER
-RETURN p_rev>=1 AND p_leased IN (0,1) AND EXISTS (
-  SELECT 1 FROM k9_chat_target t JOIN k9_work_api_rule r ON r.connection_id=t.connection_id AND r.api_allowed=1
-  WHERE t.id=p_sel AND t.state='calling' AND t.connection_id=p_cid AND t.connection_generation=p_gen
-    AND t.consent_revision=p_rev AND (t.work_admitted_at IS NOT NULL)=(p_leased=1)
-    AND k9_chat_consent_revision(t.account_id)=p_rev)//
+BEGIN
+  DECLARE v_state VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_cid CHAR(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_gen BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_rev INT UNSIGNED DEFAULT NULL;
+  DECLARE v_admitted TINYINT(1) DEFAULT NULL;
+  DECLARE v_account CHAR(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL;
+  DECLARE v_allowed TINYINT(1) DEFAULT NULL;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_allowed=v_allowed;
+  IF p_sel IS NULL OR p_cid IS NULL OR p_gen IS NULL OR p_rev IS NULL OR p_rev<1 OR p_leased IS NULL
+     OR p_leased NOT IN (0,1) THEN
+    RETURN 0;
+  END IF;
+  IF p_leased=0 THEN
+    SELECT t.state,t.connection_id,t.connection_generation,t.consent_revision,t.work_admitted_at IS NOT NULL,
+           t.account_id INTO v_state,v_cid,v_gen,v_rev,v_admitted,v_account
+      FROM k9_chat_target t WHERE t.id=p_sel FOR UPDATE;
+  ELSE
+    SELECT t.state,t.connection_id,t.connection_generation,t.consent_revision,t.work_admitted_at IS NOT NULL,
+           t.account_id INTO v_state,v_cid,v_gen,v_rev,v_admitted,v_account
+      FROM k9_chat_target t WHERE t.id=p_sel LOCK IN SHARE MODE;
+  END IF;
+  IF NOT (v_state<=>'calling' AND v_cid<=>p_cid AND v_gen<=>p_gen AND v_rev<=>p_rev AND v_admitted<=>p_leased) THEN
+    RETURN 0;
+  END IF;
+  SELECT r.api_allowed INTO v_allowed FROM k9_work_api_rule r WHERE r.connection_id=p_cid LOCK IN SHARE MODE;
+  IF NOT (v_allowed<=>1) THEN
+    RETURN 0;
+  END IF;
+  RETURN k9_chat_consent_held(v_account, p_rev);
+END//
 
--- The admission: the gate and the mark in one, so the broker needs no right on the table. A second admission of the
--- same selection changes nothing and returns 0.
+-- The admission: the gate (which holds the selection exclusively) and the mark in one, so the broker needs no right on
+-- the table. A second admission of the same selection changes nothing and returns 0. The gate is read by SELECT ...
+-- INTO, not in the condition of IF: there InnoDB runs the plain reads of the called functions as locking reads, so
+-- the place (the views of unit 0095) would lock the account and binding rows after the readiness rows of the rule,
+-- the reverse of the order of the K9 writers, and deadlock with k9_readiness_report. In a SELECT only the gate's own
+-- locking reads lock.
 CREATE OR REPLACE PROCEDURE k9_chat_work_admit(
  IN p_sel CHAR(36) CHARACTER SET ascii COLLATE ascii_bin, IN p_cid CHAR(36) CHARACTER SET ascii COLLATE ascii_bin,
  IN p_gen BIGINT UNSIGNED, IN p_rev INT UNSIGNED, OUT p_ok TINYINT(1))
 MODIFIES SQL DATA SQL SECURITY DEFINER
 BEGIN
+  DECLARE v_ok TINYINT(1) DEFAULT NULL;
   SET p_ok=0;
-  IF k9_chat_work_gate(p_sel,p_cid,p_gen,p_rev,0)=1 THEN
+  SELECT k9_chat_work_gate(p_sel,p_cid,p_gen,p_rev,0) INTO v_ok;
+  IF v_ok<=>1 THEN
     UPDATE k9_chat_target SET work_admitted_at=UTC_TIMESTAMP(3)
      WHERE id=p_sel AND state='calling' AND work_admitted_at IS NULL AND connection_id=p_cid
        AND connection_generation=p_gen AND consent_revision=p_rev;

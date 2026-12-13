@@ -64,7 +64,7 @@ class BrokerRule(slot.BrokerSlot):
             rule = c.lastrowid
             c.execute('UPDATE seat SET allowed_rule_id=%s WHERE id=%s', (rule, seat['id']))
         work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
-        self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
+        self.assertEqual(self.work(work), {'text': 'QA'})
         return work, (('provider_rule', 'UPDATE provider_rule SET is_active=%s WHERE id=%s', 0, 1, rule),
                       ('seat', 'UPDATE seat SET allowed_rule_id=%s WHERE id=%s', None, rule, seat['id']))
 
@@ -79,10 +79,10 @@ class BrokerRule(slot.BrokerSlot):
                 write(change, off, key)
                 return row
             with patch.object(self.b, 'admit', late):
-                self.refused(lambda d: self.b.work(d), dict(work), 'api_not_allowed')
+                self.refused(self.work, dict(work), 'api_not_allowed')
             self.assertEqual(len(self.trace), calls, name)  # no ticket, no lease, no worker call
             write(change, on, key)
-            self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, name)
+            self.assertEqual(self.work(work), {'text': 'QA'}, name)
 
     def test_the_lease_reads_the_rule_committed_after_the_admission(self):
         work, withdrawals = self.place()
@@ -97,11 +97,13 @@ class BrokerRule(slot.BrokerSlot):
                     write(change, off, key)
                 return row
             with patch.object(self.b, 'admit', late):
-                self.assertEqual(self.b.work(dict(work)), {'error': 'api_not_allowed'}, name)
+                self.assertEqual(self.work(work), {'error': 'api_not_allowed'}, name)
             self.assertEqual(len(seen), 2, name)
-            self.assertEqual(len(self.trace), calls, name)  # the worker got no key and called no provider
+            # the worker got no key and called no provider: the refused lease is its only trace
+            self.assertEqual([entry[0] for entry in self.trace[calls:]], ['refused'], name)
+            self.assertEqual(self.trace[-1][2], 'api_not_allowed', name)
             write(change, on, key)
-            self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, name)
+            self.assertEqual(self.work(work), {'text': 'QA'}, name)
 
     def test_a_withdrawal_waits_for_the_admission_and_the_lease_that_read_the_rule(self):
         work, withdrawals = self.place()
@@ -127,12 +129,12 @@ class BrokerRule(slot.BrokerSlot):
                 if len(waits) == 1:
                     attempt()
             with patch.object(self.b, 'work_model', admitted), patch.object(self.b, 'api_rule', leased, create=True):
-                self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, name)
+                self.assertEqual(self.work(work), {'text': 'QA'}, name)
             self.assertEqual(waits, [1205, 1205], name)
             write(change, off, key, wait=1)  # after the commit at once; the next call sees it
-            self.refused(lambda d: self.b.work(d), dict(work), 'api_not_allowed')
+            self.refused(self.work, dict(work), 'api_not_allowed')
             write(change, on, key)
-            self.assertEqual(self.b.work(dict(work)), {'text': 'QA'}, name)
+            self.assertEqual(self.work(work), {'text': 'QA'}, name)
 
 
 if __name__ == '__main__':
