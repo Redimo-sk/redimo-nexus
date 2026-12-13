@@ -804,6 +804,14 @@
   "sha256": "cf138ddc9742d04f71a04d78b345daf0d92edcc8c93d006bc636a99772ff3a3f",
   "rerunnable": true,
   "rollback": "Forward-only expand. Restore the previous application (R6f4): the broker stages no API worker per K9 account and calls neither k9_api_slot_bind nor k9_api_slot_release. Nothing is removed (No-Delete): the table k9_api_slot with its rows and data_class rows, the procedures k9_api_slot_bind and k9_api_slot_release with their EXECUTE grants to nexus_k9, the views k9_api_slot_current, k9_xai_slot_current and owner_k9_api_slots with SELECT to nexus_owner_console, and the agent, seat, subscription and app rows of a staged worker stay; the previous application does not use them. The replaced view k9_work_scope keeps its columns, their order and its rows; is_active is stricter only for xai_vault_api without a current xAI slot and for accounts with a k9_api_slot row, which only 0095 creates."
+ },
+ {
+  "id": "0091",
+  "file": "owner-thread-members-lean.sql",
+  "kind": "expand",
+  "sha256": "1e768d0538eb08b7c8b567f9e57407ccab232d644f6af06c5eb5aa771b74c996",
+  "rerunnable": true,
+  "rollback": "Re-run 0087 holder-bridge-codex.sql (CREATE OR REPLACE): owner_console_thread_members gets its previous definition back with the same columns and rows; readers notice only the larger expansion again. Nothing is removed (No-Delete): no table, row or grant is changed by 0091."
  }
  ]
 }
