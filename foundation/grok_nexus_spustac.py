@@ -65,8 +65,10 @@ MEASURE_RETRY_SECONDS = 60   # after a failed reading the next one waits this lo
 MEASURE_RUN_SECONDS = 45     # grok_billing.read itself gives up after 20 s
 MEASURE_AGE_MS = 120000      # a reading older than this (or from the future) is not recorded; b1_grok_window agrees
 RUNS_BATCH = 100             # b1_bot_runs_open returns at most this many rows
-# one launcher per host: flock on the configuration directory (one inode in every network and mount namespace)
-INSTANCE_LOCK = launcher.CONFIG.parent
+# one launcher per host: flock on the installation directory (one inode in every network and mount namespace). Not the
+# configuration directory /etc/redimo-nexus: provider-preparation.sh holds that as its configuration-change lock and would
+# wait for the whole life of the launcher (2001400). /opt/redimo-nexus is never replaced by an upgrade (only current).
+INSTANCE_LOCK = Path("/opt/redimo-nexus")
 GUARD_GRACE_SECONDS = 15     # a previous launcher's child without a recorded pid: its guard ends it within 10 s
 RESET_MARGIN_SECONDS = RUN_SECONDS + 120   # no run starts when the window resets sooner than this
 STUCK_LOG_SECONDS = 60
@@ -663,18 +665,22 @@ def near_reset(resets_at):
     return (resets_at - datetime.now(timezone.utc).replace(tzinfo=None)).total_seconds() < RESET_MARGIN_SECONDS
 
 
-def single_instance(path=INSTANCE_LOCK):
+def single_instance(path=INSTANCE_LOCK, owner=0):
     """Hold the host-wide launcher lock (flock on a directory, released only when this process ends) or None.
 
     settle() ends a previous launcher's run only with proof that its process is gone (lease: pid and start time);
     this lock adds that no two launchers run at once (R7 0090 kolo 2, 6). The directory is the same inode in every
     network and mount namespace (an abstract unix socket would be per network namespace); ProtectSystem leaves it
-    read-only, which flock does not need. An unusable directory is no lock (None): the launcher does not start."""
+    read-only, which flock does not need. It must be a directory of `owner` (root) without group or other write
+    access. An unusable directory is no lock (None): the launcher does not start."""
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
     except OSError:
         return None
     try:
+        info = os.fstat(fd)
+        if info.st_uid != owner or info.st_mode & 0o022:
+            raise OSError("instance_lock_unsafe")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)

@@ -1012,12 +1012,32 @@ class LauncherB1(unittest.TestCase):
         import subprocess
         import tempfile
         folder = tempfile.mkdtemp()
-        first = spustac.single_instance(Path(folder))
+        me = os.getuid()
+        first = spustac.single_instance(Path(folder), me)
         self.addCleanup(os.close, first)
         self.assertIsNotNone(first)
-        self.assertIsNone(spustac.single_instance(Path(folder)))
-        self.assertIsNone(spustac.single_instance(Path(folder) / "chyba"))
-        self.assertEqual(spustac.INSTANCE_LOCK, spustac.launcher.CONFIG.parent)
+        self.assertIsNone(spustac.single_instance(Path(folder), me))
+        self.assertIsNone(spustac.single_instance(Path(folder) / "chyba", me))
+        # 2001400: never the configuration directory, the configuration-change lock of provider-preparation.sh
+        self.assertEqual(spustac.INSTANCE_LOCK, Path("/opt/redimo-nexus"))
+        self.assertNotEqual(spustac.INSTANCE_LOCK, spustac.launcher.CONFIG.parent)
+        preparation = (ROOT / "foundation/provider-preparation.sh").read_text(encoding="utf-8")
+        self.assertIn("\nconfig=/etc/redimo-nexus\n", preparation)
+        for script in sorted((ROOT / "foundation").glob("*.sh")):
+            for line in script.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("exec ") and "<" in line:
+                    self.assertNotIn(str(spustac.INSTANCE_LOCK) + '"', line + '"', script.name)
+        # a directory of another owner or one writable by group or others is no lock
+        other = tempfile.mkdtemp()
+        self.assertIsNone(spustac.single_instance(Path(other), me + 1))
+        os.chmod(other, 0o775)
+        self.assertIsNone(spustac.single_instance(Path(other), me))
+        os.chmod(other, 0o757)
+        self.assertIsNone(spustac.single_instance(Path(other), me))
+        os.chmod(other, 0o755)
+        second = spustac.single_instance(Path(other), me)
+        self.assertIsNotNone(second)
+        os.close(second)
         probe = ("import fcntl,os,sys\nfd=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY)\n"
                  "try:\n    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n    print('volny')\n"
                  "except OSError:\n    print('drzany')\n")
