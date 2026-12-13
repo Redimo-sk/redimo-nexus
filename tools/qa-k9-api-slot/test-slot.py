@@ -772,6 +772,12 @@ def refusal_then_retry(provider, error):
         if error == 'stale_model':
             answer['record'] = dict(account_id=prior[0], account_generation=prior[2])
         Broker.finish(c, rejected[1], answer)
+    # R2-4. Advance only inside the rollback, otherwise account_changed
+    # (or the later successful request) masks the rejected consent.
+    def reuse(c):
+        saved(c, rejected)
+        bind(c, rejected)
+    denied('k9_slot_consent_required', reuse)
     with tx('qak9') as c:
         fresh = next_request(c, prior, confirmed=provider == 'grok')
         assert rejected[1] != fresh[1] and rejected[2] == fresh[2] == 2
@@ -791,22 +797,34 @@ def refusal_then_retry(provider, error):
         assert json.loads(one(c, 'SELECT response FROM k9_request WHERE request_id=%s',
                               (rejected[1],))['response']) == answer
 
-def ambiguous_completion():
-    # Conflicting or malformed outcomes cannot be treated as terminal refusals.
-    with tx('qak9') as c:
-        previous = account(c)
-        bind(c, previous)
+def ambiguous_completion(provider):
+    # R2-2. The same transaction must accept a well-formed refusal.
+    grok_path = provider == 'grok'
+    if grok_path:
+        previous, _ = confirmed_store()
+    else:
+        with tx('qak9') as c:
+            previous = account(c, provider)
+            bind(c, previous)
+
     def retry(c, wrong):
-        earlier = next_request(c, previous)
+        earlier = next_request(c, previous, confirmed=grok_path)
         Broker.finish(c, earlier[1], wrong)
-        later = next_request(c, previous)
+        later = next_request(c, previous, confirmed=grok_path)
         saved(c, later)
-        bind(c, later)
+        if grok_path:
+            assert issue(c, later)['issued'] == 1
+        else:
+            assert bind(c, later)['bound'] == 1
+        finish(c, later)
+
     for wrong in (dict(error='conflict', state='key_saved'),
                   dict(error='stale_model', record=dict(account_id=uid(), account_generation=1)),
                   dict(error='stale_model', record=dict(account_id=previous[0], account_generation=2)),
                   dict(error='unknown'), dict()):
         denied('k9_slot_consent_required', lambda c: retry(c, wrong))
+    with tx('qak9') as c:
+        retry(c, dict(error='conflict'))
 
 assert card(xb) == xb_saved and selected(grok) == grok_before and baseline() == before
 
@@ -888,6 +906,91 @@ def retire_unbound(prior=None):
     assert selected(target)['connection_id'] is None
     is_retired(r)
 
+# R2-3. Change one fact at a time on an issued but not yet bound rotation.
+def unbound_conflicts():
+    prior, _ = confirmed_store()
+    r, target = unbound_issue(prior)
+    assert r[2] == 2
+    original = local_state(r)
+    with tx() as c:
+        foreign = account(c)
+    def flags(c):
+        row = one(c, """SELECT z.account_generation > k.generation AS future,
+            EXISTS(SELECT 1 FROM xai_k9_account_binding xb WHERE xb.account_id=k.account_id
+                AND xb.account_generation>z.account_generation) AS newer_binding,
+            EXISTS(SELECT 1 FROM k9_connection b WHERE b.account_id=k.account_id
+                AND b.state<>'superseded') AS removed,
+            EXISTS(SELECT 1 FROM k9_connection b WHERE b.connection_id=z.connection_id) AS occupied
+            FROM k9_account k JOIN k9_xai_issued z ON z.account_id=k.account_id
+            WHERE k.account_id=%s ORDER BY z.account_generation DESC LIMIT 1""", (r[0],))
+        assert set(row) == {'future', 'newer_binding', 'removed', 'occupied'}
+        assert set(row.values()) <= {0, 1}
+        return {name for name, value in row.items() if value}
+
+    def conflict(c, case):
+        end = r
+        if case == 'future':
+            c.execute('UPDATE k9_account SET generation=1 WHERE account_id=%s AND generation=2', (r[0],))
+            end = prior
+        elif case == 'newer_binding':
+            end = next_request(c, r)
+            saved(c, end)
+            finish(c, end)
+            alternate = uid()
+            c.execute("""INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,
+                      access_method,required_windows,quota_policy)
+                     SELECT %s,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows,quota_policy
+                     FROM readiness_connection WHERE connection_id=%s""", (alternate, target))
+            c.execute("""INSERT INTO xai_k9_account_binding(account_id,account_generation,identity_id,connection_id,
+                        connection_generation,consent_request_id)
+                        SELECT z.account_id,%s,z.identity_id,rc.connection_id,rc.generation,%s
+                        FROM k9_xai_issued z JOIN readiness_connection rc ON rc.connection_id=%s
+                        WHERE z.account_id=%s AND z.account_generation=2""", (end[2], end[1], alternate, r[0]))
+        elif case == 'removed':
+            c.execute("UPDATE k9_connection SET state='removed' WHERE account_id=%s AND state='superseded'",
+                      (r[0],))
+        else:
+            assert case == 'occupied'
+            c.execute("""INSERT INTO k9_connection(connection_id,account_id,account_generation,state,bound_at)
+                         VALUES(%s,%s,1,'active',UTC_TIMESTAMP(3))""", (target, foreign[0]))
+        assert c.rowcount == 1
+        assert flags(c) == {case}
+        remove(c, end, None)
+    with tx() as c:
+        assert flags(c) == set()
+    for case in ('future', 'newer_binding', 'removed', 'occupied'):
+        denied('k9_slot_release_conflict', lambda c: conflict(c, case), 'root')
+        with tx() as c:
+            assert flags(c) == set()
+        assert selected(target)['connection_id'] == target and local_state(r) == original
+    with tx('qak9') as c:
+        assert remove(c, r, None) == dict(released=1)
+    is_retired(r)
+
+def unbound_shared():
+    r, target = unbound_issue()
+    sid = local_state(r)['seat_id']
+    with tx('qak9') as c:
+        assert count_for(c, 'k9_connection', r) == 0
+        with tx() as other:
+            other.execute("""INSERT INTO seat(seat_key,subscription_id,provider_id,product,status,source,owner_person_id,created_by)
+                SELECT UUID(),subscription_id,provider_id,product,'active','qa_other',owner_person_id,'qa_other'
+                FROM seat WHERE id=%s""", (sid,))
+            assert other.rowcount == 1
+            sibling = other.lastrowid
+        assert remove(c, r, None) == dict(released=1)
+    with tx('qak9') as c:
+        assert release(c, r, None) == dict(released=1)
+    state = local_state(r)
+    assert state['identity_state'] == 'retired' and state['valid_to'] is not None
+    assert state['seat_status'] == state['agent_status'] == 'retired'
+    assert not any(state[x] for x in ('active', 'agent_active', 'app_active', 'signed_in_seat_id'))
+    assert selected(target)['connection_id'] is None
+    with tx() as c:
+        assert one(c, """SELECT s.status AS st,s.is_active AS active,sub.is_active AS billing FROM seat s
+                      JOIN subscription sub ON sub.id=s.subscription_id WHERE s.id=%s AND sub.id=%s""",
+                   (sibling, state['subscription_id'])) == dict(st='active', active=1, billing=1)
+
 # R7 N8: verify the exact byte comparison in the installed procedure as
 # well as the refusal of an existing reference. The unique index on identity
 # can reject a collision independently of this guard.
@@ -916,7 +1019,10 @@ def exact_ref():
 failed = []
 checks = [('2001446-' + provider + '-' + error, lambda p=provider, e=error: refusal_then_retry(p, e))
           for provider in ('deepseek', 'grok') for error in ('conflict', 'stale_model')]
-checks.extend([('2001446-ambiguous', ambiguous_completion), ('N2', later_external), ('N3-first', retire_unbound),
+checks.extend([('2001446-ambiguous', lambda: ambiguous_completion('deepseek')),
+               ('2001514-ambiguous-grok', lambda: ambiguous_completion('grok')),
+               ('2001514-unbound-conflicts', unbound_conflicts), ('2001514-unbound-shared', unbound_shared),
+               ('N2', later_external), ('N3-first', retire_unbound),
                ('N3-gap', lambda: retire_unbound(confirmed_store()[0])), ('N8', exact_ref)])
 for title, check in checks:
     try:
