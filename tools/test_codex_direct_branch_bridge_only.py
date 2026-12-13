@@ -36,7 +36,8 @@ def load():
         import manager_message
         return manager_message
     source = (FOUNDATION / "manager_message.py").read_text(encoding="utf-8")
-    mutated, count = re.subn(r"def _require_work_session\(result, bridge\):\n", "def _require_work_session(result, bridge):\n    return\n", source)
+    mutated, count = re.subn(r"def _require_work_session\(result, bridge, cur=None, thread=None\):\n",
+                              "def _require_work_session(result, bridge, cur=None, thread=None):\n    return\n", source)
     assert count == 1
     tmp = Path(tempfile.mkdtemp()) / "manager_message.py"
     tmp.write_text(mutated, encoding="utf-8")
@@ -64,17 +65,20 @@ class Cursor:
         text = " ".join(sql.split())
         self.store.sql.append(text)
         self._next = {"id": 1} if text.startswith("SELECT id FROM owner_console_threads") else None
+        self._rows = ([{"thread_id": t} for t in self.store.coordination]
+                      if text.startswith("SELECT thread_id FROM owner_console_coordination_threads") else [])
 
     def fetchone(self):
         return self._next
 
     def fetchall(self):
-        return []
+        return getattr(self, "_rows", [])
 
 
 class Store:
     def __init__(self):
         self.sql = []
+        self.coordination = []  # ids of owner_console_coordination_threads (canonical manager thread)
 
     @contextmanager
     def cursor(self):
@@ -134,10 +138,10 @@ class Base(unittest.TestCase):
         return [sql for sql in self.store.sql if "manager_pair_effect" in sql or "manager_message_effect" in sql
                 or "owner_bridge_commit" in sql]
 
-    def refused(self, payload):
+    def refused(self, payload, code="codex_work_session_required"):
         with self.assertRaises(SetupConflict) as caught:
             mm.handle(self.ob, payload)
-        self.assertEqual(str(caught.exception), "codex_work_session_required")
+        self.assertEqual(str(caught.exception), code)
         self.assertEqual(self.effects(), [])
         self.ob.dispatch.require.assert_not_called()
 
@@ -160,6 +164,33 @@ class WithoutWorkSession(Base):
     def test_with_assignment_refused(self):
         self.rows = [review("subscription", "chatgpt_device", assignment_id=11)]
         self.refused(self.payload("send", assignment_id=11))
+
+
+class WhichConversation(Base):
+    # Konzola 13. 12.: the reason names the conversation by the canonical thread's id (thread 7 here).
+    def test_canonical_thread_keeps_general_reason(self):
+        self.store.coordination = [7]
+        self.refused(self.payload("preview"))
+        self.refused(self.payload("send"))
+
+    def test_other_conversation(self):
+        self.store.coordination = [3]
+        self.refused(self.payload("preview"), "codex_work_session_other_thread")
+        self.refused(self.payload("send"), "codex_work_session_other_thread")
+        self.refused(self.payload("preview", target=False), "codex_work_session_other_thread")
+
+    def test_no_canonical_thread_keeps_general_reason(self):
+        self.store.coordination = []
+        self.refused(self.payload("preview"))
+
+    def test_other_conversation_after_reread(self):
+        self.store.coordination = [3]
+        self.rows = [review("api", "fixture_api"), review("subscription", "chatgpt_device")]
+        self.ob.dispatch.require.side_effect = None
+        with self.assertRaises(SetupConflict) as caught:
+            mm.handle(self.ob, self.payload("send"))
+        self.assertEqual(str(caught.exception), "codex_work_session_other_thread")
+        self.assertEqual(self.effects(), [])
 
 
 class ReReadUnderLock(Base):

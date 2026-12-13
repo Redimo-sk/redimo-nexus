@@ -395,12 +395,26 @@ def _team_targets(onboarding, payload):
 CODEX_BRIDGE_ONLY = ("codex", "subscription", "chatgpt_device")
 
 
-def _require_work_session(result, bridge):
+def _work_session_refusal(cur, thread):
+    """Which refusal is true for this conversation (Konzola 13. 12.): the holder binds the work session only in the
+    canonical manager thread (owner_canonical_project_thread, exposed as owner_console_coordination_threads), so in
+    any other conversation "send again once the session is connected" would be false. Decided by the canonical
+    thread's id, not its name; if no canonical thread is known (older schema, none installed) the general reason
+    stays."""
+    try:
+        cur.execute("SELECT thread_id FROM owner_console_coordination_threads")
+        canonical = {int(row["thread_id"]) for row in cur.fetchall()}
+    except Exception:
+        return "codex_work_session_required"
+    return "codex_work_session_other_thread" if canonical and thread not in canonical else "codex_work_session_required"
+
+
+def _require_work_session(result, bridge, cur=None, thread=None):
     if bridge and result.get("transport") == "manual_work_session":
         return
     if (result.get("state") == "needs_approval"
             and (result.get("provider"), result.get("mode"), result.get("method")) == CODEX_BRIDGE_ONLY):
-        raise SetupConflict("codex_work_session_required")
+        raise SetupConflict(_work_session_refusal(cur, thread) if cur is not None else "codex_work_session_required")
 
 
 def handle(onboarding, payload):
@@ -476,7 +490,12 @@ def handle(onboarding, payload):
             and not manager_bootstrap.is_public_brief(result["preview"])
             and getattr(onboarding, "ordinary_codex_pair_enabled", False) is not True):
         raise SetupConflict("public_team_brief_required")
-    _require_work_session(result, bridge)
+    try:
+        _require_work_session(result, bridge)
+    except SetupConflict:
+        with store.cursor() as cur:
+            _require_work_session(result, bridge, cur, thread)
+        raise
     if action == "preview":
         return {k:v for k,v in result.items() if k not in ("base_decision","route_digest")} if bridge else result
     if result["state"] in ("sent", "uncertain"):
@@ -529,7 +548,7 @@ def handle(onboarding, payload):
                 return result
             check(result)
             # Re-read under the lock: the selection may have changed since the first read.
-            _require_work_session(result, bridge)
+            _require_work_session(result, bridge, cur, thread)
             if target is not None and provider == "codex" and getattr(onboarding, "public_team_brief_only", False):
                 if not ai_manager_messages_enabled():
                     raise SetupConflict("ai_messages_disabled")
