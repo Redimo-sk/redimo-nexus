@@ -566,3 +566,4 @@ grok_nexus_model.py
 grok_nexus_seccomp.py
 grokbot-grok-nexus.unit
 k9-api-provider-rules.sql
+k9-readiness-report.sql

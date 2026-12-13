@@ -842,6 +842,20 @@
   "sha256": "28c3b08a51d528ec6afe583dc0750f1cdcbd3da0d8d3007b212832f77c02bde3",
   "rerunnable": true,
   "rollback": "Forward-only expand of release data. Restore the previous application: it never uses an api_worker release rule, because api_allowed needs seat.allowed_rule_id to point at the rule and only the owner's consent path (Z1b, owner_api_chat_set) writes it; this unit writes no seat. Nothing is removed (No-Delete): the provider_rule rows with source 'release' and source_ref '2001341-Z1a' and their audit rows stay and the previous application ignores them. A later change of terms adds a new rule row with valid_from and valid_to in a new unit at the end of the order; these rows are never rewritten."
+ },
+ {
+  "id": "0096",
+  "file": "k9-readiness-report.sql",
+  "kind": "expand",
+  "sha256": "b2e58a57b2b78fba955ef0cd59931822e5676be9fb4e88e7db3f08e37bbb43ee",
+  "rerunnable": true,
+  "rollback": "Forward-only expand. Restore the previous application: its broker never calls k9_readiness_report, never reads k9_work_api_rule and never writes the action connect; a connect request begins and finishes in one transaction, so none is left pending or running. Nothing is removed (No-Delete): the procedure, the view, the enum value and every readiness report stay. Readiness rows of K9 workers simply age out (stale after 120 s) on the previous release.",
+  "allow": [
+   {
+    "rule": "change of an existing column",
+    "reason": "The enum k9_request.action only grows at its end by connect, in place without a lock (ALGORITHM=INPLACE, LOCK=NONE). Every value of the previous release stays valid, so its writers and readers keep working; the change runs only when the column has exactly the 0066 type, otherwise the unit stops."
+   }
+  ]
  }
  ]
 }
