@@ -58,12 +58,16 @@ console.log('PASS 2000786: every other console language shows the English text')
 const at='2026-12-13T10:18:00.000Z';
 for(const skips of [null,{},{skipped:0,last_skipped_at:at},{skipped:-1,last_skipped_at:at},{skipped:1.5,last_skipped_at:at},
   {skipped:'3',last_skipped_at:at},{skipped:3},{skipped:3,last_skipped_at:null},{skipped:3,last_skipped_at:'yesterday'},
-  {skipped:3,last_skipped_at:'2026-12-13 10:18:00'},{skipped:3,last_skipped_at:'2026-13-45T10:18:00.000Z'}])
+  {skipped:3,last_skipped_at:'2026-12-13 10:18:00'},{skipped:3,last_skipped_at:'2026-13-45T10:18:00.000Z'},
+  {skipped:3,last_skipped_at:'2026-02-30T10:18:00.000Z'},{skipped:3,last_skipped_at:'2026-12-13T24:00:00.000Z'},
+  {skipped:3,last_skipped_at:'2026-12-13T10:60:00Z'}])
   assert.equal(notice(skips,null),null,JSON.stringify(skips));
 assert.equal(notice({skipped:3,last_skipped_at:at},at),null,'acknowledged');
 assert.equal(notice({skipped:3,last_skipped_at:at},'2026-12-13T10:19:00.000Z'),null,'acknowledged later');
 assert.ok(notice({skipped:4,last_skipped_at:'2026-12-13T10:18:00.001Z'},at),'a newer skip shows it again');
 assert.ok(notice({skipped:3,last_skipped_at:at},'garbage'),'an unreadable acknowledgement does not hide it');
+for(const valid of ['2026-12-13T10:18:00Z','2026-12-13T10:18:00.5Z','2026-12-13T10:18:00.68Z','2028-02-29T23:59:59.999Z'])
+  assert.ok(notice({skipped:3,last_skipped_at:valid},null),valid);
 console.log('PASS 2000786: no notice without a skip or with an invalid count or time; the acknowledgement hides it until a newer skip');
 // The composer wiring: separate status paragraph, only with Codex chosen, time element with UTC ISO, local key of the session.
 for(const needle of ["skipNote=add(form,'p')","skipNote.setAttribute('role','status')","chosen.has('codex')",

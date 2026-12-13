@@ -776,6 +776,9 @@ function codexSkipNotice(skips,seen){
   if(!Number.isSafeInteger(n) || n<1 || typeof at!=='string' || !codexSkipStamp.test(at))return null;
   const when=new Date(at);
   if(Number.isNaN(when.getTime()))return null;
+  // R7 kolo 2: a nonexistent date (30 February, 24:00) would be shifted by Date; such a time shows nothing.
+  const [whole,fraction='']=at.slice(0,-1).split('.');
+  if(when.toISOString()!==whole+'.'+(fraction+'000').slice(0,3)+'Z')return null;
   if(typeof seen==='string' && codexSkipStamp.test(seen) && Date.parse(seen)>=when.getTime())return null;
   const prefix=n===1?'Spolu 1 správa pre Codexa sa k nemu nedostala, naposledy':
     n<5?'Spolu '+n+' správy pre Codexa sa k nemu nedostali, naposledy':
