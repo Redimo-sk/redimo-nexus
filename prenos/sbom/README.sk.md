@@ -83,7 +83,14 @@ preto licencia musí overiť znova a tabuľka sa musí doplniť.
   Google.
 - Vzorky Splendid Grand Piano majú `LicenseRef-PublicDomain-claimed` s
   citáciou upstream README, nie CC0. Hodnota „Public Domain“ z locku sa
-  tiež zapíše ako `LicenseRef-PublicDomain-claimed`, nie ako CC0.
+  tiež zapíše ako `LicenseRef-PublicDomain-claimed`, nie ako CC0. Od
+  2001518 vydanie túto banku nemá a `THEME-NOTICES.txt` ju neuvádza, preto
+  sa v SBOM nového vydania neobjaví. Pri staršom vydaní, ktoré ju ešte
+  uvádza, sa zapíše ako predtým.
+- Klavír od 2001518 je komponent `VCSL Grand Piano, Steinway B` (názov
+  priečinka vo VCSL). Verzia je commit zdroja z `THEME-NOTICES.txt`,
+  licencia `CC0-1.0`, dodávateľ `Versilian Studios LLC` a odkaz typu `vcs`
+  na zdroj.
 - Pri modeli Whisper turbo je pôvodný model OpenAI uvedený ako
   `pedigree.ancestors`.
 

@@ -167,6 +167,28 @@ class Licences(unittest.TestCase):
         self.assertEqual(len(antigravity), 1)
         self.assertEqual(antigravity[0]["licenses"], [{"expression": "LicenseRef-Google-Antigravity-Terms"}])
 
+    def test_vcsl_piano_replaces_splendid(self) -> None:
+        files = dict(FILES)
+        files["THEME-NOTICES.txt"] = (
+            "Notices\n\nThe harp bank uses Folk Harp recordings from the Versilian Community Sample Library.\n\n"
+            "The piano bank uses recordings from the Versilian Community Sample Library (VCSL) by Versilian Studios LLC. "
+            "Grand Piano, Steinway B (VCSL folder name). The recordings have been trimmed, retuned, normalized and "
+            "converted to mono MP3. Source: https://github.com/sgossner/VCSL/tree/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e. "
+            "License: CC0-1.0 (see CC0-VCSL.txt).\n"
+        )
+        bom = build(files)
+        self.assertFalse(find(bom, "library", "Splendid Grand Piano samples"))
+        self.assertNotIn("PublicDomain-claimed", json.dumps(bom))
+        piano = find(bom, "library", "VCSL Grand Piano, Steinway B")
+        self.assertEqual(len(piano), 1)
+        piano = piano[0]
+        url = "https://github.com/sgossner/VCSL/tree/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e"
+        self.assertEqual((piano["version"], licences(piano)), ("c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e", ["CC0-1.0"]))
+        self.assertEqual(piano["supplier"], {"name": "Versilian Studios LLC"})
+        self.assertEqual(piano["externalReferences"], [{"type": "vcs", "url": url}])
+        self.assertEqual(props(piano)["redimo:vcsl-folder"], ["Grand Piano, Steinway B"])
+        self.assertEqual(licences(find(bom, "library", "Versilian Community Sample Library")[0]), ["CC0-1.0"])
+
     def test_unresolved_version_not_written(self) -> None:
         files = {"install-x.sh": '#!/usr/bin/env bash\ncurl -fLsS "https://github.com/acme/tool/releases/download/v$ver/t.zip"\n'}
         tool = find(build(files), "application", "tool")

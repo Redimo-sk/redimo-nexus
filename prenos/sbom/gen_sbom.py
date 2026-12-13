@@ -254,6 +254,7 @@ class ComponentStore:
         hashes: Iterable[tuple[str, str]] = (),
         purl: str | None = None,
         properties: Iterable[tuple[str, str]] = (),
+        fields: dict[str, Any] | None = None,
     ) -> None:
         name = str(name).strip()
         version = str(version).strip() if version is not None and str(version).strip() else ""
@@ -276,6 +277,8 @@ class ComponentStore:
                 item["version"] = version
             if purl:
                 item["purl"] = purl
+            # Further CycloneDX fields of the component as found (supplier, externalReferences).
+            item.update(fields or {})
             self._items[key] = item
         new_licenses = {normalize_license(value) for value in licenses}
         if new_licenses - {NOASSERTION}:
@@ -828,6 +831,12 @@ def collect_installers(
                     )
 
 
+VCSL_PIANO_RE = re.compile(
+    r"The piano bank uses recordings from the Versilian Community Sample Library \(VCSL\) by Versilian Studios LLC\."
+    r"[^\n]*?Source: (https://github\.com/sgossner/VCSL/tree/([0-9a-f]{40}))"
+)
+
+
 def collect_notice_components(store: ComponentStore, inventory_base: Path, root: Path, entries: list[tuple[str, str]]) -> None:
     names = {PurePosixPath(rel).name for rel, _ in entries}
     notice = inventory_base / "THEME-NOTICES.txt"
@@ -846,6 +855,20 @@ def collect_notice_components(store: ComponentStore, inventory_base: Path, root:
                 source=f"{release_label(root, notice)}:{line_of(text, 'Versilian Community Sample Library')}",
                 properties=(("redimo:origin", "bundled-notice"),),
             )
+        vcsl_piano = VCSL_PIANO_RE.search(text)
+        if vcsl_piano:
+            url, commit = vcsl_piano.group(1), vcsl_piano.group(2)
+            store.add(
+                component_type="library", name="VCSL Grand Piano, Steinway B", version=commit, usage="runtime",
+                licenses=("CC0-1.0",),
+                source=f"{release_label(root, notice)}:{line_of(text, 'The piano bank uses recordings from the Versilian')}",
+                properties=(("redimo:origin", "bundled-notice"), ("redimo:vcsl-folder", "Grand Piano, Steinway B"),
+                            ("redimo:licence-evidence", url + " (CC0-1.0, CC0-VCSL.txt)"),
+                            ("redimo:licence-note", "recordings trimmed, retuned, normalized and converted to mono MP3")),
+                fields={"supplier": {"name": "Versilian Studios LLC"},
+                        "externalReferences": [{"type": "vcs", "url": url}]},
+            )
+        # Releases before 2001518 named the earlier piano bank; it is listed only where the notice still names it.
         if "Splendid Grand Piano" in text:
             store.add(
                 component_type="library", name="Splendid Grand Piano samples", usage="runtime",
