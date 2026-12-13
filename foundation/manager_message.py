@@ -386,6 +386,23 @@ def _team_targets(onboarding, payload):
     return result
 
 
+# 2001373 (architect 12. 12., R6b): a Codex chatgpt_device holder is reached only through its work session (the
+# holder bridge, transport manual_work_session). The direct branch would run codex_adapter.plan() in the shared
+# console profile ROOT (another account, or uncertain once the effect is written), so it is refused at preview and
+# again at send before any manager_pair_effect or manager_message_effect row: also without an addressee (target
+# None) and for messages with assignment_id, which the bridge does not carry. Codex API, Codex chatgpt (the
+# console's own login) and Grok are unchanged. The bound route for those messages belongs to part 2 (R6g).
+CODEX_BRIDGE_ONLY = ("codex", "subscription", "chatgpt_device")
+
+
+def _require_work_session(result, bridge):
+    if bridge and result.get("transport") == "manual_work_session":
+        return
+    if (result.get("state") == "needs_approval"
+            and (result.get("provider"), result.get("mode"), result.get("method")) == CODEX_BRIDGE_ONLY):
+        raise SetupConflict("codex_work_session_required")
+
+
 def handle(onboarding, payload):
     if not isinstance(payload, dict):
         raise ValueError("invalid_manager_message")
@@ -459,6 +476,7 @@ def handle(onboarding, payload):
             and not manager_bootstrap.is_public_brief(result["preview"])
             and getattr(onboarding, "ordinary_codex_pair_enabled", False) is not True):
         raise SetupConflict("public_team_brief_required")
+    _require_work_session(result, bridge)
     if action == "preview":
         return {k:v for k,v in result.items() if k not in ("base_decision","route_digest")} if bridge else result
     if result["state"] in ("sent", "uncertain"):
@@ -510,6 +528,8 @@ def handle(onboarding, payload):
                     raise SetupConflict("grok_pilot_assignment_changed" if result.get("accepted_envelope") else "codex_pilot_assignment_changed")
                 return result
             check(result)
+            # Re-read under the lock: the selection may have changed since the first read.
+            _require_work_session(result, bridge)
             if target is not None and provider == "codex" and getattr(onboarding, "public_team_brief_only", False):
                 if not ai_manager_messages_enabled():
                     raise SetupConflict("ai_messages_disabled")

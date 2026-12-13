@@ -3,12 +3,16 @@
 // Unit 0064 in the conversation: a Codex addressee with a connected work session is offered the reviewed text
 // through preview_bridge and approve_bridge; its states (approved, taken, answered) come only from the server;
 // without such a session the usual review follows, and a reply that does not name the route is not trusted.
+// 2001373: a Codex chatgpt_device addressee without a work session is refused by the server
+// (codex_work_session_required) at preview or at confirmation; the reviewed sentences E and F are shown.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-const root=path.resolve(__dirname,'../foundation');
+const root=process.env.BRIDGE_UI_FOUNDATION || path.resolve(__dirname,'../foundation');
+const noSessionPreview='Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správu pošli znova, keď bude pracovná relácia pripojená.';
+const noSessionSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správa ostáva uložená vo vlákne. Pošli ju znova, keď bude pracovná relácia pripojená.';
 const origin='https://owner.invalid';
 const scope={thread:17,message:29};
 const codex='647edb5c-1d2c-4c36-ab08-10200cf2077b';
@@ -46,15 +50,21 @@ async function check(browser,width,mode){
       }
       if(q.action==='preview_bridge'){
         assert.deepEqual(q,{...scope,action:'preview_bridge',target_connection_id:codex});
-        if(mode==='native')return r.fulfill({status:409,json:{error:'manual_bridge_unavailable'}});
+        if(['native','nosession','nosession-send'].includes(mode))return r.fulfill({status:409,json:{error:'manual_bridge_unavailable'}});
         return ok({...scope,provider:'codex',state:'needs_approval',mode:'subscription',method:'chatgpt_device',
           connection_id:codex,billable:false,preview:text,digest:token,task_id:91,
           ...(mode==='unnamed'?{}:{transport:'manual_work_session'})});
       }
       if(q.action==='preview'){
-        assert.equal(mode,'native');
-        return ok({...scope,provider:'codex',state:'needs_approval',mode:'subscription',method:'chatgpt_device',
+        assert.ok(['native','nosession','nosession-send'].includes(mode));
+        if(mode==='nosession')return r.fulfill({status:409,json:{error:'codex_work_session_required',code:'codex_work_session_required'}});
+        // The usual review is the console's own Codex login (chatgpt); chatgpt_device goes only through the session.
+        return ok({...scope,provider:'codex',state:'needs_approval',mode:'subscription',method:'chatgpt',
           connection_id:codex,billable:false,preview:text,digest});
+      }
+      if(q.action==='send' && mode==='nosession-send'){
+        assert.deepEqual(q,{...scope,action:'send',target_connection_id:codex,connection_id:codex,digest,confirm:true,accept_charges:false});
+        return r.fulfill({status:409,json:{error:'codex_work_session_required',code:'codex_work_session_required'}});
       }
       if(q.action==='approve_bridge'){
         assert.deepEqual(q,{...scope,action:'approve_bridge',target_connection_id:codex,connection_id:codex,digest:token,
@@ -121,6 +131,25 @@ async function check(browser,width,mode){
       assert.deepEqual(calls.filter(q=>q.action!=='team_targets').map(q=>q.action),['preview_bridge','preview']);
       return 'native review';
     }
+    if(mode==='nosession'){
+      await team.getByText(noSessionPreview,{exact:true}).waitFor();
+      assert.equal(await team.getByText('Náhľad sa nepodarilo overiť.').count(),0);
+      assert.equal(await team.getByRole('button',{name:/Schváliť/}).count(),0);
+      assert.deepEqual(calls.filter(q=>q.action!=='team_targets').map(q=>q.action),['preview_bridge','preview']);
+      return 'no work session: preview refused with E';
+    }
+    if(mode==='nosession-send'){
+      const approve=team.getByRole('button',{name:'Schváliť odoslanie'});
+      await approve.waitFor();await approve.click();
+      const line=team.getByText(noSessionSend,{exact:true});
+      await line.waitFor();
+      assert.equal(await line.evaluate(el=>document.activeElement===el),true,'focus moves to the sentence');
+      assert.equal(await team.getByRole('button',{name:'Obnoviť stav'}).count(),0);
+      assert.equal(await team.getByText('Stav odoslania treba overiť.').count(),0);
+      assert.equal(await team.getByRole('button',{name:'Náhľad pre manažéra'}).isVisible(),true);
+      assert.deepEqual(calls.filter(q=>q.action!=='team_targets').map(q=>q.action),['preview_bridge','preview','send']);
+      return 'no work session at confirmation: F, no refresh, preview offered again';
+    }
     if(mode==='unnamed'){
       // A reply without the named route is not offered for approval.
       await team.getByText('Náhľad sa nepodarilo overiť.').waitFor();
@@ -168,6 +197,8 @@ async function check(browser,width,mode){
     const rows=[];
     for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'bridge'));
     rows.push('1440 '+await check(browser,1440,'native'));
+    for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'nosession'));
+    for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'nosession-send'));
     rows.push('1440 '+await check(browser,1440,'unnamed'));
     rows.push('1440 '+await check(browser,1440,'order'));
     rows.push('1440 '+await check(browser,1440,'grok'));

@@ -746,6 +746,13 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
           let message=pickup?'Stav povolenia treba overiť.':'Stav odoslania treba overiť.';
           if(grok && error.code==='grok_pilot_assignment_changed')message='Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.';
           if(grok && error.code==='agent_readiness_required')message='Over dostupnosť Groka a aktuálnu kvótu jeho účtu.';
+          // 2001373: no Codex work session at confirmation. Nothing was sent; a refresh would not change that, so
+          // there is no "Obnoviť stav"; the preview stays available for a later attempt.
+          if(error.status===409 && error.code==='codex_work_session_required'){
+            const line=add(status,'p','Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správa ostáva uložená vo vlákne. Pošli ju znova, keď bude pracovná relácia pripojená.');
+            line.tabIndex=-1;previewButton.hidden=false;line.focus();
+            return;
+          }
           add(status,'p',message);
           const retry=button(status,'Obnoviť stav',async()=>{
             retry.disabled=true;try{await refresh(area);}catch{retry.disabled=false;}
@@ -763,7 +770,8 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
     }catch(error){
       if(!area.isConnected)return;
       if(onMissingLease && error.status===409 && error.code===pickupLeaseReason)onMissingLease(area.contains(document.activeElement) || document.activeElement===document.body);
-      else status.textContent='Náhľad sa nepodarilo overiť.';
+      else status.textContent=error?.status===409 && error.code==='codex_work_session_required'?
+        'Správa sa neodoslala a ostáva uložená vo vlákne. K tomuto rozhovoru teraz nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správu pošli znova, keď bude pracovná relácia pripojená.':'Náhľad sa nepodarilo overiť.';
     }
     finally{busy=false;previewButton.disabled=false;}
   }

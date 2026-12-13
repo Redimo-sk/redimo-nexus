@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Run inside test-manager-bootstrap.sh codex-k1-pilot; replay a personal B1 review and native-client boundary."""
+"""Run inside test-manager-bootstrap.sh codex-k1-pilot; a personal B1 review of a Codex chatgpt_device selection is refused on
+the direct branch (2001373, R6b); a stored result stays readable. The positive path returns with the bound route (R6g)."""
 import hashlib
 from pathlib import Path
 import subprocess
@@ -21,44 +22,62 @@ from risk_consent import terms
 from task_book import grant_statements
 
 
+def _forbid_provider(service):
+    """2001373 (R6b): a refused direct branch never reaches dispatch, the shared profile or the official client."""
+    import codex_adapter
+    def forbidden(*args, **kwargs):
+        raise AssertionError("provider reached on a refused direct branch")
+    codex_adapter.plan = codex_adapter.execute_public_pilot = forbidden
+    service.dispatch = SimpleNamespace(require=forbidden)
+    service.ready = lambda *args: True
+
+
 def execute(sock, thread, message, cid, task, second):
-    def require(t,p,mode,method,ready,expected):
-        assert (t,p,mode,method,expected)==(thread,"codex","subscription","chatgpt_device",cid)
+    # 2001373 (architect 12. 12., R6b): a Codex subscription chatgpt_device selection takes the chat only through its
+    # work session. The direct branch is refused at preview and at send (codex_work_session_required) before any
+    # effect. The positive path (one execution, effect bound to the assignment) returns with the bound route (R6g).
     from onboarding import Onboarding
     service=Onboarding(OwnerStore(sock))
     assert service.pair_export_enabled and not service.public_pickup_enabled and not getattr(service,"grok_pilot_enabled",False)
-    service.dispatch=SimpleNamespace(require=require)
-    service.ready=lambda *args:True
+    _forbid_provider(service)
     req=dict(action="preview",thread=thread,message=message,target_connection_id=cid)
     for action, error in (("preview","manager_pair_export_unavailable"),("preview_pickup","public_pickup_unavailable")):
         try: manager_message.handle(SimpleNamespace(), dict(req,action=action))
         except SetupConflict as exc: assert str(exc)==error
         else: raise AssertionError("disabled transport accepted")
-    preview=manager_message.handle(service,req)
-    assert preview["task_id"]==task and preview["attempt_no"]==preview["lease_epoch"]==1
-    send=dict(req,action="send",connection_id=cid,digest=preview["digest"],confirm=True,accept_charges=False)
-    for bad in (send,dict(send,assignment_id=preview["assignment_id"]+1)):
-        try: manager_message.handle(service,bad)
-        except SetupConflict as exc: assert str(exc)=="codex_pilot_assignment_changed"
-        else: raise AssertionError("incorrect assignment accepted")
-    send["assignment_id"]=preview["assignment_id"]
     def targets(mid):
         return manager_message.handle(service,dict(action="team_targets",thread=thread,message=mid))["targets"]
-    def expected(state):
-        return [dict(provider="codex",connection_id=cid,assignment_id=preview["assignment_id"],state=state,
-                     **({"reply":"Local plan."} if state=="sent" else {}))]
-    assert targets(message)==expected("review") and targets(second)==expected("review")
-    def submit():
-        receipt=manager_message.handle(service,send)
-        assert receipt["state"]=="sent" and receipt["reply"]=="Local plan."
-        assert receipt["assignment_id"]==preview["assignment_id"]
-        assert targets(message)==expected("sent") and targets(second)==[]
-        assert manager_message.handle(service,send)==receipt
-        try: manager_message.handle(service,dict(req,message=second))
-        except SetupConflict as exc: assert str(exc)=="codex_pilot_attempt_consumed"
-        else: raise AssertionError("same claimed attempt reused by another message")
-    runpy.run_path(str(ROOT/"tools/test-official-codex.py"))["test"](submit)
-    print("PASS B1 exact preview, mismatched and missing task attempt refused, confirmed single recipient, one execution and stable reply")
+    listed=targets(message)
+    assert len(listed)==1 and type(listed[0].get("assignment_id")) is int, listed
+    assignment=listed[0]["assignment_id"]
+    review=[dict(provider="codex",connection_id=cid,assignment_id=assignment,state="review")]
+    assert listed==review and targets(second)==review
+    def refused(payload):
+        try: manager_message.handle(service,payload)
+        except SetupConflict as exc: assert str(exc)=="codex_work_session_required", exc
+        else: raise AssertionError("direct branch accepted")
+    send=dict(req,action="send",connection_id=cid,digest="a"*64,confirm=True,accept_charges=False)
+    for payload in (req,dict(req,message=second),send,dict(send,assignment_id=assignment),
+                    dict(send,assignment_id=assignment+1),dict(send,message=second,assignment_id=assignment)):
+        refused(payload)
+    assert targets(message)==review and targets(second)==review
+    print("PASS 2001373 direct branch: preview and send refused with codex_work_session_required, no provider call, review unchanged")
+
+
+def stored(sock, thread, message, cid):
+    """A result stored before the guard stays readable and replays without reaching the provider."""
+    from onboarding import Onboarding
+    service=Onboarding(OwnerStore(sock))
+    _forbid_provider(service)
+    listed=manager_message.handle(service,dict(action="team_targets",thread=thread,message=message))["targets"]
+    assert len(listed)==1 and listed[0]["state"]=="sent" and listed[0]["reply"]=="Historical fixture reply", listed
+    req=dict(action="preview",thread=thread,message=message,target_connection_id=cid)
+    receipt=manager_message.handle(service,req)
+    assert receipt["state"]=="sent" and receipt["reply"]=="Historical fixture reply"
+    replay=dict(req,action="send",connection_id=cid,digest="a"*64,confirm=True,accept_charges=False,
+                assignment_id=listed[0]["assignment_id"])
+    assert manager_message.handle(service,replay)==receipt
+    print("PASS 2001373 stored result readable and replayed without a provider call")
 
 
 def test(prefix,sock,worker_root,provider="codex",previous_sql=None,*,registered_scenario=None):
@@ -209,7 +228,15 @@ def test(prefix,sock,worker_root,provider="codex",previous_sql=None,*,registered
         subprocess.run(["runuser","-u","nobody","--",*common,"history_disabled"],check=True)
     else:
         subprocess.run(["runuser","-u","nobody","--",sys.executable,"-B",__file__,"client",sock,str(thread),str(mid),cid,tid,str(second)],check=True)
-    expected = "OK" if is_grok else "Local plan."
+        # 2001373: the refused direct branch left no effect of either kind.
+        assert sql("SELECT COUNT(*) FROM manager_pair_effect")=="0"
+        assert sql("SELECT COUNT(*) FROM manager_message_effect")=="0"
+        # A result stored before the guard (fixture through the owner's own grant) stays readable.
+        assignment = own(f"SELECT assignment_id FROM {view} WHERE message={mid}")
+        own(f"""INSERT INTO manager_pair_effect(message_id,connection_id,approval,task_assignment_id) VALUES({mid},'{cid}',REPEAT('a',64),{assignment});
+            UPDATE manager_pair_effect SET reply='Historical fixture reply' WHERE message_id={mid} AND connection_id='{cid}'""")
+        subprocess.run(["runuser","-u","nobody","--",sys.executable,"-B",__file__,"stored",sock,str(thread),str(mid),cid],check=True)
+    expected = "OK" if is_grok else "Historical fixture reply"
     response = "e.reply IS NULL" if is_grok and os.environ.get("TEST_GROK_HTTP_503")=="1" else f"e.reply='{expected}'"
     assert sql(f"SELECT COUNT(*) FROM manager_pair_effect e JOIN task_assignment a ON a.id=e.task_assignment_id WHERE a.task_id={tid} AND {response}")=="1"
     sql(f"UPDATE task SET lease_expires_at=task_now()-INTERVAL 1 SECOND WHERE id={tid}")
@@ -238,6 +265,9 @@ if __name__=="__main__":
     if sys.argv[1]=="client":
         _,_,sock,t,m,c,task,second=sys.argv
         execute(sock,int(t),int(m),c,int(task),int(second))
+    elif sys.argv[1]=="stored":
+        _,_,sock,t,m,c=sys.argv
+        stored(sock,int(t),int(m),c)
     elif sys.argv[1]=="legacy-reader":
         from onboarding import Onboarding
         _,_,sock,thread,mid,cid,second=sys.argv

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Isolated current-schema integration; the synthetic reporter and console have distinct DB identities."""
+"""Isolated current-schema integration; the synthetic reporter and console have distinct DB identities.
+2001373 (R6b): the direct branch of a Codex chatgpt_device selection is refused; stored receipts stay readable."""
 from pathlib import Path
 import os
 import pwd
@@ -113,9 +114,20 @@ def seed(socket):
         sql("UPDATE qa_install_binding SET generation=1")
         assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={mid}")=="1"
     cmd=["runuser","-u","nobody","--",sys.executable,"-B",__file__,"client",socket,str(tid),cid,str(mid),str(unbound),str(no_review),str(lost)]
+    effects_before=sql("SELECT COUNT(*) FROM manager_pair_effect")
     subprocess.run(cmd+["off"],check=True)
     sql("UPDATE reviewed_codex_pair_setting SET enabled=1 WHERE singleton=1")
     subprocess.run(cmd+["on"],check=True)
+    # 2001373: nothing was handed over on the direct branch, under any message.
+    assert sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id IN ({mid},{lost},{no_review})")=="0"
+    assert sql("SELECT COUNT(*) FROM manager_pair_effect")==effects_before
+    assert sql("SELECT COUNT(*) FROM manager_message_effect")=="0"
+    # Results stored before the guard stay readable: one answered, one uncertain (fixtures through the owner's grant
+    # while the reviewed route is enabled, as the console stored them).
+    owner(f"""INSERT INTO manager_pair_effect(message_id,connection_id,approval) VALUES({mid},'{cid}',REPEAT('a',64)),({lost},'{cid}',REPEAT('b',64));
+        UPDATE manager_pair_effect SET reply='Local plan.' WHERE message_id={mid} AND connection_id='{cid}'""")
+    subprocess.run(cmd+["replay"],check=True)
+    assert sql("SELECT COUNT(*) FROM manager_pair_effect")==str(int(effects_before)+2)
     # Reconnect an entirely different generation. The original evidence is still bound
     # to its own recipient/message even when the current account cannot send.
     if CANONICAL:
@@ -124,8 +136,9 @@ def seed(socket):
         assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={stale}")=="1"
         stale_cmd = cmd.copy()
         stale_cmd[-4] = str(stale)
-        digest = subprocess.check_output(stale_cmd+["preview_rotation"],text=True).strip()
-        assert len(digest)==64
+        # No approval can be obtained on the direct branch (2001373); a retired account's old approval stays unusable.
+        assert subprocess.check_output(stale_cmd+["preview_rotation"],text=True).strip()=="refused"
+        digest = "0"*64
     owner(f"CALL readiness_personal_transition('codex','subscription','chatgpt_device','{uuid.uuid4()}')")
     if CANONICAL:
         assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={stale}")=="0"
@@ -167,7 +180,10 @@ def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
     read=dict(req,action="preview",target_connection_id=cid)
     assert targets(int(unbound))==targets(int(no_review))==[]
     if phase=="preview_rotation":
-        print(handle(service,read)["digest"])
+        try:handle(service,read)
+        except SetupConflict as e:assert str(e)=="codex_work_session_required", e
+        else:raise AssertionError("direct branch accepted")
+        print("refused")
         return
     if phase=="confirm_rotation":
         try:
@@ -190,32 +206,42 @@ def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
         assert {k:v for k,v in historical[0].items() if v is not None}==dict(provider="codex",connection_id=cid,state="sent",reply="Local plan.")
         assert handle(service,read)["reply"]=="Local plan."
         assert handle(service,dict(read,message=int(lost)))["state"]=="uncertain"
+        # With the pilot off a stored result is read only through the preview; a send is refused before any read.
+        for message,approval in ((int(mid),"a"*64),(int(lost),"b"*64)):
+            try:handle(service,dict(read,message=message,action="send",connection_id=cid,confirm=True,accept_charges=False,digest=approval))
+            except SetupConflict as e:assert str(e)=="manager_pair_export_unavailable", e
+            else:raise AssertionError("send accepted while the pilot is off")
         return
-    assert targets()==[dict(provider="codex",connection_id=cid,state="review")]
-    reviewed=handle(service,read)
-    assert reviewed["preview"]==SAFE and set(reviewed["recipients"].split(","))==set(RECIPIENTS) and "assignment_id" not in reviewed
-    send=dict(read,action="send",connection_id=cid,confirm=True,accept_charges=False,digest=reviewed["digest"])
-    service.dispatch.sessions["codex"]=Session("subscription","chatgpt_device",cid,True,True)
-    def observe(provider,mode,*,seat_id,connection_generation):
-        assert connection_generation==cid
-        now=int(time.time())
-        return dict(status="observed",observed_at=now,binding=dict(provider_key=provider,mode=mode,seat_id=seat_id,connection_generation=cid),
-                    windows=[dict(used_percent=20,window_minutes=w,resets_at=now+3600) for w in (300,10080)])
-    def actual():
-        with patch("agent_dispatch.collect",side_effect=observe):
-            for bad in (dict(send,confirm=False),dict(send,digest="0"*64),dict(send,connection_id=str(uuid.uuid4()))):
-                try:handle(service,bad)
-                except SetupConflict as e:assert str(e)=="manager_export_review_changed"
-                else:raise AssertionError("changed review accepted")
-            result=handle(service,send)
-            assert result["state"]=="sent" and handle(service,send)==result
-            ambiguous = handle(service,dict(read,message=int(lost)))
-            assert ambiguous["preview"]=="synthetic server failure"
-            second = dict(send,message=int(lost),digest=ambiguous["digest"])
-            uncertain=handle(service,second)
-            assert uncertain["state"]=="uncertain" and handle(service,second)==uncertain
-    runpy.run_path(str(ROOT/"tools/test-official-codex.py"))["test"](reviewed_pair=(actual,SAFE,"Second synthetic original." if CANONICAL else PRIVATE))
-
+    if phase=="replay":
+        # 2001373: a stored result (sent and uncertain) replays on send as the same receipt, without a provider call.
+        def forbidden(*args, **kwargs):
+            raise AssertionError("provider reached while replaying a stored result")
+        with patch("codex_adapter.plan",side_effect=forbidden),patch("codex_adapter.execute_public_pilot",side_effect=forbidden),\
+                patch("agent_dispatch.collect",side_effect=forbidden):
+            for message,approval,state in ((int(mid),"a"*64,"sent"),(int(lost),"b"*64,"uncertain")):
+                probe=dict(read,message=message)
+                receipt=handle(service,probe)
+                assert receipt["state"]==state, receipt
+                replay=handle(service,dict(probe,action="send",connection_id=cid,confirm=True,accept_charges=False,digest=approval))
+                assert replay==receipt, (replay, receipt)
+        print("PASS 2001373 stored sent and uncertain receipts replay on send unchanged, no provider call")
+        return
+    # 2001373 (architect 12. 12., R6b): the reviewed text of a Codex chatgpt_device selection goes only through its work
+    # session; the direct branch is refused at preview and at send before any effect or provider call.
+    review=[dict(provider="codex",connection_id=cid,state="review")]
+    assert targets()==review
+    def forbidden(*args, **kwargs):
+        raise AssertionError("provider reached on a refused direct branch")
+    with patch("codex_adapter.plan",side_effect=forbidden),patch("codex_adapter.execute_public_pilot",side_effect=forbidden),\
+            patch("agent_dispatch.collect",side_effect=forbidden):
+        for message in (mid,int(lost)):
+            probe=dict(read,message=message)
+            for payload in (probe,dict(probe,action="send",connection_id=cid,confirm=True,accept_charges=False,digest="0"*64)):
+                try:handle(service,payload)
+                except SetupConflict as e:assert str(e)=="codex_work_session_required", e
+                else:raise AssertionError("direct branch accepted")
+    assert targets()==review
+    print("PASS 2001373 reviewed pair: preview and send refused with codex_work_session_required, no provider call")
 
 if __name__=="__main__":
     if sys.argv[1]=="client":client(*sys.argv[2:])

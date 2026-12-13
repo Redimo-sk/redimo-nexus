@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Exercise addressed Codex exports through the registered schema in two disposable databases."""
+"""Exercise addressed Codex exports through the registered schema in two disposable databases.
+2001373 (R6b): the direct branch of a Codex chatgpt_device selection is refused; a stored sent/uncertain receipt replays."""
 import os
 from pathlib import Path
 import subprocess
@@ -37,12 +38,11 @@ def client(socket, thread, cid, message, other, outcome):
         else:
             raise AssertionError(expected)
 
-    def wire(text, mode, method):
-        assert (text,mode,method)==(brief,"subscription","chatgpt_device")
-        calls.append(text)
-        if outcome=="uncertain":
-            raise TimeoutError()
-        return "Synthetic response"
+    def forbidden(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("provider reached on a refused direct branch")
+    guards = (patch.object(service.dispatch,"require",side_effect=forbidden),
+              patch("codex_adapter.execute_public_pilot",side_effect=forbidden),patch("codex_adapter.plan",side_effect=forbidden))
 
     public=dict(target_connection_id=cid)
     if outcome=="disabled":
@@ -50,31 +50,38 @@ def client(socket, thread, cid, message, other, outcome):
         deny("manager_pair_export_unavailable",lambda:request("preview",**public))
         return
     assert service.pair_export_enabled
+    listed=request("team_targets")["targets"]
+    assert len(listed)==1 and type(listed[0].get("assignment_id")) is int, listed
+    assignment=listed[0]["assignment_id"]
+    send=dict(**public,connection_id=cid,assignment_id=assignment,digest="0"*64,confirm=True,accept_charges=False)
+    if outcome.startswith("stored-"):
+        # A result stored before the guard (2001373) stays readable and replays without a provider call.
+        state=outcome.split("-",1)[1]
+        expected=dict(provider="codex",connection_id=cid,assignment_id=assignment,state=state,
+                      **({"reply":"Synthetic response"} if state=="sent" else {}))
+        assert listed==[expected], listed
+        with guards[0],guards[1],guards[2]:
+            receipt=request("preview",**public)
+            assert receipt["state"]==state and receipt["connection_id"]==cid
+            assert request("send",**send)==receipt and not calls
+        assert request("team_targets",other)["targets"]==[]
+        return
     assert request("preview")["state"]=="saved_local"
     assert request("preview",target_connection_id=str(uuid.uuid4()))["state"]=="saved_local"
     deny("message_unavailable",lambda:manager_message.handle(service,dict(action="team_targets",thread=thread+9999,message=message)))
-    preview=request("preview",**public)
-    assert preview["recipients"]=="claude,codex" and preview["preview"]==brief
-    assignment=preview["assignment_id"]
     row=dict(provider="codex",connection_id=cid,assignment_id=assignment,state="review")
-    assert request("team_targets")["targets"]==[row] and not calls
-    send=dict(**public,connection_id=cid,assignment_id=assignment,digest=preview["digest"],confirm=True,accept_charges=False)
-    for change in (dict(digest="0"*64),dict(connection_id=str(uuid.uuid4())),dict(confirm=False)):
-        deny("manager_export_review_changed",lambda:request("send",**(send|change)))
-    deny("codex_pilot_assignment_changed",lambda:request("send",**(send|dict(assignment_id=assignment+1))))
-    def require(t,p,m,k,ready,expected):
-        assert (t,p,m,k,expected)==(thread,"codex","subscription","chatgpt_device",cid)
-    with patch.object(service.dispatch,"require",side_effect=require),patch("codex_adapter.execute_public_pilot",side_effect=wire):
-        receipt=request("send",**send)
-        assert receipt["state"]==outcome and receipt["connection_id"]==cid
-        service.store=OwnerStore(socket)
-        expected=row|dict(state=outcome)
-        if outcome=="sent":
-            expected["reply"]="Synthetic response"
-        assert request("team_targets")["targets"]==[expected]
-        assert request("send",**send)==receipt and calls==[brief]
-        assert request("team_targets",other)["targets"]==[]
-
+    assert listed==[row]
+    # 2001373 (architect 12. 12., R6b): a Codex chatgpt_device selection takes the public brief only through its work
+    # session; the direct branch is refused at preview and at send before any effect. The positive path (one execution,
+    # effect bound to the exact assignment, durable sent/uncertain receipt) returns with the bound route (R6g).
+    with guards[0],guards[1],guards[2]:
+        deny("codex_work_session_required",lambda:request("preview",**public))
+        for change in ({},dict(assignment_id=assignment+1),dict(confirm=False),dict(connection_id=str(uuid.uuid4()))):
+            deny("codex_work_session_required",lambda:request("send",**(send|change)))
+        assert request("team_targets")["targets"]==[row] and not calls
+        # The second message still shares the unconsumed attempt; nothing consumed it.
+        assert request("team_targets",other)["targets"]==[row]
+    assert brief
 
 def verified_scenario(outcome,sql,socket,thread,mid,other,task,project,cid,agent):
     own=lambda q: sql(q,"nobody")
@@ -91,10 +98,19 @@ def verified_scenario(outcome,sql,socket,thread,mid,other,task,project,cid,agent
     sql(scope,"nobody","denied")
     assert count(f"manager_pair_effect WHERE message_id IN ({mid},{other})")==0
     check_client=["runuser","-u","nobody","--",sys.executable,"-B",__file__,"--client",socket,str(thread),cid,str(mid),str(other)]
+    effects_before=count("manager_pair_effect")
     sql("CALL team_pilot_set('codex',0)")
     subprocess.run([*check_client,"disabled"],check=True)
     sql("CALL team_pilot_set('codex',1)")
     subprocess.run([*check_client,outcome],check=True)
+    # 2001373: the refused direct branch left no effect of either kind, under any message.
+    assert count(f"manager_pair_effect WHERE message_id IN ({mid},{other})")==0 and count("manager_message_effect")==0
+    assert count("manager_pair_effect")==effects_before
+    assignment=own(f"SELECT assignment_id FROM owner_codex_k1_pilot WHERE message={mid} AND connection_id='{cid}'")
+    own(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval,task_assignment_id) VALUES({mid},'{cid}',REPEAT('a',64),{assignment})")
+    if outcome=="sent":
+        own(f"UPDATE manager_pair_effect SET reply='Synthetic response' WHERE message_id={mid} AND connection_id='{cid}'")
+    subprocess.run([*check_client,"stored-"+outcome],check=True)
     assert count(f"manager_pair_effect WHERE message_id={mid} AND connection_id='{cid}'")==1
     assert count(f"manager_pair_effect WHERE message_id={other}")==0
 
@@ -124,8 +140,10 @@ def verified_scenario(outcome,sql,socket,thread,mid,other,task,project,cid,agent
     assert sql(f"SELECT COUNT(DISTINCT export_sha256) FROM manager_pair_review WHERE message_id={shared}")=="2"
     assert count(f"manager_pair_review WHERE message_id={shared}")==2
     assert count(f"owner_manager_pair_candidate WHERE message={shared}")==eligible(shared)==1
-    # The current Codex pilot refuses an arbitrary reviewed text, even with a valid owner scope.
-    sql(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval) VALUES({msg},'{cid}',REPEAT('a',64))","nobody","codex_pilot_assignment_changed")
+    # The current Codex pilot refuses an arbitrary reviewed text, even with a valid owner scope. Since
+    # reviewed-codex-pair.sql the refusal comes from team_pilot_check_dispatch (FOLLOWS manager_pair_k1_require_attempt):
+    # without the reviewed-pair setting a non-handbook Codex effect is reviewed_pair_unavailable.
+    sql(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval) VALUES({msg},'{cid}',REPEAT('a',64))","nobody","reviewed_pair_unavailable")
     assert count(f"manager_pair_effect WHERE message_id={msg}")==0
     own("""CALL owner_change_setup_roster(UUID(),3,'managers','3','["codex","claude","qwen"]')""")
     triple=post(members='["codex","claude","qwen"]')
@@ -161,7 +179,7 @@ if __name__=="__main__":
         _,_,prefix,sock,outcome=sys.argv
         assert outcome in ("sent","uncertain")
         test(prefix,sock,None,registered_scenario=partial(verified_scenario,outcome))
-        print("PASS",outcome,"registered schema, exact assignment, durable replay and scope isolation")
+        print("PASS",outcome,"registered schema: direct branch refused (2001373), stored receipt replayed, scope isolation")
     else:
         import qa_ai_switch
         with qa_ai_switch.switch("on"):
