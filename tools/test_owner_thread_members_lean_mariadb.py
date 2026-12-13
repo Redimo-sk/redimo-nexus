@@ -127,27 +127,54 @@ def run(prefix):
                     check(new == old, f"{stage}: the lean view returns exactly the rows of the 0087 view", (new, old))
                     return new
 
-                def lock_profile(view):
-                    tables = sql("""SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='nexus'
-                        AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME""").split()
+                def lock_profile(statement):
+                    """R7 kolo 2: the base-table rows (by primary key) that a second session cannot lock while the first
+                    holds `statement` in an open transaction. Only error 1205 (lock wait timeout) counts as a conflict."""
+                    import pymysql
+                    probe = pymysql.connect(unix_socket=str(sock), user="root", database="nexus", autocommit=False)
+                    keys = {}
+                    with probe.cursor() as cur:
+                        cur.execute("""SELECT k.TABLE_NAME,k.COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k
+                            JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=k.TABLE_SCHEMA AND t.TABLE_NAME=k.TABLE_NAME
+                            WHERE k.TABLE_SCHEMA='nexus' AND k.CONSTRAINT_NAME='PRIMARY' AND t.TABLE_TYPE='BASE TABLE'
+                              AND t.ENGINE='InnoDB' ORDER BY k.TABLE_NAME,k.ORDINAL_POSITION""")
+                        for table, column in cur.fetchall():
+                            keys.setdefault(table, []).append(column)
+                        rows = {}
+                        for table, columns in keys.items():
+                            cur.execute(f"SELECT {','.join('`%s`' % c for c in columns)} FROM `{table}`")
+                            rows[table] = cur.fetchall()
+                        probe.rollback()
+                        cur.execute("SET SESSION innodb_lock_wait_timeout=1")
                     holder = subprocess.Popen([str(shim), "--no-defaults", "--socket=" + str(sock), "--batch",
                                                "--unbuffered", "--skip-column-names", "nexus"], stdin=subprocess.PIPE,
                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                    holder.stdin.write(f"START TRANSACTION; SELECT COUNT(*) FROM (SELECT * FROM {view} FOR UPDATE) x; SELECT 'held';\n")
+                    holder.stdin.write(f"START TRANSACTION; {statement}; SELECT 'held';\n")
                     holder.stdin.flush()
                     while holder.stdout.readline().strip() != "held":
                         assert holder.poll() is None, holder.stderr.read()
-                    blocked = set()
-                    for table in tables:
-                        probe = subprocess.run([str(shim), "--no-defaults", "--socket=" + str(sock), "--batch", "nexus",
-                                                "-e", f"SET SESSION innodb_lock_wait_timeout=1; SELECT COUNT(*) FROM `{table}` FOR UPDATE NOWAIT"],
-                                               capture_output=True, text=True)
-                        if probe.returncode:
-                            blocked.add(table)
-                    holder.stdin.write("ROLLBACK;\n")
-                    holder.stdin.close()
-                    holder.wait(timeout=30)
-                    return blocked
+                    blocked, probed = set(), 0
+                    try:
+                        with probe.cursor() as cur:
+                            for table, columns in keys.items():
+                                where = " AND ".join("`%s`<=>%%s" % c for c in columns)
+                                for key in rows[table]:
+                                    probed += 1
+                                    try:
+                                        cur.execute(f"SELECT 1 FROM `{table}` WHERE {where} FOR UPDATE", key)
+                                        cur.fetchall()
+                                    except pymysql.err.OperationalError as err:
+                                        if err.args[0] != 1205:
+                                            raise
+                                        blocked.add((table,) + tuple(key))
+                                    finally:
+                                        probe.rollback()
+                    finally:
+                        holder.stdin.write("ROLLBACK;\n")
+                        holder.stdin.close()
+                        holder.wait(timeout=30)
+                        probe.close()
+                    return blocked, probed
 
                 store = OwnerStore(str(sock))
                 text = "fixture terms"
@@ -195,11 +222,19 @@ def run(prefix):
                     g = ob.invoke(dict(grok_card), owner_session="owner-a")
                     gcid = g.get("connection_id")
                     rows = same("3. Grok bound")
-                    locks = {v: lock_profile(v) for v in ("owner_console_thread_members_0087", "owner_console_thread_members")}
-                    print(f"EVIDENCE lock profile (tables a FOR UPDATE read of the view blocks for a second session): "
-                          f"old={sorted(locks['owner_console_thread_members_0087'])} lean={sorted(locks['owner_console_thread_members'])}", flush=True)
+                    # Positive control: one deliberately locked row must be the only conflict the probe reports.
+                    grok_id = int(sql("USE nexus; SELECT id FROM provider WHERE provider_key='grok'"))
+                    control, probed = lock_profile("SELECT id FROM provider WHERE id=%d FOR UPDATE" % grok_id)
+                    print(f"EVIDENCE lock probe control: probed rows={probed} blocked={sorted(control)}", flush=True)
+                    check(control == {("provider", grok_id)}, "3. the row probe catches exactly one deliberately locked row",
+                          control)
+                    locks = {v: lock_profile(f"SELECT COUNT(*) FROM (SELECT * FROM {v} FOR UPDATE) x")[0]
+                             for v in ("owner_console_thread_members_0087", "owner_console_thread_members")}
+                    print(f"EVIDENCE lock profile (rows by primary key a second session cannot lock while a FOR UPDATE "
+                          f"read of the view is held): old={sorted(locks['owner_console_thread_members_0087'])} "
+                          f"lean={sorted(locks['owner_console_thread_members'])}", flush=True)
                     check(locks["owner_console_thread_members_0087"] == locks["owner_console_thread_members"],
-                          "3. a FOR UPDATE read of the lean view locks the same base tables as 0087",
+                          "3. a FOR UPDATE read of the lean view locks the same base-table rows as 0087",
                           locks["owner_console_thread_members_0087"] ^ locks["owner_console_thread_members"])
                     # A bridge row of a provider other than Grok and Codex (reviewer's counterexample): 0087 reports 1.
                     other = sql("USE nexus; SELECT id FROM provider WHERE provider_key NOT IN ('grok','codex') AND is_active=1 ORDER BY id LIMIT 1")
