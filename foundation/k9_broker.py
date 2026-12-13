@@ -291,14 +291,21 @@ def running_model(stored):
     return out
 
 
-# The owner's explicit confirmation that an xAI key is theirs and becomes their own Grok API worker (interface
-# 2001367 V2 point 2.1): a sentence of its own, apart from the K9 consent. The console thread with the lawyer gives
-# the final wording; this draft holds until then.
+# The owner's explicit confirmation that they may use an xAI key and that it becomes their own Grok API software
+# agent (interface 2001367 V2 point 2.1): a sentence of its own, apart from the K9 consent. Version 2 is the final
+# wording after the legal and the psychological review (13. 12. 2026); a new wording, for example one that mentions
+# disconnecting the key, needs a new review and a new version. Version 1 is kept for the approvals recorded under it
+# and is never offered again (identity_of accepts the current version only).
 IDENTITY_TEXTS = {
     'k9-xai-identita-1': ('sk', 'Potvrdzujem, že tento kľúč xAI patrí mne a Nexus z neho vytvorí samostatného '
                                 'pracovníka Grok API, ktorý patrí mne.'),
+    'k9-xai-identita-2': ('sk', 'Potvrdzujem, že tento kľúč xAI smiem používať (je môj alebo mi ho na to poskytla '
+                                'firma, za ktorú konám). Nexus z neho vytvorí softvérového agenta Grok API, ktorý bude '
+                                'konať len na môj pokyn a pod mojou správou. Kľúč nikomu inému nedávam k dispozícii. '
+                                'Volania s týmto kľúčom účtuje xAI na účet, ku ktorému kľúč patrí, a kľúč používam len '
+                                'v rozsahu, v akom ho smiem používať.'),
 }
-IDENTITY_CURRENT = 'k9-xai-identita-1'
+IDENTITY_CURRENT = 'k9-xai-identita-2'
 XAI = ('grok', 'xai_vault_api')
 # Refusals SIGNALled by the procedures of unit 0095 and their console codes (interface V2 point 1.7).
 SLOT_CODES = {'k9_slot_consent_required': 'consent_required', 'k9_slot_existing_binding': 'conflict',

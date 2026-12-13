@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_k9_readiness_report_db as base  # noqa: E402
 
 GROK, DEEPSEEK = 1001, 1002
+# SHA-256 of the reviewed final xAI identity sentence k9-xai-identita-2 (13. 12. 2026): a new wording is a new version
+# with a new review, never an edit of this one.
+IDENTITY_2_SHA256 = '381846419f51bc2d6ac6950d44389c6040248ce2883300db021fef446cd39fb2'
 
 
 def setUpModule():
@@ -229,6 +232,14 @@ class BrokerSlot(unittest.TestCase):
     def test_xai_needs_the_identity_confirmation_verify_never_binds(self):
         before = scalar('SELECT COUNT(*) FROM k9_account')
         rid = base.uid()
+        self.assertEqual((self.confirm['version'], self.confirm['lang'], self.confirm['sha256']),
+                         ('k9-xai-identita-2', 'sk', IDENTITY_2_SHA256))
+        # A confirmation of the earlier sentence (version 1) is stale and records nothing.
+        lang, first = base.broker.IDENTITY_TEXTS['k9-xai-identita-1']
+        stale = dict(version='k9-xai-identita-1', lang=lang, sha256=hashlib.sha256(first.encode()).hexdigest())
+        self.refused(lambda d: self.b.store(d), dict(action='store', provider='grok', access_method='xai_vault_api',
+                     label='QA', credential='qa-only-x', request_id=rid, **self.consent,
+                     identity_confirm=stale), 'identity_confirm_stale')
         self.refused(lambda d: self.b.store(d), dict(action='store', provider='grok', access_method='xai_vault_api',
                      label='QA', credential='qa-only-x', request_id=rid, **self.consent,
                      identity_confirm=dict(self.confirm, sha256='0' * 64)), 'identity_confirm_stale')
