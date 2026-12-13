@@ -1585,8 +1585,8 @@ const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filt
           assert.deepEqual([v[0].expected_generation,v[0].expected_model,'model' in v[0]],[4,'model-x',false]);
           assert.equal(await said(page),'Účet je pripojený.');assert.equal(errors.length,0);
           // After the last redraw the focus is on the first active control of the account's row (round 2, finding 4).
-          assert.deepEqual(await page.evaluate(()=>{const a=document.activeElement;return [a?.dataset?.act || null,a?.closest('li')?.dataset.account || null];}),
-            ['verify','acc-syntheticky-gemini']);
+          const focus=await page.evaluate(()=>{const a=document.activeElement;return [a?.dataset?.act || null,a?.closest('li')?.dataset.account || null,a?.tagName || null,a?.className || null];});
+          assert.deepEqual(focus.slice(0,2),['verify','acc-syntheticky-gemini'],'focus '+JSON.stringify(focus));
         }finally{await ctx.close();}
       },
       async xai(browser,mutate){

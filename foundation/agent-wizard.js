@@ -875,10 +875,10 @@ async function connectEnd(id,rid,generation,answer,host,mine,token){
     if(!live(mine) || !current(id,token)){void redrawShown();return;}
     const fresh=(s.accounts || []).find(other=>other.account_id===id);
     if(answer.body?.bound===true){
-      if(!s.accountsRead){keyFormRedraw(host);status(host,CONNECT_UNSURE,true);keepFocus(host,id);return;}
+      if(!s.accountsRead){busy.delete(id);keyFormRedraw(host);status(host,CONNECT_UNSURE,true);keepFocus(host,id);return;}
       // The place is K9's word only in its list, on the generation of this click.
-      if(!fresh || !bound(fresh) || fresh.generation!==generation){keyFormRedraw(host);status(host,k9Errors.conflict,true);keepFocus(host,id);return;}
-      if(needsModel(fresh)){keyFormRedraw(host);status(host,NO_MODEL,true);keepFocus(host,id);return;}
+      if(!fresh || !bound(fresh) || fresh.generation!==generation){busy.delete(id);keyFormRedraw(host);status(host,k9Errors.conflict,true);keepFocus(host,id);return;}
+      if(needsModel(fresh)){busy.delete(id);keyFormRedraw(host);status(host,NO_MODEL,true);keepFocus(host,id);return;}
       update(id,{state:'verifying',reason:null});keyFormRedraw(host);
       status(host,'Overujem spojenie…',false);keepFocus(host,id);
       try{await verify(id,fresh.generation,host,mine,modelOf(fresh));}
@@ -891,7 +891,8 @@ async function connectEnd(id,rid,generation,answer,host,mine,token){
       }
       return;
     }
-    keyFormRedraw(host);
+    // The row is drawn with the account free: the end is said, nothing of it runs any more.
+    busy.delete(id);keyFormRedraw(host);
     const words=answer.code==='consent_required' ? CONNECT_CONSENT : answer.uncertain ? CONNECT_UNSURE :
       answer.error || 'Úkon sa nepodaril. Skús to znova.';
     status(host,words,true);keepFocus(host,id);
