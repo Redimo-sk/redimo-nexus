@@ -1330,6 +1330,9 @@ class Broker:
                     released = self.call(cur, 'CALL k9_api_slot_release(%s,%s,%s)',
                                          (account, row['generation'], active['connection_id'] if active else None))
                     wire.require(released is not None and int(released.get('released') or 0) == 1, 'conflict')
+                # The owner's chat consent of the account ends with it (contract 2001341 point 8.3), also when a
+                # removal is retried after its release.
+                self.call(cur, 'CALL k9_chat_consent_revoke(%s,%s,@k9_chat_revision)', (account, 'remove'))
             self.stop(row)
             self.release(account=account)
             self.vault.remove(row['secret_ref'])

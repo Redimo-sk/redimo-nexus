@@ -4,6 +4,6 @@
   "kind": "expand",
   "sha256": "FILLED-BY-INTEGRATOR",
   "rerunnable": true,
-  "rollback": "Forward-only expand. Restore the previous application: its K9 client and broker send and accept work without a chat selection and never call k9_chat_work_gate or k9_chat_work_admit. Nothing is removed (No-Delete): the table k9_chat_target with its rows, the functions k9_chat_wording_current, k9_chat_consent_revision, k9_chat_consent_held and k9_chat_work_gate, the procedure k9_chat_work_admit and their EXECUTE grants to nexus_k9 stay unused.",
+  "rollback": "Forward-only expand. Restore the previous application: its K9 client and broker send and accept work without a chat selection and never call k9_chat_work_gate, k9_chat_work_admit or k9_chat_consent_revoke, and its console never calls k9_chat_consent_write. Nothing is removed (No-Delete): the table k9_chat_target with its rows, the consent revisions written by k9_chat_consent_write and k9_chat_consent_revoke, the functions k9_chat_wording_current, k9_chat_consent_revision, k9_chat_consent_held, k9_chat_work_gate and k9_chat_consent_purpose_needed, the procedures k9_chat_work_admit, k9_chat_consent_write and k9_chat_consent_revoke, the views owner_api_chat_consent_state and owner_api_chat_wording_current and their grants stay unused.",
   "allow": []
 }
