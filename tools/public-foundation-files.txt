@@ -306,6 +306,7 @@ nexus-pripojit
 nexus-speech-worker
 nexus.py
 nexus_backup.py
+nexus_k9_adapters.py
 nexus_mcp.py
 nexus_migrate.py
 nexus_upgrade.py

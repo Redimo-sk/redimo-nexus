@@ -55,6 +55,7 @@ import fcntl
 import fnmatch
 import hashlib
 import http.client
+import importlib.util
 import io
 import json
 import os
@@ -89,6 +90,13 @@ DB_CLIENTS = ("redimo-nexus-k9-console.socket", "redimo-nexus-k9-readers.socket"
 CLIENT_WAIT = 60.0  # seconds a restarted client has to become active; longer is a failed check
 # A runtime mask in /run/systemd/system does not override a unit file in /etc (9. 12. 2026): masks go here.
 UNIT_MASKS = "/run/systemd/system.control"
+# K9 adapters (2001539): the executables K9 runs, kept equal to the adapters of the running release. The module
+# nexus_k9_adapters.py next to this tool does the atomic work; the suspended methods (K9 list 0d6431ca, 15. 12. 2026)
+# keep their files untouched and are reported. Kimi is active. A node without the directory has no K9 installation:
+# install-k9.sh creates it, this tool only keeps it in step.
+K9_ADAPTERS = "/etc/redimo-nexus/k9-adapters"
+K9_ADAPTER_PREFIX = "k9-adapter-"
+K9_SUSPENDED = ("anthropic_vault_api", "openai_vault_api", "xai_vault_api")
 JOURNAL_VERSION = 2  # journals without it were written by an earlier version (their phase is not moved on a restore)
 K9 = "redimo-nexus-k9.service"
 # What a legacy completion needs, attested and measured again (the K9 grant itself is not probed: its renewal has
@@ -356,6 +364,7 @@ class Node:
         self.vault_wait = getattr(args, "vault_wait", 60.0)
         self.client_wait = getattr(args, "client_wait", CLIENT_WAIT)
         self.unit_masks = Path(getattr(args, "unit_masks", UNIT_MASKS))
+        self.k9_target = Path(getattr(args, "k9_adapters", K9_ADAPTERS))
 
     # releases -------------------------------------------------------
     def current(self):
@@ -521,6 +530,37 @@ class Node:
         report.step("db_clients_start", {"started": started, "active_at": now(), "not_active": late})
         require(not late, "database clients outside the release not active within %d s: %s"
                 % (self.client_wait, ", ".join(late)), Failed)
+
+    # K9 adapters (2001539) -----------------------------------------------
+    def k9_adapters(self, report, rev, verify_only=False):
+        """Before the services of release rev start: /etc/redimo-nexus/k9-adapters gets exactly the adapters of rev
+        (physical release directory, its approved manifest digest), then a read-only check. With verify_only (after
+        the health check) only the check. A failure is Failed: the caller returns to the previous release, which
+        reconciles the whole previous set again. Suspended and unmanaged files stay where they are (warnings)."""
+        release = (self.base / "releases" / rev).resolve(strict=True)
+        names = [n for n in parse_sums((release / "SHA256SUMS").read_bytes()) if n.startswith(K9_ADAPTER_PREFIX)]
+        step = "k9_adapters_verify" if verify_only else "k9_adapters"
+        if not names or not self.k9_target.is_dir():
+            reason = "no K9 adapters in this release" if not names else "no K9 adapter directory (K9 not installed)"
+            report.doc.setdefault("k9_adapters_skipped", []).append({"release": rev, "check": step, "reason": reason})
+            return None  # no step: the receipt names the skip
+        module = k9_module()
+        try:
+            if verify_only:
+                out = module.reconcile(str(release), rev, suspended=K9_SUSPENDED, target=self.k9_target,
+                                       verify_only=True)
+            else:
+                out = module.reconcile(str(release), rev, suspended=K9_SUSPENDED, target=self.k9_target)
+                checked = module.reconcile(str(release), rev, suspended=K9_SUSPENDED, target=self.k9_target,
+                                           verify_only=True)
+                require(checked["verified"] == out["verified"] and not checked["changed"],
+                        "K9 adapters of %s changed after their installation" % rev[:12], Failed)
+        except module.AdapterError as exc:
+            raise Failed("K9 adapters of %s: %s (replaced before the error: %s)"
+                         % (rev[:12], exc, ", ".join(exc.changed) or "none")) from None
+        report.doc["k9_adapters"] = out
+        report.step(step, out)
+        return out
 
     def vault_request(self, route):
         """(HTTP status, JSON object) of one unauthenticated GET on the vault socket."""
@@ -776,13 +816,27 @@ def locked(path):
 
 # ---------------------------------------------------------------- modes
 
+def k9_module():
+    """nexus_k9_adapters.py from the directory of this tool (the verified release it runs from), never from
+    sys.path, without writing bytecode into the release."""
+    path = Path(__file__).resolve().with_name("nexus_k9_adapters.py")
+    require(path.is_file(), "this release of the upgrade tool carries no nexus_k9_adapters.py", Failed)
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("nexus_k9_adapters", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def switch_and_verify(node, report, target, services):
+    node.k9_adapters(report, target)  # before its services restart; a return reconciles the previous set
     node.point(target)
     report.step("switch", target)
     node.restart(services)
     report.step("restart", services)
     report.doc["health"] = node.health(target, services)
     report.step("health", target)
+    node.k9_adapters(report, target, verify_only=True)
 
 
 def back_to(node, report, prev, services):
@@ -1065,6 +1119,9 @@ def apply_db(node, report, prev, new, files, cls, fenced):
             git_quiesce(node)
         node.stop(services)
         report.step("stop", services)
+        # the services are stopped: the adapters of the new release, before the database is touched (a refusal
+        # here restores nothing; the return reconciles the previous set)
+        node.k9_adapters(report, new)
         if "git_units" in pending:
             git_install(node, new, "prepare", node.git_proof)
             require(all(git_unit_info(installed_path(node.system_root, n)) == digest(files[n]) for n in GIT_UNITS),
@@ -1118,6 +1175,7 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         node.resume_clients(report, pending)
         report.doc["health"] = node.health(new, services)
         report.step("health", new)
+        node.k9_adapters(report, new, verify_only=True)
     except (Failed, Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         report.step("failed", str(exc))
         ok = return_to(node, report, pending)
@@ -1192,6 +1250,7 @@ def return_to(node, report, pending):
             # stays with its locks (nexus_migrate.py unfence --owner)
             report.step("unfence", node.runner(pending["new"], "unfence", "--accounts",
                                                json.dumps(pending.get("fence_accounts") or []), *owner_args(pending)))
+        node.k9_adapters(report, pending["prev"])  # the whole previous set, also when nothing was replaced
         node.point(pending["prev"])
         report.step("switch", pending["prev"])
         if "git_units" in pending:
@@ -1202,6 +1261,7 @@ def return_to(node, report, pending):
         node.resume_clients(report, pending)  # a client that does not come back fails the return (no retry)
         report.doc["health"] = node.health(pending["prev"], pending["services"])
         report.step("health", pending["prev"])
+        node.k9_adapters(report, pending["prev"], verify_only=True)
         if "git_units" in pending:
             report.doc["git_panel"] = git_panel_confirm(node, pending["git_units"])
             report.step("git_panel", report.doc["git_panel"])
@@ -1413,6 +1473,7 @@ def legacy_recover(node, report, args, pending, journal_bytes):
         outcome, receipt = legacy_completion(legacy_inputs(node, args, pending, journal_bytes))
         kept = keep_journal(node, journal_bytes)
         if outcome == "completed":
+            node.k9_adapters(report, pending["prev"])  # the earlier tool never managed the adapters
             report.doc["legacy_completion"] = dict(receipt, journal_kept=kept.name)
             report.step("complete", receipt["restore_receipt_sha256"])
             atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
@@ -1662,6 +1723,7 @@ def main(argv=None):
     parser.add_argument("--vault-wait", type=float, default=60.0, help=argparse.SUPPRESS)
     parser.add_argument("--client-wait", type=float, default=CLIENT_WAIT, help=argparse.SUPPRESS)
     parser.add_argument("--unit-masks", default=UNIT_MASKS, help=argparse.SUPPRESS)
+    parser.add_argument("--k9-adapters", default=K9_ADAPTERS, help=argparse.SUPPRESS)
     parser.add_argument("--attest-legacy", action="store_true",
                         help="recover, journal of an earlier version: print an attestation (read only)")
     parser.add_argument("--attestation", type=Path, help="recover: the attestation file to complete with")
