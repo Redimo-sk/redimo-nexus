@@ -96,19 +96,52 @@ def _codex_environment(profile: Path) -> dict[str, str]:
 
 
 def _codex_reply(output: bytes) -> str:
-    """The last completed agent message of one finished text-only turn; anything else is invalid."""
-    answer, completed = None, False
+    """Return the last distinct completion of one finished text-only turn."""
+    answer, started, completed = None, False, False
+    completed_messages = {}
     for line in output.splitlines():
         event = json.loads(line)
-        item = event.get("item") or {}
+        if not isinstance(event, dict) or completed:
+            raise ValueError()
+        kind = event.get("type")
+        if kind == "turn.started":
+            if started:
+                raise ValueError()
+            started = True
+        elif kind == "thread.started":
+            if started:
+                raise ValueError()
+        elif not started:
+            raise ValueError()
+        item = event.get("item", {})
+        if not isinstance(item, dict):
+            raise ValueError()
         if event.get("type") in ("turn.failed", "error"):
             raise ValueError()
+        # A diagnostic item is not a failed turn. It never supplies answer text.
+        if item.get("type") == "error":
+            if kind not in {"item.started", "item.updated", "item.completed"}:
+                raise ValueError()
+            continue
         if item and item.get("type") not in {"agent_message", "reasoning"}:
             raise ValueError()
         if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-            if not isinstance(item.get("text"), str):
+            text, item_id = item.get("text"), item.get("id")
+            if not isinstance(text, str):
                 raise ValueError()
-            answer = item["text"]
+            if item_id is None:
+                # A legacy single result has no ID; it cannot be correlated with another result.
+                if "id" in item or completed_messages:
+                    raise ValueError()
+            elif not isinstance(item_id, str) or not item_id.strip() or None in completed_messages:
+                raise ValueError()
+            # Repeated completion events must not move an older answer to the end.
+            if item_id in completed_messages:
+                if completed_messages[item_id] != text:
+                    raise ValueError()
+                continue
+            completed_messages[item_id] = text
+            answer = text
         if event.get("type") == "turn.completed":
             completed = True
     if not completed or answer is None or not answer.strip() or len(answer) > 16000:
