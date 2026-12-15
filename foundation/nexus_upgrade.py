@@ -52,6 +52,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import fnmatch
 import hashlib
 import http.client
 import io
@@ -76,8 +77,18 @@ MAIN = "redimo-nexus.service"
 KEEP_RUNNING = frozenset({"redimo-nexus-cockpit.service"})
 VAULT = "redimo-nexus-vault.service"
 VAULT_SOCKET = "/run/redimo-nexus-vault/bao.sock"
-# Run outside the release; never stopped, started or restarted by this tool (journals of earlier versions list them).
-OUTSIDE = frozenset({VAULT})
+GATEWAY = "redimo-nexus-brana-boti.service"  # installed outside the release by install_grokbot.py
+BRIDGE = "redimo-nexus-most.service"  # likewise; a client of the database (pymysql), the gateway requires it
+# Run outside the release; never restarted with the release services (journals of earlier versions list them).
+OUTSIDE = frozenset({VAULT, GATEWAY, BRIDGE})
+# Clients of the database outside the release services (2001087, 2000907). A class 1 switch leaves them alone. Around
+# a database step (classes 2 and 3, every return to the previous release) they are recorded, masked, stopped (sockets
+# and timers first, the gateway before the bridge), and afterwards only those that ran before start again.
+DB_CLIENTS = ("redimo-nexus-k9-console.socket", "redimo-nexus-k9-readers.socket",
+              "redimo-nexus-k9-lease-files.socket", "redimo-nexus-k9-worker@*.socket", GATEWAY, BRIDGE)
+CLIENT_WAIT = 60.0  # seconds a restarted client has to become active; longer is a failed check
+# A runtime mask in /run/systemd/system does not override a unit file in /etc (9. 12. 2026): masks go here.
+UNIT_MASKS = "/run/systemd/system.control"
 JOURNAL_VERSION = 2  # journals without it were written by an earlier version (their phase is not moved on a restore)
 K9 = "redimo-nexus-k9.service"
 # What a legacy completion needs, attested and measured again (the K9 grant itself is not probed: its renewal has
@@ -343,6 +354,8 @@ class Node:
         self.backups = args.backups
         self.vault_socket = getattr(args, "vault_socket", VAULT_SOCKET)
         self.vault_wait = getattr(args, "vault_wait", 60.0)
+        self.client_wait = getattr(args, "client_wait", CLIENT_WAIT)
+        self.unit_masks = Path(getattr(args, "unit_masks", UNIT_MASKS))
 
     # releases -------------------------------------------------------
     def current(self):
@@ -435,6 +448,79 @@ class Node:
             self.vault_gate()
         for group in groups:
             self.call("start", group)
+
+    # clients of the database outside the release (2001087, 2000907) --
+    def db_clients(self):
+        """The loaded units DB_CLIENTS names, in stop order: [{"unit", "active", "enabled"}]."""
+        _, out = self.systemctl("list-units", "--all", "--plain", "--no-legend", "--no-pager", *DB_CLIENTS,
+                                check=False)
+        rank = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 2 or parts[1] == "not-found":
+                continue
+            hits = [i for i, pattern in enumerate(DB_CLIENTS) if fnmatch.fnmatchcase(parts[0], pattern)]
+            if hits:
+                rank[parts[0]] = hits[0]
+        return [{"unit": n, "active": self.active(n),
+                 "enabled": self.systemctl("is-enabled", "--quiet", n, check=False)[0] == 0}
+                for n in sorted(rank, key=lambda n: (rank[n], n))]
+
+    def quiesce_clients(self, report, pending):
+        """Before a database step: the clients are recorded once per journal (what ran before the first step
+        counts), masked so that no Restart=, socket or timer starts them, stopped and checked inactive."""
+        if "db_clients" not in pending:
+            pending["db_clients"] = self.db_clients()
+            pending.setdefault("db_client_masks", [])
+            write_journal(self, pending)
+        units = [c["unit"] for c in pending["db_clients"]]
+        if not units:
+            return  # none loaded: nothing to stop and no step in the report
+        fresh = [n for n in units if n not in pending["db_client_masks"] and not (self.unit_masks / n).is_symlink()]
+        if fresh:
+            pending["db_client_masks"] = pending["db_client_masks"] + fresh  # durable before the masks exist
+            write_journal(self, pending)
+            self.unit_masks.mkdir(parents=True, exist_ok=True)
+            for n in fresh:
+                (self.unit_masks / n).symlink_to("/dev/null")
+            self.systemctl("daemon-reload")
+        stopped = []
+        for n in units:
+            self.systemctl("stop", n, check=False)
+            stopped.append({"unit": n, "at": now()})
+        running = [n for n in units if self.active(n)]
+        report.step("db_clients_stop", {"stopped": stopped, "masked": pending["db_client_masks"]})
+        require(not running, "database clients outside the release still active: " + ", ".join(running), Failed)
+
+    def resume_clients(self, report, pending):
+        """After the database step: this journal's masks go, and only the clients that ran before start again;
+        each has client_wait seconds to become active, else the check fails and names it."""
+        if not pending.get("db_clients"):
+            return
+        masks = pending.get("db_client_masks") or []
+        if masks:
+            for n in masks:
+                path = self.unit_masks / n
+                if path.is_symlink() and os.readlink(path) == "/dev/null":
+                    path.unlink()
+            pending["db_client_masks"] = []
+            write_journal(self, pending)
+            self.systemctl("daemon-reload")
+        ran = [c["unit"] for c in pending.get("db_clients") or [] if c["active"]]
+        started = []
+        for n in reversed(ran):  # the bridge before the gateway, the services before their sockets
+            self.systemctl("start", "--no-block", n, check=False)
+            started.append({"unit": n, "at": now()})
+        deadline = time.monotonic() + self.client_wait
+        late = list(ran)
+        while late:
+            late = [n for n in late if not self.active(n)]
+            if not late or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        report.step("db_clients_start", {"started": started, "active_at": now(), "not_active": late})
+        require(not late, "database clients outside the release not active within %d s: %s"
+                % (self.client_wait, ", ".join(late)), Failed)
 
     def vault_request(self, route):
         """(HTTP status, JSON object) of one unauthenticated GET on the vault socket."""
@@ -974,6 +1060,7 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         pending["git_units"] = report.doc["git_units"] = snap
     write_journal(node, pending)
     try:
+        node.quiesce_clients(report, pending)
         if "git_units" in pending:
             git_quiesce(node)
         node.stop(services)
@@ -1028,6 +1115,7 @@ def apply_db(node, report, prev, new, files, cls, fenced):
             report.step("git_activate")
         node.start(services)
         report.step("start", services)
+        node.resume_clients(report, pending)
         report.doc["health"] = node.health(new, services)
         report.step("health", new)
     except (Failed, Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -1052,6 +1140,7 @@ def return_to(node, report, pending):
     The tools come from pending["new"], the release the journal was written for. True when prev passed health."""
     try:
         tools_gate(node, pending)
+        node.quiesce_clients(report, pending)
         if "git_units" in pending:
             git_quiesce(node)
         node.stop(pending["services"])
@@ -1110,6 +1199,7 @@ def return_to(node, report, pending):
             report.step("git_restore_socket")
         node.start(pending["services"])
         report.step("start", pending["services"])
+        node.resume_clients(report, pending)  # a client that does not come back fails the return (no retry)
         report.doc["health"] = node.health(pending["prev"], pending["services"])
         report.step("health", pending["prev"])
         if "git_units" in pending:
@@ -1570,6 +1660,8 @@ def main(argv=None):
     parser.add_argument("--backups", default="/var/backups/redimo-nexus", help="backup root of nexus_backup.py")
     parser.add_argument("--vault-socket", default=VAULT_SOCKET, help="OpenBao socket (seal status and mounts only)")
     parser.add_argument("--vault-wait", type=float, default=60.0, help=argparse.SUPPRESS)
+    parser.add_argument("--client-wait", type=float, default=CLIENT_WAIT, help=argparse.SUPPRESS)
+    parser.add_argument("--unit-masks", default=UNIT_MASKS, help=argparse.SUPPRESS)
     parser.add_argument("--attest-legacy", action="store_true",
                         help="recover, journal of an earlier version: print an attestation (read only)")
     parser.add_argument("--attestation", type=Path, help="recover: the attestation file to complete with")

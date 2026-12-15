@@ -15,8 +15,14 @@ for the Nexus service and for the database service.
       "nexus/" on /v1/sys/internal/ui/mounts on DIR/bao.sock; /v1/sys/health answers 503 sealed, 429 while
       DIR/vault.standby exists, else 200; show -p InvocationID names the running process; the K9 broker
       (redimo-nexus-k9.service) does not start without a running unsealed vault or while DIR/k9.fail exists (its
-      ExecStartPre needs the vault socket); any other unit is a process that only waits
+      ExecStartPre needs the vault socket); any other unit is a process that only waits.
+      Clients of the database outside the release (tools/test-nexus-upgrade-db-clients.sh): list-units takes unit
+      patterns and --all (loaded = a pid file or DIR/units/NAME); is-enabled answers DIR/NAME.enabled; daemon-reload
+      succeeds; a unit with a link in DIR/masks does not start; DIR/NAME.nostart holds how many starts leave no
+      process; while DIR/poke exists every call first starts the units it lists and the services of running K9
+      sockets (Restart=, a timer, a client on the socket). Every call and every such start is logged to DIR/ctl.log.
 """
+import fnmatch
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
@@ -32,6 +38,8 @@ DB_UNIT = "mariadb.service"
 MAIN = "redimo-nexus.service"
 VAULT = "redimo-nexus-vault.service"
 K9 = "redimo-nexus-k9.service"
+ACTIVATES = {"redimo-nexus-k9-console.socket": K9, "redimo-nexus-k9-readers.socket": K9,
+             "redimo-nexus-k9-lease-files.socket": "redimo-nexus-k9-lease-files.service"}
 
 
 def gate_open(release, directory):
@@ -131,9 +139,44 @@ def stop(pidfile):
     os.kill(pid, signal.SIGKILL)
 
 
+def log(directory, *parts):
+    with open(directory / "ctl.log", "a") as f:
+        f.write(" ".join(str(p) for p in parts) + "\n")
+
+
+def masked(directory, name):
+    return (directory / "masks" / name).is_symlink()
+
+
+def poke(directory, base, port):
+    """Something outside the tool starts units: the list in DIR/poke and the services of running sockets."""
+    listed = directory / "poke"
+    if not listed.exists():
+        return
+    targets = listed.read_text().split()
+    for sock, service in ACTIVATES.items():
+        if alive(directory / (sock + ".pid")):
+            targets.append(service)
+    for p in sorted(directory.glob("redimo-nexus-k9-worker@*.socket.pid")):
+        if alive(p):
+            targets.append(p.name[:-len(".socket.pid")] + ".service")
+    for name in targets:
+        pidfile = directory / (name + ".pid")
+        if alive(pidfile):
+            continue
+        if masked(directory, name):
+            log(directory, "poke", name, "masked")
+            continue
+        log(directory, "poke", name, "started" if start(directory, base, port, name, pidfile) == 0 else "failed")
+
+
 def start(directory, base, port, name, pidfile):
     if alive(pidfile):
         return 0
+    nostart = directory / (name + ".nostart")
+    if nostart.exists() and int(nostart.read_text() or 0) > 0:
+        nostart.write_text(str(int(nostart.read_text()) - 1))
+        return 0  # systemctl start returns, the process is gone at once
     if name == DB_UNIT:
         db = json.loads((directory / "db.json").read_text())
         proc = subprocess.Popen(["mariadbd", "--no-defaults", "--user=mysql", "--datadir=" + db["datadir"],
@@ -177,10 +220,28 @@ def ctl(directory, base, port, args):
     directory = Path(directory)
     verb = args[0] if args else ""
     names = [a for a in args[1:] if not a.startswith("-")]
+    poke(directory, base, port)
+    rc = ctl_verb(directory, base, port, args, verb, names)
+    log(directory, "ctl", verb, *names, "rc=%s" % rc)
+    return rc
+
+
+def ctl_verb(directory, base, port, args, verb, names):
+    if verb == "daemon-reload":
+        return 0
+    if verb == "is-enabled":
+        return 0 if names and (directory / (names[0] + ".enabled")).exists() else 1
     if verb == "list-units":
-        for p in sorted(directory.glob("redimo-nexus*.service.pid")):
-            if alive(p):
-                print(p.name[:-4], "loaded active running fixture")
+        patterns = names or ["redimo-nexus*.service"]
+        units = {p.name[:-4] for p in directory.glob("*.pid")}
+        if "--all" in args:
+            units |= {p.name for p in (directory / "units").glob("*")} if (directory / "units").is_dir() else set()
+        for name in sorted(units):
+            if not any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+                continue
+            running = alive(directory / (name + ".pid"))
+            if running or "--all" in args:
+                print(name, "loaded", "active running" if running else "inactive dead", "fixture")
         return 0
     if verb == "show":
         if "InvocationID" in args:
@@ -200,6 +261,8 @@ def ctl(directory, base, port, args):
             rc = rc or (0 if alive(pidfile) else 3)
         elif verb == "stop":
             stop(pidfile)
+        elif verb in ("start", "restart") and masked(directory, name):
+            rc = 1
         elif verb == "start":
             rc = start(directory, base, port, name, pidfile) or rc
         elif verb == "restart":
