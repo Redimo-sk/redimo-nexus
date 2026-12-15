@@ -468,9 +468,16 @@ class Broker:
     # sha256 of the k9-methods.json the model lists came from (confirmed_source_of), computed on first use.
     source = None
 
-    def __init__(self, db, vault, table=None, run=None, adapters=None):
+    # The xAI switch: off unless the unit gives --xai-issue (see __init__), also for a broker made without __init__.
+    xai_issue = False
+
+    def __init__(self, db, vault, table=None, run=None, adapters=None, xai_issue=False):
         self.db = db
         self.vault = vault
+        # The xAI switch (k9_xai_slot_approve, k9_xai_slot_issue) is off unless the unit gives --xai-issue. Off, no
+        # xAI identity approval is recorded and no xAI place is issued or bound (conditions N2 and N3 of the R7 of
+        # unit 0095 v2): a store or rotate keeps the key saved without a binding, connect is unsupported_method.
+        self.xai_issue = xai_issue is True
         self.methods = wire.methods() if table is None else table
         self.run_dir = Path(run or wire.RUN)
         # The adapters the workers run (k9_runtime.Worker.adapter): the console takes no key for a vault method whose
@@ -704,14 +711,15 @@ class Broker:
     def bind_slot(self, cur, account, generation, provider, method, consent_rid, approval_rid=None, keep=True):
         """The dedicated K9 place of a saved key (contract 2001357, unit 0095) in the caller's transaction under the
         fence. The broker proposes the readiness connection (uuid4); the procedures' answer counts. For
-        grok/xai_vault_api the target is issued first and only on the owner's identity approval (approval_rid).
+        grok/xai_vault_api the target is issued first and only on the owner's identity approval (approval_rid) with
+        the xAI switch on (--xai-issue).
         keep=True (store, rotate): a k9_slot_* refusal undoes this step only (savepoint) and the key stays saved
         without a binding, its code goes to the journal. keep=False (connect): the refusal ends the transaction with
         its code. An unbound answer without a refusal (issued=0 or bound=0: an unavailable target) is the refusal
         conflict and takes the same way back (R7 of unit 0095 v2, R2-6): a procedure may have written before it
         answered, and connect never records a request that bound nothing. readiness_personal_transition is never
         called. Returns the bound connection id or None."""
-        if (provider, method) == XAI and approval_rid is None:
+        if (provider, method) == XAI and (approval_rid is None or not self.xai_issue):
             return None
         proposed = str(uuid.uuid4())
         cur.execute('SAVEPOINT k9_slot')
@@ -810,6 +818,10 @@ class Broker:
             wire.require(not row['connection_id'], 'conflict')
             xai = (row['provider'], row['access_method']) == XAI
             wire.require(xai or 'identity_confirm' not in data)
+            # With the xAI switch off connect binds nothing and records nothing, before the identity confirmation is
+            # asked: unsupported_method as the adapter guard answers for a suspended method (the console turns a code
+            # outside its table into vault_unavailable, which would mislead the owner).
+            wire.require(not xai or self.xai_issue, 'unsupported_method')
             identity = identity_of(data, required=True) if xai else None
             consent_rid = self.written(cur, row)
             self.begin(cur, rid, 'connect', fp, account)
@@ -1010,6 +1022,8 @@ class Broker:
         consent = consent_of(data, key)
         wire.require((provider, method) == XAI or 'identity_confirm' not in data)
         identity = identity_of(data, key) if (provider, method) == XAI else None
+        if not self.xai_issue:
+            identity = None  # checked above; with the xAI switch off it records no approval and binds nothing
         wire.require(label_ok(data['label'], key), 'label_invalid')
         model = model_of(data.get('model'), key)
         wire.require(model is None or catalog_of(spec)['state'] == 'missing' or model in listed_ids(spec),
@@ -1096,6 +1110,8 @@ class Broker:
                 xai = (row['provider'], row['access_method']) == XAI
                 wire.require(xai or 'identity_confirm' not in data)
                 identity = identity_of(data, key) if xai else None
+                if not self.xai_issue:
+                    identity = None  # checked above; with the xAI switch off no approval, no binding
                 wire.require(row['generation'] == expected, 'conflict')
                 wire.require(row['state'] != 'verifying', 'busy')
                 # Preliminary comparison of the model (contract K3 point 7 step 4), before the request and consent
@@ -2258,6 +2274,10 @@ def main(argv=None):
     # K9 alive runs unless this flag is given. The unit never gives it; the K9 integration does, for the scenarios
     # that count every reader token, lease and provider call exactly.
     parser.add_argument('--no-alive', action='store_true')
+    # The xAI place is issued only with this flag. The unit does not give it until the fix of conditions N2 and N3
+    # of the R7 of unit 0095 v2 (ownership of a binding across generations, release of an issued target that was
+    # never bound) is in the release.
+    parser.add_argument('--xai-issue', action='store_true')
     args = parser.parse_args(argv)
     directory = os.environ.get('CREDENTIALS_DIRECTORY')
     found = credential(directory) if directory else None
@@ -2265,7 +2285,7 @@ def main(argv=None):
         print('k9-broker: credential %s is missing or invalid' % wire.CREDENTIAL, file=sys.stderr)
         return 78
     vault = k9_vault.Vault(*found)
-    broker = Broker(Database(args.mariadb_socket), vault)
+    broker = Broker(Database(args.mariadb_socket), vault, xai_issue=args.xai_issue)
     sockets = wire.activated(('console', 'readers'))
     console_uid = wire.uid_of(wire.CONSOLE)
     broker.recover()
