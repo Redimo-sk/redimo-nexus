@@ -80,7 +80,14 @@ for line in sys.stdin:
             note("reply", answer_of(901))
         if mode == "huge":
             out({"jsonrpc": "2.0", "method": "session/update", "params": {"pad": "x" * (1 << 20)}})
-        if mode != "empty":
+        if mode in ("mixed", "foreign_only"):
+            chunk("another-session", "unrelated")
+            chunk(None, "no session")
+            out({"jsonrpc": "2.0", "method": "session/update",
+                 "params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                       "content": {"type": "text", "text": "missing"}}}})
+            out({"jsonrpc": "2.0", "id": rid - 1, "result": {"stopReason": "cancelled"}})
+        if mode not in ("empty", "foreign_only"):
             chunk(sid, "Hello ")
             chunk(sid, "world")
         out({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled" if mode == "cancel" else "end_turn",
@@ -212,6 +219,12 @@ class GrokAcpTest(unittest.TestCase):
         time.sleep(0.2)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
+
+    def test_only_the_prompt_session_can_contribute(self):
+        self.assertEqual(self.ask(mode="mixed"), "Hello world")
+        self.assertEqual(self.ask(mode="mixed"), "Hello world")
+        with self.assertRaisesRegex(ProviderFailure, "provider_invalid_output"):
+            self.ask(mode="foreign_only")
 
     def test_bad_turns_fail_with_fixed_codes(self):
         for mode, code in (("cancel", "provider_invalid_output"), ("empty", "provider_invalid_output"),

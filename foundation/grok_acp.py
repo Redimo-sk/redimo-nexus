@@ -144,14 +144,21 @@ class _Agent:
             self.send({"jsonrpc": "2.0", "id": rid,
                        "error": {"code": -32601, "message": "method not available"}})
 
-    def _update(self, message):
-        update = (message.get("params") or {}).get("update") or {}
+    def _update(self, message, session):
+        # A session/update notification has no request id. Only the exact
+        # active prompt's session may contribute text or tool events.
+        params = message.get("params")
+        if not isinstance(params, dict) or params.get("sessionId") != session:
+            return
+        update = params.get("update")
+        if not isinstance(update, dict):
+            raise AcpFailure("provider_invalid_output")
         kind = update.get("sessionUpdate")
         if kind in TOOL_UPDATES:
             self.tool_seen = True
         elif kind == "agent_message_chunk" and self.collect:
             content = update.get("content") or {}
-            if content.get("type") == "text" and isinstance(content.get("text"), str):
+            if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
                 self.chunks.append(content["text"])
                 if sum(map(len, self.chunks)) > 4 * ANSWER_LIMIT:
                     raise AcpFailure("provider_output_too_large")
@@ -167,9 +174,9 @@ class _Agent:
                 continue
             if "method" in message and "id" in message:
                 self._agent_request(message)
-            elif message.get("method") == "session/update":
-                self._update(message)
-            elif message.get("id") == number and "method" not in message:
+            elif message.get("method") == "session/update" and method == "session/prompt":
+                self._update(message, params["sessionId"])
+            elif type(message.get("id")) is int and message["id"] == number and "method" not in message:
                 return message
             # other notifications (_x.ai/..., session setup phases) carry nothing for the answer
 
