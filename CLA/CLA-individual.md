@@ -123,8 +123,9 @@ title, non-infringement, merchantability or fitness for a particular purpose.
 
 ## 8. Personal data
 
-8.1 The Maintainer processes the following personal data about You: name and GitHub account,
-the comment and pull request in which You signed, and the date and time of signature.
+8.1 The Maintainer processes the following personal data about You: Your GitHub account name
+and ID, the comment and pull request in which You signed (including a copy of the comment),
+the CLA version, and the date and time of signature.
 
 8.2 Purpose: keeping a record of the licences granted under this agreement.
 
@@ -149,6 +150,7 @@ Maintainer cannot accept Your Contribution.
 
 8.8 Right to object: You may object at any time, on grounds relating to Your particular
 situation, to processing based on the Maintainer's legitimate interest (Article 21 GDPR).
+To exercise this right, contact the Maintainer as stated in 8.5.
 
 ## 9. Conclusion, scope and termination
 
