@@ -1624,8 +1624,10 @@ class Broker:
 
     def balance(self, data):
         """One DeepSeek wallet read of an admitted selection. The owner's valid wallet grant (2001318) is required in
-        the same transaction as the admission, before the ticket, and again after the read: a grant revoked, expired or
-        no longer matching meanwhile discards the answer (consent_required)."""
+        the same transaction as the admission, before the ticket, again when the worker leases the key (reader) and
+        again after the read, each time the very grant admitted: a grant revoked, expired or replaced by another grant
+        before the lease leases no key and makes no wallet request; after the lease it discards the answer
+        (consent_required)."""
         shape(data)
         connection = wire.identifier(data['connection_id'])
         generation = data['generation']
@@ -1633,9 +1635,11 @@ class Broker:
         with self.db.transaction() as cur:
             row = self.admit(cur, connection, generation)
             wire.require((row['provider'], row['access_method']) == GRANT_METHOD, 'unsupported_method')
-            wire.require(self.granted(cur, row, connection, generation) is True, 'consent_required')
+            grant = self.grant_of(cur, row, connection, generation)
+            wire.require(grant is not None, 'consent_required')
         self.vault.ready()
-        ticket = self.ticket(row, 'balance', connection, generation)
+        # The ticket's row names the admitted grant: the reader leases the key only while that very grant still holds.
+        ticket = self.ticket(dict(row, grant_id=grant['grant_id']), 'balance', connection, generation)
         try:
             answer = wire.rpc(self.worker_socket(row), {'action': 'balance', 'ticket': ticket,
                               'account_id': row['account_id'], 'connection_id': connection, 'model': ''},
@@ -1648,7 +1652,7 @@ class Broker:
                     (code in wire.ERRORS or code in wire.ADAPTER_ERRORS) else 'unavailable'}
         with self.db.transaction() as cur:
             current = self.admit(cur, connection, generation)
-            still = self.granted(cur, current, connection, generation) is True
+            still = self.same_grant(cur, current, connection, generation, grant['grant_id'])
         wire.require(all(current[k] == row[k] for k in ('account_id', 'generation', 'kv_version', 'secret_ref')),
                      'conflict')
         wire.require(still, 'consent_required')
@@ -1662,25 +1666,36 @@ class Broker:
 
     # ---- wallet grants (2001318) -------------------------------------------------------------------------------
     def granted(self, cur, row, connection, generation, owner=None):
-        """True for the one valid wallet grant behind an admitted row: not revoked, not expired, for exactly this
+        """True for the one valid wallet grant behind an admitted row (grant_of)."""
+        return self.grant_of(cur, row, connection, generation, owner) is not None
+
+    def same_grant(self, cur, row, connection, generation, grant_id):
+        """Whether the grant admitted with a wallet read is still the one valid grant behind the admitted row. Revoked,
+        expired or replaced by another grant (another grant_id) is not; a read admitted without a grant never is."""
+        held = self.grant_of(cur, row, connection, generation)
+        return grant_id is not None and held is not None and held['grant_id'] == grant_id
+
+    def grant_of(self, cur, row, connection, generation, owner=None):
+        """The one valid wallet grant behind an admitted row, else None: not revoked, not expired, for exactly this
         connection, its readiness generation and the account's current credential generation, with the exclusive
         wallet scope, made by this owner when one is named. A shared or unclear wallet is refused: another valid grant
         of the account or on the connection, or not exactly one active binding of the account. An API key, a probe or
         api_allowed is never a grant."""
         if (row['provider'], row['access_method']) != GRANT_METHOD:
-            return False
+            return None
         cur.execute(VALID_GRANTS + '(account_id=%s OR connection_id=%s)', (row['account_id'], connection))
         grants = cur.fetchall()
         cur.execute("SELECT COUNT(*) AS n FROM k9_connection WHERE account_id=%s AND state='active'",
                     (row['account_id'],))
         bindings = cur.fetchone()
         if len(grants) != 1 or bindings is None or int(bindings['n']) != 1:
-            return False
+            return None
         grant, = grants
-        return (grant['account_id'] == row['account_id'] and grant['connection_id'] == connection
+        held = (grant['account_id'] == row['account_id'] and grant['connection_id'] == connection
                 and int(grant['connection_generation']) == generation
                 and int(grant['account_generation']) == int(row['generation'])
                 and grant['wallet_scope'] == 'connection_exclusive' and (owner is None or grant['actor'] == owner))
+        return grant if held else None
 
     def grant_effective(self, cur, grant, owner):
         """Whether a listed valid grant is in effect now: its selection is admitted and granted() holds."""
@@ -2035,6 +2050,12 @@ class Broker:
                         # work call or an alive check.
                         self.api_rule(cur, entry['connection'])
                     wire.require(all(admitted[k] == row[k] for k in GRANT_FIELDS), 'conflict')
+                    if entry['purpose'] == 'balance':
+                        # The wallet grant again at the lease (2001318, Codex): only the grant admitted with the
+                        # ticket, still valid for this exact binding, leases the key. Revoked, expired or replaced
+                        # before the lease: no key and no wallet request.
+                        wire.require(self.same_grant(cur, admitted, entry['connection'], entry['generation'],
+                                                     row.get('grant_id')), 'consent_required')
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}
             # Below the database the vault lost the owner's key in a restore (Codex condition 3): the older restored
