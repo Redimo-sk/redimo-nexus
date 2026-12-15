@@ -21,7 +21,10 @@ const headerPins={"clean":"5a7e0c2e0ed880dbe4994b1c47d32cb2d5dd794e663ab4cfb4245
 const headerMutations={"focusout":["pinned = false;\n        if (!mouseInside) show(false);","show(false);"],"pin":["        pinned = false;\n        if (!mouseInside) show(false);","        if (!mouseInside) show(false);"],"inside":["        if (event.pointerType === 'mouse') mouseInside = false;\n",""]};
 const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const responsePin=Object.hasOwn(headerMutations,mutate)?headerPins[mutate]:headerPins.clean;
-if(mutate && !Object.hasOwn(headerMutations,mutate) && !['left','controls','agent-name'].includes(mutate))throw Error('unknown mutation');
+// R7 A8 v3 N9: modules that import open() (check_agent_result_host.cjs) keep their own NEXUS_MUTATE values and get no
+// header-search.js pin; only this check's own run validates the mutation name and pins the served header-search.js,
+// so a change to header-search.js needs new headerPins here and nowhere else.
+let pinHeader=false;
 // The same document policy the console sends when no terminal origin is configured (foundation/nexus.py console_csp).
 const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const probe='Značka <b>tučná</b>';
@@ -93,11 +96,13 @@ async function open(browser,width,{forced=false,legacy=false,touch=false,lang=nu
   page.__foreign=foreign;
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
   page.on('request',req=>{try{const u=new URL(req.url());if(u.origin!==origin)foreign.push(u.origin+u.pathname);}catch{}});
-  const js=page.waitForResponse(resp=>new URL(resp.url()).pathname==='/header-search.js' && resp.status()===200,{timeout:15000});
+  const js=pinHeader ? page.waitForResponse(resp=>new URL(resp.url()).pathname==='/header-search.js' && resp.status()===200,{timeout:15000}) : null;
   const [headerResponse]=await Promise.all([js,page.goto(origin+'/#/nexus/rozhovory')]);
-  const actualPin=sha(await headerResponse.body());
-  if(actualPin!==responsePin)throw Error('browser did not receive expected header-search.js');
-  page.__a8Pin=actualPin;
+  if(pinHeader){
+    const actualPin=sha(await headerResponse.body());
+    if(actualPin!==responsePin)throw Error('browser did not receive expected header-search.js');
+    page.__a8Pin=actualPin;
+  }
   // Wait on DOM state without injecting a polling function into the CSP-protected page.
   await page.locator('main[data-nx-box]').waitFor({state:'attached'});
   await page.locator('#nav a').first().waitFor({state:'attached'});
@@ -288,10 +293,12 @@ async function run(browser,width,failures,options={}){
 }
 module.exports={open,data,origin,noteSecurity};
 if(require.main===module) (async()=>{
+  if(mutate && !Object.hasOwn(headerMutations,mutate) && !['left','controls'].includes(mutate))throw Error('unknown mutation');
+  pinHeader=true;
   if(shots)await fs.mkdir(shots,{recursive:true});
   // A mutation must change the served copy, otherwise the run would prove nothing.
   served('header-search.js',await fs.readFile(path.join(assets,'header-search.js')));
-  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking','--disable-sync',
+  const browser=await chromium.launch({...(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'}),headless:true,args:['--disable-background-networking','--disable-sync',
      '--disable-extensions','--disable-component-update','--no-default-browser-check','--no-first-run',
      '--host-resolver-rules=MAP * ~NOTFOUND','--disable-features=MediaRouter,OptimizationHints,AutofillServerCommunication']});
   console.log('Chrome '+browser.version());
