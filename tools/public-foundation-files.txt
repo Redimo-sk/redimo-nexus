@@ -562,3 +562,4 @@ grok_nexus_bot.py
 grok_nexus_model.py
 grok_nexus_seccomp.py
 grokbot-grok-nexus.unit
+k9-adapter-xai_vault_api.py

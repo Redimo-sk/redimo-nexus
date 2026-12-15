@@ -821,8 +821,9 @@ class AdapterGuard(unittest.TestCase):
 
     def test_a_refused_store_writes_nothing_and_never_names_the_key(self):
         """With the adapters this release installs (foundation/k9-adapter-<method>.py as <adapters>/<method>),
-        exactly the vault methods without one are refused; xai, anthropic and openai are among them (kimi has one since R6f). A refused
-        store or verify writes no vault leaf, request, account or consent row and never names the key."""
+        exactly the vault methods without one are refused; anthropic and openai are among them (kimi has one since R6f,
+        xai since 5d0470a7). A refused store or verify writes no vault leaf, request, account or consent row and never
+        names the key."""
         foundation = Path(__file__).resolve().parents[1] / 'foundation'
         released = sorted(path.name[len('k9-adapter-'):-len('.py')] for path in foundation.glob('k9-adapter-*.py'))
         table = wire.load_methods()
@@ -839,7 +840,8 @@ class AdapterGuard(unittest.TestCase):
                                                   'access_method': method}))
         self.assertEqual(refused, sorted(set(table) - set(released)))
         self.assertIn('kimi_vault_api', released)
-        without = ('xai_vault_api', 'anthropic_vault_api', 'openai_vault_api')
+        self.assertIn('xai_vault_api', released)
+        without = ('anthropic_vault_api', 'openai_vault_api')
         self.assertTrue(set(without) <= set(refused))
         current = k9_broker.consent_text()
         data = {'action': 'store', 'label': 'Key 1', 'credential': KEY, 'actor': 'unix:1000:owner-a',
