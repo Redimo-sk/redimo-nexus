@@ -205,9 +205,10 @@ class BrokerSlot(unittest.TestCase):
             c.execute('INSERT INTO owner_message(thread_id,request_id,body) VALUES (%s,%s,%s)',
                       (c.fetchone()['id'], selection, 'K9 QA chat'))
             c.execute("""INSERT INTO k9_chat_target(id,message_id,provider_id,agent_id,seat_id,connection_id,
-                         connection_generation,account_id,account_generation,method,model,consent_version,
+                         connection_generation,account_id,account_generation,method,model,model_revision,consent_version,
                          consent_revision,state,claimed_at) SELECT %s,%s,st.provider_id,s.agent_id,st.id,
-                         s.connection_id,%s,s.account_id,s.account_generation,s.access_method,'',c.consent_version,
+                         s.connection_id,%s,s.account_id,s.account_generation,s.access_method,'',
+                         (SELECT k.model_revision FROM k9_account k WHERE k.account_id=s.account_id),c.consent_version,
                          c.revision,'calling',UTC_TIMESTAMP(3) FROM """ + place + """ s JOIN readiness_connection rc
                          ON rc.connection_id=s.connection_id JOIN seat st ON st.id=rc.seat_id
                          JOIN owner_api_chat_consent c ON c.account_id=s.account_id

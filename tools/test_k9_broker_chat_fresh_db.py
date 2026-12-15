@@ -40,7 +40,8 @@ NEXT = """INSERT INTO owner_api_chat_consent(instance_uuid,owner_id,account_id,p
           WHERE account_id=%s ORDER BY revision DESC LIMIT 1"""
 CLOSE = 'UPDATE api_chat_consent_wording SET valid_to=UTC_TIMESTAMP(3) WHERE access_method=%s AND consent_version=%s'
 OPEN = 'UPDATE api_chat_consent_wording SET valid_to=NULL WHERE access_method=%s AND consent_version=%s'
-SELECTION = 'UPDATE k9_chat_target SET state=%s WHERE id=%s'
+# A failed or unknown selection carries a code (unit 0097); the assignments run from left to right.
+SELECTION = "UPDATE k9_chat_target SET state=%s,code=IF(state IN ('denied','failed','unknown'),'qa_state',NULL) WHERE id=%s"
 
 
 def setUpModule():

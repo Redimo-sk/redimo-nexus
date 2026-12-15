@@ -32,6 +32,9 @@ sys.path.insert(0, str(FOUNDATION))
 PREFIX = Path('/usr')
 ACTOR = 'unix:1000:fixture'
 CLUSTER = '00000000-0000-4000-8000-0000000000c9'
+# Server options a QA run may add (the race of unit 0097 on a binary log), from this closed list only.
+SERVER_ARGS = {'--log-bin=k9qa-bin', '--binlog-format=ROW', '--binlog-format=MIXED',
+               '--binlog-format=STATEMENT', '--server-id=1'}
 ROLES = {'qak9': 'nexus_k9', 'qak9b': 'nexus_k9', 'qaowner': 'nexus_owner_console'}
 OLD_TYPE = "enum('store','rotate','verify','remove')"
 NEW_TYPE = "enum('store','rotate','verify','remove','connect')"
@@ -74,9 +77,13 @@ class Maria:
         datadir = '--datadir=' + str(self.work / 'db')
         subprocess.run([str(PREFIX / 'bin/mariadb-install-db'), '--no-defaults', '--force', '--skip-test-db',
                         '--basedir=' + str(PREFIX), datadir], stdout=self.log, stderr=self.log, check=True)
+        extra = os.environ.get('NEXUS_K9_QA_SERVER_ARGS', '').split()
+        if not set(extra) <= SERVER_ARGS:
+            raise RuntimeError('NEXUS_K9_QA_SERVER_ARGS: only %s' % sorted(SERVER_ARGS))
         self.server = subprocess.Popen([str(PREFIX / 'sbin/mariadbd'), '--no-defaults', '--skip-networking',
                                         '--user=root', '--basedir=' + str(PREFIX), datadir,
-                                        '--socket=' + str(self.sock), '--pid-file=' + str(self.work / 'pid')],
+                                        '--socket=' + str(self.sock), '--pid-file=' + str(self.work / 'pid')]
+                                       + extra,
                                        stdout=self.log, stderr=self.log)
         for _ in range(600):
             if self.sock.is_socket():
