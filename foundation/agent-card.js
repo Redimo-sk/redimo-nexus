@@ -179,12 +179,14 @@ function canAppend(who,setup){
   return Boolean(who.slot && Number.isInteger(setup?.revision) && Array.isArray(roster) && roster.length>0 && roster.length<3 &&
     !setup.manager_draft && !roster.includes(who.id) && typeof hooks.setupAttempt==='function' && typeof hooks.saveSetup==='function');
 }
-function setting(list,label,shown,way){
+// A value the card itself words (local) is translated like a label; a value from a data source is not (R7 84026235, A10).
+function setting(list,label,shown,way,local=false){
   const item=add(list,'li');add(item,'strong',label);
   if(shown!==undefined){
     const current=add(item,'span');current.className='nx-agent-card-value';
     if(shown==null || shown===''){current.textContent=pending;current.dataset.nxPending='';}
-    else {add(current,'bdi',String(shown));current.dataset.userContent='';}
+    else if(typeof shown==='object')modelInto(current,shown);
+    else {add(current,'bdi',String(shown));if(!local)current.dataset.userContent='';}
   }
   const how=add(item,'span',ways[way]);how.className='nx-agent-card-way';
   if(way==='pendingEdit')how.dataset.nxEditPending='';
@@ -256,13 +258,26 @@ function modelChangeable(who){
   return Boolean(k9Account(who) && Array.isArray(operations) && k9Operations.every(name=>operations.includes(name)) &&
     !edit?.model.denied);
 }
-function modelWords(account){
+// The model in parts: its id comes from the data source and stays as it is; the card's own words are translated.
+function modelParts(account){
   const effective=account?.effective_model;
   if(!effective || typeof effective!=='object')return null;
   const id=text(effective.id);
-  if(!id)return effective.origin==='adapter' ? 'Neznámy' : null;
-  const how=effective.listed===false ? 'vyradený' : origins[effective.origin];
-  return how ? id+' · '+how : id;
+  if(!id)return effective.origin==='adapter' ? {id:null,how:'Neznámy'} : null;
+  return {id,how:effective.listed===false ? 'vyradený' : origins[effective.origin] || null};
+}
+function modelWords(account){
+  const parts=modelParts(account);
+  if(!parts)return null;
+  return parts.id ? (parts.how ? parts.id+' · '+parts.how : parts.id) : parts.how;
+}
+// Draws the model into a value cell: the id isolated as data, the word after it translatable (R7 84026235, A10).
+function modelInto(cell,parts){
+  cell.replaceChildren();
+  if(parts.id){const id=add(cell,'bdi',parts.id);id.dataset.userContent='';}
+  if(parts.id && parts.how)cell.append(' · ');
+  if(parts.how)add(cell,'span',parts.how);
+  return cell;
 }
 // A model of the preview by its id: the label K9 gives it, or the id itself.
 function modelLabel(preview,id){
@@ -482,8 +497,8 @@ function paint(card){
   const accountList=add(account,'dl');
   row(accountList,'Poskytovateľ',provider);
   unconfirmed(accountList,'Spôsob prihlásenia');
-  const modelShown=modelWords(k9Account(who));
-  if(modelShown)local(accountList,'Model',modelShown);else unconfirmed(accountList,'Model');
+  const modelShown=modelParts(k9Account(who));
+  if(modelShown)modelInto(local(accountList,'Model',''),modelShown);else unconfirmed(accountList,'Model');
   unconfirmed(accountList,'Verzia nástroja');
   // The account is shown by a label only once the base confirms it; never an address, a key or a path.
   unconfirmed(accountList,'Účet');
@@ -504,6 +519,7 @@ function paint(card){
         go.onclick=()=>leave(true,()=>hooks.openThread(job.id));
       }else add(item,'bdi',job.name).dataset.userContent='';
     }
+    // One sentence with its number, translated as a whole template (console-locale.js).
     if(who.work.length>12)add(jobs,'p','a ďalšie ('+(who.work.length-12)+')');
   }
 
@@ -514,7 +530,7 @@ function paint(card){
   // The model of an API-key account comes from K9 (k9Account); for any other agent no read source names it, so it
   // is not shown.
   const changeModel=modelChangeable(who);
-  const modelItem=setting(list,'Model',modelWords(k9Account(who)),changeModel ? 'here' : manager ? 'reconnect' : 'pendingEdit');
+  const modelItem=setting(list,'Model',modelParts(k9Account(who)),changeModel ? 'here' : manager ? 'reconnect' : 'pendingEdit');
   if(changeModel)modelDraft(modelItem,who);
   else if(edit.model.note){
     const note=add(modelItem,'div',edit.model.note);note.className='nx-agent-card-model-note';note.tabIndex=-1;
@@ -524,7 +540,7 @@ function paint(card){
   const appendable=canAppend(who,setup);
   if(manager){
     const roster=Array.isArray(setup?.manager_providers) ? setup.manager_providers : null;
-    const item=setting(list,'Zostava manažérov L0+',roster ? (roster.includes(who.id) ? 'V zostave' : 'Mimo zostavy') : null,appendable ? 'here' : 'settings');
+    const item=setting(list,'Zostava manažérov L0+',roster ? (roster.includes(who.id) ? 'V zostave' : 'Mimo zostavy') : null,appendable ? 'here' : 'settings',true);
     if(appendable){
       const choice=add(item,'label');choice.className='nx-agent-card-choice';
       const box=add(choice,'input');box.type='checkbox';box.name='nx_agent_card_roster';box.checked=edit.add;box.disabled=edit.busy;

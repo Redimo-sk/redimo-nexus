@@ -47,6 +47,8 @@ const data={
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
 const height=820;
 const ids=['nx-terminal','nx-repo','nx-book','nx-guide','nx-checklist-box'];
+// Every label the check translates (t()); each must be in every console language catalogue (R7 84026235, B14).
+const used=new Set();
 const mutants={
   // CEO 7. 12.: the open box's button must move to the box's edge, the rest stay on the right edge.
   'stĺpec bez presunu':[["if(open && !mobile)open.style.setProperty('--nx-shift'","if(false)open.style.setProperty('--nx-shift'"]],
@@ -60,6 +62,22 @@ const mutants={
   'kópie namiesto presunu':[["  const transcript=block(log,'div','first-transcript');",
     "  {const copy=add(log,'details');copy.className='first-handbook';add(copy,'summary','Ako spravovať ekosystém');}\n  const transcript=block(log,'div','first-transcript');"]]
 };
+// Each mutant counts as caught only by the failure of its own check, never by an unrelated page error or a locator
+// timeout (R7 84026235, B11).
+const expected={
+  'stĺpec bez presunu':/its button is not on the box's left edge/,
+  'celý stĺpec k boxu':/the other buttons left the right edge/,
+  'inej triedy':/: nx-repo element \[/,
+  'vlastného dialógu':/nx-repo (click|Enter|key)[^:]*: not the terminal's panel type/,
+  'bez pruhu':/points hit another target/,
+  'bez sledovania lišty':/points hit another target/,
+  'kópie namiesto presunu':/conversation still holds the handbook or guide/
+};
+function judge(name,r,caught,failures){
+  const own=r.failures.filter(f=>expected[name].test(f));
+  if(own.length){caught.push(name);console.log(`mutant ${name}: caught (${own.length} of ${r.failures.length}, e.g. ${own[0]})`);}
+  else failures.push(`mutant ${name}: survived its own check (${r.failures.length} other failures, e.g. ${r.failures[0]||'none'})`);
+}
 
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 async function settle(page){
@@ -262,7 +280,9 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
   const label=`${width}-${lang}${options.forced?'-fc':''}${options.legacy?'-legacy':''}${mutant?'-mutant':''}`;
   const failures=[];
   const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
-  const t=k=>lang==='sk'?k:(dict[k] ?? k);
+  // A translated label must exist in the catalogue: a missing key never falls back to Slovak (R7 84026235, B14).
+  const missing=new Set();
+  const t=k=>{used.add(k);if(lang==='sk')return k;if(!Object.hasOwn(dict,k)){missing.add(k);return '\u0000missing '+k;}return dict[k];};
   const {ctx,page,errors}=await open(browser,width,lang,mutant,options);
   const overlap=(a,b)=>a.left<b.right-.5 && b.left<a.right-.5 && a.top<b.bottom-.5 && b.top<a.bottom-.5;
   const names={'nx-terminal':t('Terminál Ubuntu'),'nx-repo':t('Repozitár'),'nx-book':bookTitle,'nx-guide':t('Ako spravovať ekosystém'),'nx-checklist-box':t('Kontrolné zoznamy')};
@@ -388,6 +408,7 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
     check(!errors.length,'page errors: '+errors.join(' | '));
   }catch(error){failures.push(`${label}: ${error.message.split('\n')[0]}`);}
   finally{await ctx.close();}
+  check(!missing.size,`translation keys missing in console-${lang}.json: ${JSON.stringify([...missing])}`);
   return {label,failures};
 }
 
@@ -505,28 +526,38 @@ async function runTerminal(browser,failures){
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   const failures=[],runs=[[1920,'sk'],[1440,'sk'],[375,'sk'],[1440,'ar'],[320,'ar'],[1440,'sk',{forced:true}],[1440,'sk',{legacy:true}],[375,'sk',{legacy:true}]];
   const caught=[];
+  // Every mutant must apply to the served first-chat.js before any run (B11).
+  const chat=(await fs.readFile(path.join(assets,'first-chat.js'),'utf8')).replace(/\r\n/g,'\n');
+  for(const [name,pairs] of Object.entries(mutants)){
+    if(!Object.hasOwn(expected,name))failures.push(`mutant ${name}: no expected check`);
+    for(const [from] of pairs)if(chat.split(from).length!==2)failures.push(`mutant ${name}: anchor not found once in first-chat.js`);
+  }
   try{
     for(const [w,l,o] of runs){const r=await run(browser,w,l,dict[l],null,o);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
     for(const [w,h,f] of [[320,640,false],[320,640,true],[640,400,false],[390,844,false]]){
       const r=await runHits(browser,w,h,f);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
     for(const [name,w,h] of [['bez pruhu',640,400],['bez sledovania lišty',320,640]]){
       const r=await runHits(browser,w,h,false,name);
-      if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
-      else failures.push(`mutant ${name}: survived`);
+      judge(name,r,caught,failures);
     }
     for(const theme of ['light','dark','hc']){const r=await runCeo(browser,theme);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
     for(const name of ['stĺpec bez presunu','celý stĺpec k boxu']){
       const r=await runCeo(browser,'dark',name);
-      if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
-      else failures.push(`mutant ${name}: survived`);
+      judge(name,r,caught,failures);
     }
     await runTerminal(browser,failures);console.log('checked available terminal');
     for(const name of Object.keys(mutants).filter(n=>!['stĺpec bez presunu','celý stĺpec k boxu','bez pruhu','bez sledovania lišty'].includes(n))){
       const r=await run(browser,1440,'sk',dict.sk,name);
-      if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
-      else failures.push(`mutant ${name}: survived`);
+      judge(name,r,caught,failures);
     }
   }finally{await browser.close();}
+  const catalogues=(await fs.readdir(assets)).filter(n=>/^console-[a-z]{2}\.json$/.test(n)).sort();
+  for(const name of catalogues){
+    const catalogue=JSON.parse(await fs.readFile(path.join(assets,name),'utf8'));
+    const absent=[...used].filter(k=>!Object.hasOwn(catalogue,k));
+    if(absent.length)failures.push(`${name}: labels of the right strip missing ${JSON.stringify(absent)}`);
+  }
+  console.log(`labels of the right strip ${used.size} checked in ${catalogues.length} catalogues`);
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} B2b-1 right strip checks`);process.exitCode=1;}
   else console.log(`PASS B2b-1 right strip: terminal ❯_, Repozitár, Príručka and Ako spravovať in one column as the same lens toggle (class, 44 px, shape, right edge, no overlap), painted icons, click and Enter open the terminal's panel type, one at a time, Escape returns focus, AX tree names and expanded, handbook and guide moved out of the conversation, repository without placeholder; ${runs.length} runs (1440/375 sk, 1440/320 ar RTL, forced colours, no checkVisibility), mutants caught ${caught.length}/${Object.keys(mutants).length}; touch targets at 320x640 (also forced colours), 640x400 and 390x844 hit their own button at 5 points each, also when the Checklist shows late, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

@@ -18,8 +18,21 @@ const templates = [
     'Na stránke poskytovateľa potvrď kód {code}.', ['code']],
   [/^Odoslať zobrazené zadanie agentovi ([A-Za-z0-9][A-Za-z0-9 .+_-]{0,80})$/,
     'Odoslať zobrazené zadanie agentovi {provider}', ['provider']],
-  [/^([0-9T: .-]+) UTC · pokus (\d+)$/, '{time} UTC · pokus {number}', ['time','number']]
+  [/^([0-9T: .-]+) UTC · pokus (\d+)$/, '{time} UTC · pokus {number}', ['time','number']],
+  // Agent card (R7 84026235, A10): whole sentences with their values, never pieces of a sentence.
+  [/^a ďalšie \((\d+)\)$/, 'a ďalšie ({number})', ['number']],
+  [/^Uložené\. Model je teraz (.+)\.$/, 'Uložené. Model je teraz {model}.', ['model']],
+  [/^Potvrdený model: (.+)\. Účinný model: (.+)\. Potvrď ho overením účtu v sprievodcovi alebo vyber model tu\.$/,
+    'Potvrdený model: {confirmed}. Účinný model: {effective}. Potvrď ho overením účtu v sprievodcovi alebo vyber model tu.',
+    ['confirmed','effective']]
 ];
+// A value inside a templated sentence: a known word is translated, and so is the word after an id ("gpt · pripnutý");
+// anything else (an id, a number, a time) stays as it is.
+function value(raw) {
+  if(typeof dictionary[raw]==='string') return dictionary[raw];
+  const pair=/^(.+) · ([^·]+)$/.exec(raw);
+  return pair && typeof dictionary[pair[2]]==='string' ? pair[1]+' · '+dictionary[pair[2]] : raw;
+}
 function translate(text) {
   const key=text.trim();
   let label=dictionary[key];
@@ -29,7 +42,7 @@ function translate(text) {
       if(!match || typeof dictionary[source]!=='string') continue;
       label=dictionary[source].replace(/\{(\w+)\}/g,(token,name)=>{
         const i=fields.indexOf(name);
-        return i<0?token:match[i+1];
+        return i<0?token:value(match[i+1]);
       });
       break;
     }

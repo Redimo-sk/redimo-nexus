@@ -145,6 +145,13 @@ async function run(browser,width,failures,options={}){
     check(s.panel && s.panel.left>=-.5 && s.panel.right<=s.vw+.5,`panel outside the viewport ${JSON.stringify(s.panel)} vw ${s.vw}`);
     check(s.overflow[0]<=s.overflow[1],`horizontal overflow when open ${s.overflow}`);
     await shot(page,`b2b2-${label}-open.png`);
+    // The second activation of the lens closes the panel and returns the focus to the lens (R7 84026235, B12).
+    if(options.touch)await lens.tap();else await lens.click();
+    await settle(page);s=await state(page);
+    check(s.expanded==='false' && !s.open && s.focus==='nx-search-trigger',`second activation ${JSON.stringify(s)}`);
+    if(options.touch)await lens.tap();else await lens.click();
+    await settle(page);s=await state(page);
+    check(s.expanded==='true' && s.open && s.focus==='search',`open again ${JSON.stringify(s)}`);
     // 2. Search filters the left-box records as before (also opens the menu box below 900 px).
     await field.fill('kontrola');await settle(page);
     s=await state(page);
@@ -186,6 +193,16 @@ async function run(browser,width,failures,options={}){
       const f=await field.boundingBox();
       await page.mouse.move(f.x+f.width/2,f.y+f.height/2,{steps:8});await settle(page);
       s=await state(page);check(s.open && s.onTop,`pointer on the field closed it ${JSON.stringify(s)}`);
+      // Esc with the pointer still resting on the field closes at once and returns the focus to the lens (B12).
+      await page.keyboard.press('Escape');await settle(page);s=await state(page);
+      check(!s.open && s.expanded==='false' && s.focus==='nx-search-trigger',`Esc under a resting pointer ${JSON.stringify(s)}`);
+      // Open again by hover (the focus Esc left on the lens released first, as at the start of this block),
+      // then leaving with the pointer closes it.
+      await page.mouse.move(1,height-2);await settle(page);
+      await page.evaluate(()=>document.activeElement?.blur());
+      await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await settle(page);
+      await page.mouse.move(f.x+f.width/2,f.y+f.height/2,{steps:8});await settle(page);
+      s=await state(page);check(s.open && s.expanded==='true',`hover reopen ${JSON.stringify(s)}`);
       await page.mouse.move(1,height-2);await settle(page);
       s=await state(page);check(!s.open && s.expanded==='false' && s.focus!=='search',`pointer leaving did not close ${JSON.stringify(s)}`);
     }

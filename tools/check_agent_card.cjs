@@ -371,11 +371,15 @@ function contrastProbe(){
   };
   const lum=c=>{const [r,g2,b]=c.slice(0,3).map(v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4;});return .2126*r+.7152*g2+.0722*b;};
   const out=[];
-  for(const n of document.querySelectorAll('.nx-agent-card h2, .nx-agent-card h3, .nx-agent-card dt, .nx-agent-card dd, .nx-agent-card p, .nx-agent-card strong, .nx-agent-card button')){
-    if(!n.checkVisibility() || !n.textContent.trim())continue;
+  // Every element that itself paints a text node, not only chosen tags (R7 84026235, B13).
+  const painters=new Set();
+  const walker=document.createTreeWalker(document.querySelector('.nx-agent-card'),NodeFilter.SHOW_TEXT);
+  for(let node=walker.nextNode();node;node=walker.nextNode())if(node.data.trim())painters.add(node.parentElement);
+  for(const n of painters){
+    if(!n.checkVisibility() || n.closest('[aria-hidden="true"]'))continue;
     const bg=background(n),fg=over(rgba(getComputedStyle(n).color),bg);
     const a=lum(fg),b=lum(bg),ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
-    out.push({text:n.textContent.trim().slice(0,30),tag:n.tagName,ratio:Math.round(ratio*100)/100,fg:getComputedStyle(n).color,bg:getComputedStyle(n).backgroundColor});
+    out.push({text:n.textContent.trim().slice(0,30),tag:n.tagName,ratio,shown:Math.round(ratio*100)/100,fg:getComputedStyle(n).color,bg:getComputedStyle(n).backgroundColor});
   }
   return out;
 }
@@ -389,7 +393,7 @@ async function runTheme(browser,theme,failures){
       const texts=await page.evaluate(contrastProbe);
       const low=texts.filter(t=>t.ratio<4.5);
       check(texts.length>=10 && !low.length,`${id}: ${texts.length} texts, below 4.5:1 ${JSON.stringify(low.slice(0,4))}`);
-      if(id==='claude'){await shot(page,`b2-karta-${theme}.png`);console.log(`${label} min contrast ${Math.min(...texts.map(t=>t.ratio))} over ${texts.length} texts`);}
+      if(id==='claude'){await shot(page,`b2-karta-${theme}.png`);console.log(`${label} min contrast ${Math.min(...texts.map(t=>t.shown))} over ${texts.length} texts`);}
       await page.keyboard.press('Escape');
     }
     await noteSecurity(page,errors);
@@ -508,8 +512,21 @@ async function runSurface(browser,width,failures){
     await openCard(page,{agent_id:'claude'});
     const before=await surface(page);
     check(before.body[0]>before.body[1],`long content does not scroll the body ${before.body}`);
-    await page.evaluate(()=>{const b=document.querySelector('.nx-agent-card-body');b.scrollTop=b.scrollHeight;});
-    await frames(page);
+    // The owner scrolls with the wheel over the body until it stops; the last limit must come into view (B13).
+    const bodyBox=await page.locator('.nx-agent-card-body').boundingBox();
+    await page.mouse.move(bodyBox.x+bodyBox.width/2,bodyBox.y+bodyBox.height/2);
+    let last=-1;
+    for(let i=0;i<40;i++){
+      await page.mouse.wheel(0,400);await frames(page);
+      const top=await page.evaluate(()=>document.querySelector('.nx-agent-card-body').scrollTop);
+      if(top===last)break;last=top;
+    }
+    const reach=await page.evaluate(()=>{
+      const b=document.querySelector('.nx-agent-card-body'),box=b.getBoundingClientRect();
+      const item=[...b.querySelectorAll('*')].filter(n=>n.childElementCount===0 && n.textContent.trim()==='okno-12').pop();
+      const r=item?.getBoundingClientRect();
+      return {top:b.scrollTop,found:!!item,inside:!!r && r.top>=box.top-.5 && r.bottom<=box.bottom+.5};});
+    check(reach.top>0 && reach.found && reach.inside,`the wheel did not bring the last limit into view ${JSON.stringify(reach)}`);
     const after=await surface(page);
     check(after.head===before.head && after.closeVisible && after.card[0]<=after.card[1],`head moved or hidden after scrolling ${JSON.stringify([before.head,after.head,after.closeVisible])}`);
     await shot(page,`b3-plocha-dlha-${width}.png`);
@@ -835,10 +852,33 @@ async function runFindings(browser,failures){
   }finally{await ctx.close();}
   return label;
 }
+// Every fixed Slovak text of the card is in every console catalogue, and a sentence with a value is translated as one
+// template of console-locale.js, never in pieces (R7 84026235, A10 and B14).
+async function catalogueCoverage(failures){
+  const card=await fs.readFile(path.join(assets,'agent-card.js'),'utf8');
+  const locale=await fs.readFile(path.join(assets,'console-locale.js'),'utf8');
+  const sources=[...locale.matchAll(/^\s*\[\/.*?\/,\s*\n?\s*'([^']+)'/gms)].map(m=>m[1]);
+  // Pieces of the three sentences that agent-card.js joins with a value; each whole sentence is a template.
+  const pieces=new Set(['Uložené. Model je teraz ','Potvrdený model: ','. Účinný model: ','. Potvrď ho overením účtu v sprievodcovi alebo vyber model tu.','a ďalšie (']);
+  const texts=new Set();
+  for(const m of card.matchAll(/'([^'\\\n]*[áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ][^'\\\n]*)'/g))if(!pieces.has(m[1]))texts.add(m[1]);
+  for(const piece of pieces)if(!card.includes("'"+piece+"'"))failures.push('agent-card.js no longer has the piece '+JSON.stringify(piece)+'; update the template list');
+  const wanted=[...texts,...sources.filter(s=>/a ďalšie|Model je teraz|Potvrdený model/.test(s))];
+  const names=(await fs.readdir(assets)).filter(n=>/^console-[a-z]{2}\.json$/.test(n)).sort();
+  for(const name of names){
+    const catalogue=JSON.parse(await fs.readFile(path.join(assets,name),'utf8'));
+    const absent=wanted.filter(k=>typeof catalogue[k]!=='string');
+    const holes=wanted.filter(k=>typeof catalogue[k]==='string').filter(k=>(k.match(/\{\w+\}/g)||[]).some(p=>catalogue[k].split(p).length!==2));
+    if(absent.length)failures.push(`${name}: agent card texts missing ${JSON.stringify(absent.slice(0,8))}${absent.length>8?' and '+(absent.length-8)+' more':''}`);
+    if(holes.length)failures.push(`${name}: a template lost its value ${JSON.stringify(holes)}`);
+  }
+  return `catalogue coverage: ${wanted.length} card texts in ${names.length} catalogues`;
+}
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
-  const failures=[];const runs=[[1440],[375],[375,{forced:true}]];
+  const failures=[];
+  console.log(await catalogueCoverage(failures));const runs=[[1440],[375],[375,{forced:true}]];
   const extra=[()=>runSurface(browser,1440,failures),()=>runSurface(browser,375,failures),()=>runEdit(browser,1440,failures),()=>runEdit(browser,375,failures),
     ()=>runRtl(browser,1440,failures),()=>runRtl(browser,375,failures),()=>runTree(browser,failures),
     ()=>runFindings(browser,failures),()=>runLinks(browser,1440,failures),()=>runLinks(browser,375,failures),()=>runLinks(browser,1440,failures,true),()=>runTheme(browser,'dark',failures),()=>runTheme(browser,'hc',failures)];
