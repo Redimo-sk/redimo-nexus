@@ -58,10 +58,15 @@ const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',lab
       await showBox('chat');
       const draft=page.locator('.first-composer textarea');await draft.fill('synthetic draft');
       await showBox('context');
-      assert.equal(reads,0);
+      // 2001328: the shell reads /agent-readiness for the organisation menu and record search (df209da, app.js
+      // refreshState), so the count before the panel is not zero. The panel itself stays closed and empty until the
+      // owner opens it, and opening it reads fresh data instead of reusing the shell's projection.
+      assert.equal(await page.locator('.nx-agent-readiness article').count(),0);
+      const shellReads=reads;
       const disclosure=page.locator('.nx-readiness-disclosure > summary');
       await disclosure.focus();await disclosure.press('Enter');
-      await page.getByText('Agent <sample>').waitFor();
+      await page.locator('.nx-agent-readiness').getByText('Agent <sample>').waitFor();
+      assert.ok(reads>shellReads,'opening the panel did not read /agent-readiness');
       assert.equal(await page.locator('.nx-agent-readiness article').count(),9);
       assert.equal(await page.locator('.nx-agent-window').count(),2);
       assert.equal(await page.getByText('raw-sensitive-test').count(),0);
@@ -78,8 +83,8 @@ const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',lab
       await disclosure.click();
       assert.equal(await draft.inputValue(),'synthetic draft');
       await page.evaluate(()=>{location.hash='#/nexus/organizacia/agenti';});
-      await page.getByRole('heading',{name:'Agenti',exact:true}).waitFor();
-      await page.getByText('Agent <sample>').waitFor();
+      await page.locator('#content').getByRole('heading',{name:'Agenti',exact:true}).waitFor();
+      await page.locator('.nx-agent-readiness').getByText('Agent <sample>').waitFor();
       failure=503;
       const refresh=page.getByRole('button',{name:'Obnoviť stav',exact:true});
       await refresh.click();
