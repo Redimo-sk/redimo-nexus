@@ -7,7 +7,7 @@
 // keeps it open and Esc closes it and returns focus to the lens (WCAG 2.1 SC 1.4.13); the field filters the
 // left-box records as before; the typed text stays after closing and reopening; nothing overflows sideways.
 // Runs at 1440 px, 375 px, 320 px in Arabic (rtl), with forced colours, with touch, and without
-// Element.checkVisibility() (Safari before 17.4). NEXUS_MUTATE=left|controls checks that the check fails.
+// Element.checkVisibility() (Safari before 17.4). NEXUS_MUTATE=left|controls|focusout|pin|inside checks that the check fails.
 // Run with the same Playwright and installed Chrome as check_layout_b1.cjs; no external host is contacted.
 const fs=require('node:fs/promises');
 const path=require('node:path');
@@ -17,6 +17,11 @@ const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../found
 const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
 const mutate=process.env.NEXUS_MUTATE || '';
 const origin='https://nexus.invalid';
+const headerPins={"clean":"5a7e0c2e0ed880dbe4994b1c47d32cb2d5dd794e663ab4cfb42453c5a66396c2","focusout":"ef43849946910e848ee2931de8a392e8b588a0dbfb7352bfc4baf3df9365c7fb","pin":"269d044b0a8040af22910d099e6da08ccb3cff91866e33b9b410cc0eea154882","inside":"c43adc85b5c780013ea600176955d30e7fd9841cf5b698b942d4f268b653c24e"};
+const headerMutations={"focusout":["pinned = false;\n        if (!mouseInside) show(false);","show(false);"],"pin":["        pinned = false;\n        if (!mouseInside) show(false);","        if (!mouseInside) show(false);"],"inside":["        if (event.pointerType === 'mouse') mouseInside = false;\n",""]};
+const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+const responsePin=Object.hasOwn(headerMutations,mutate)?headerPins[mutate]:headerPins.clean;
+if(mutate && !Object.hasOwn(headerMutations,mutate) && !['left','controls','agent-name'].includes(mutate))throw Error('unknown mutation');
 // The same document policy the console sends when no terminal origin is configured (foundation/nexus.py console_csp).
 const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const probe='Značka <b>tučná</b>';
@@ -38,6 +43,16 @@ const height=820;
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 // Mutations change only the served copy, never the source file.
 function served(name,body){
+  // A8 N4. Change only this intercepted response. Neither file nor manifest is changed.
+  if(name==='header-search.js'){
+    if(sha(body)!==headerPins.clean)throw Error('unexpected Studio header-search.js');
+    if(!Object.hasOwn(headerMutations,mutate))return body;
+    const [before,after]=headerMutations[mutate],s=body.toString('utf8');
+    if(s.split(before).length!==2)throw Error('ambiguous '+mutate+' mutation');
+    const changed=Buffer.from(s.replace(before,after));
+    if(sha(changed)!==responsePin || responsePin===headerPins.clean)throw Error('mutation pin mismatch');
+    return changed;
+  }
   if(name==='app.js' && mutate==='agent-name'){
     const source=body.toString('utf8');
     return source.replace('agent_id:agent.id,provider:agent.provider,name:agent.name',
@@ -50,9 +65,10 @@ function served(name,body){
   return html;
 }
 async function open(browser,width,{forced=false,legacy=false,touch=false,lang=null}={}){
-  const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
+  const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',offline:true,permissions:[],reducedMotion:'reduce',
     forcedColors:forced?'active':'none',hasTouch:touch,isMobile:false});
   const foreign=[];
+  await ctx.routeWebSocket('**/*',ws=>{foreign.push('websocket');ws.close();});
   await ctx.route('**/*',async r=>{
     const u=new URL(r.request().url());
     if(u.origin!==origin){foreign.push(u.origin+u.pathname);return r.abort();}
@@ -77,7 +93,11 @@ async function open(browser,width,{forced=false,legacy=false,touch=false,lang=nu
   page.__foreign=foreign;
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
   page.on('request',req=>{try{const u=new URL(req.url());if(u.origin!==origin)foreign.push(u.origin+u.pathname);}catch{}});
-  await page.goto(origin+'/#/nexus/rozhovory');
+  const js=page.waitForResponse(resp=>new URL(resp.url()).pathname==='/header-search.js' && resp.status()===200,{timeout:15000});
+  const [headerResponse]=await Promise.all([js,page.goto(origin+'/#/nexus/rozhovory')]);
+  const actualPin=sha(await headerResponse.body());
+  if(actualPin!==responsePin)throw Error('browser did not receive expected header-search.js');
+  page.__a8Pin=actualPin;
   // Wait on DOM state without injecting a polling function into the CSP-protected page.
   await page.locator('main[data-nx-box]').waitFor({state:'attached'});
   await page.locator('#nav a').first().waitFor({state:'attached'});
@@ -138,6 +158,42 @@ async function run(browser,width,failures,options={}){
     check(!!s.controls && s.controlsPanel,`lens aria-controls "${s.controls}" does not name the field's panel`);
     check(s.lensShown && s.expanded==='false' && !s.open,`closed at start ${JSON.stringify(s)}`);
     const lens=page.locator('#nx-search-trigger'),field=page.locator('#search');
+    if(!options.touch){
+      // R7 N1. A click (unlike hover) pins the lens. With a stationary mouse over the
+      // input, Tab releases the pin, but only pointerleave may close this preview.
+      const probe=async()=>{
+        await settle(page);
+        const snapshot=await state(page);
+        return {...await page.evaluate(()=>{
+          const host=document.querySelector('rd-header-search');
+          return {outside:!host.contains(document.activeElement),mouseOnField:document.querySelector('#search').matches(':hover'),mouseInHost:host.matches(':hover')};
+        }),open:snapshot.open,expanded:snapshot.expanded,focus:snapshot.focus};
+      };
+      const is=(x,open)=>x.open===open && x.expanded===String(open);
+      await lens.click();
+      const click=await probe();
+      check(is(click,true) && click.focus==='search','N1.click '+JSON.stringify(click));
+      await field.hover();
+      const hover=await probe();
+      check(is(hover,true) && hover.focus==='search' && hover.mouseOnField,'N1.hover '+JSON.stringify(hover));
+      await page.keyboard.press('Tab');
+      const tab=await probe();
+      check(tab.outside && tab.mouseOnField && is(tab,true),'N1.tab '+JSON.stringify(tab));
+      await page.mouse.move(1,height-2);
+      const leave=await probe();
+      check(leave.outside && !leave.mouseInHost && is(leave,false),'N1.leave '+JSON.stringify(leave));
+      // If the previous assertion failed, reset visible state with Escape. No new
+      // mouse input: the next keyboard departure must not inherit stale mouseInside.
+      if(leave.open){await page.keyboard.press('Escape');await settle(page);}
+      await page.keyboard.press('Shift+Tab');
+      const back=await probe();
+      check(!back.mouseInHost && back.focus==='nx-search-trigger' && is(back,true),'N2.back '+JSON.stringify(back));
+      await page.keyboard.press('Shift+Tab');
+      const away=await probe();
+      check(away.outside && !away.mouseInHost && is(away,false),'N2.away '+JSON.stringify(away));
+      console.log('A8 '+JSON.stringify({label,mutation:mutate||'clean',received:page.__a8Pin,click,hover,tab,leave,back,away}));
+      if(away.open){await page.keyboard.press('Escape');await settle(page);}
+    }else console.log('A8 '+JSON.stringify({label,mutation:mutate||'clean',received:page.__a8Pin,touch:true}));
     // 1. Click (or tap): opens, focus in the field; a second activation closes and returns focus to the lens.
     if(options.touch)await lens.tap();else await lens.click();
     await settle(page);s=await state(page);
@@ -203,6 +259,9 @@ async function run(browser,width,failures,options={}){
       await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await settle(page);
       await page.mouse.move(f.x+f.width/2,f.y+f.height/2,{steps:8});await settle(page);
       s=await state(page);check(s.open && s.expanded==='true',`hover reopen ${JSON.stringify(s)}`);
+      // A8: the focus leaves while the pointer stays on the field: the panel stays open until the pointer leaves.
+      await page.evaluate(()=>document.activeElement?.blur());await settle(page);
+      s=await state(page);check(s.open && s.expanded==='true' && s.focus!=='search',`focus leaving under the pointer closed it ${JSON.stringify(s)}`);
       await page.mouse.move(1,height-2);await settle(page);
       s=await state(page);check(!s.open && s.expanded==='false' && s.focus!=='search',`pointer leaving did not close ${JSON.stringify(s)}`);
     }
@@ -230,7 +289,12 @@ async function run(browser,width,failures,options={}){
 module.exports={open,data,origin,noteSecurity};
 if(require.main===module) (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
-  const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  // A mutation must change the served copy, otherwise the run would prove nothing.
+  served('header-search.js',await fs.readFile(path.join(assets,'header-search.js')));
+  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking','--disable-sync',
+     '--disable-extensions','--disable-component-update','--no-default-browser-check','--no-first-run',
+     '--host-resolver-rules=MAP * ~NOTFOUND','--disable-features=MediaRouter,OptimizationHints,AutofillServerCommunication']});
+  console.log('Chrome '+browser.version());
   const failures=[];
   const runs=[[1440],[375],[320,{lang:'ar'}],[1440,{lang:'ar'}],[1440,{forced:true}],[375,{touch:true}],[1440,{legacy:true}],[375,{legacy:true}]];
   try{for(const [w,o] of runs){
