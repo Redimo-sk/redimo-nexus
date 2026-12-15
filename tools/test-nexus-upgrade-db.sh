@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS upgrade_probe_late (id INT PRIMARY KEY) ENGINE=InnoDB
 mkrel G "$W/src/D" 'addunit probe-contract.sql contract "USE nexus;
 DROP TABLE IF EXISTS upgrade_probe;"'
 mkrel A0 "$OLD" 'true'
-SYS='*.service *.timer *.socket redimo-nexus-connect nexus-pripojit nexus-browser-login.sh lan-tls.conf'
+SYS='*.service *.timer *.socket *.slice redimo-nexus-connect nexus-pripojit nexus-browser-login.sh lan-tls.conf'
 mkrel A1 "$OLD" 'rm -f -- $SYS; for f in $(cd "$NEW" && ls -d $SYS 2>/dev/null); do cp "$NEW/$f" .; done'
 RB=$(rev "$W/src/B"); RD=$(rev "$W/src/D"); RF=$(rev "$W/src/F"); RH=$(rev "$W/src/H"); RG=$(rev "$W/src/G")
 RA0=$(rev "$W/src/A0"); RA1=$(rev "$W/src/A1")
