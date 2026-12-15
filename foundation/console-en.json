@@ -894,5 +894,6 @@
   "V rozhovore ostali uložené. Ktoré to boli, konzola neukazuje. Ak ich má Codex dostať, pošli ich znova ako nové správy.": "They are still saved in the conversation. The console does not show which ones. If Codex should get them, send them again as new messages.",
   "Beriem na vedomie": "Got it",
   "Agent nemá povolenie na prácu cez API.": "The agent is not permitted to work via the API.",
-  "Práca cez API nepovolená": "Work via API not permitted"
+  "Práca cez API nepovolená": "Work via API not permitted",
+  "Agent si správu do 15 minút neprevzal, preto sa mu neodovzdala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore. Ak ju má agent dostať, pošli ju znova.": "The agent did not pick up the message within 15 minutes, so it was not handed over. The provider was not called and nothing was charged. The message is still in the conversation. If the agent should get it, send it again."
 }

@@ -5,6 +5,8 @@
 // without such a session the usual review follows, and a reply that does not name the route is not trusted.
 // 2001373: a Codex chatgpt_device addressee without a work session is refused by the server
 // (codex_work_session_required) at preview or at confirmation; the reviewed sentences E and F are shown.
+// 2001373 part 2: a chat selection through K9 (transport k9_api) shows only reviewed sentences: selection_expired
+// for failed, the answer with its connection, otherwise the generic line and never the raw code.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
@@ -15,6 +17,8 @@ const noSessionPreview='Správa sa neodoslala a ostáva uložená vo vlákne. K 
 const otherThreadPreview='Správa sa neodoslala a ostáva uložená vo vlákne. Pracovná relácia Codexa sa pripája len v koordinačnom vlákne projektu (pôvodne „Koordinácia“), v tomto rozhovore nebude pripojená. Tam mu napíš samostatnú správu určenú len jemu.';
 const otherThreadSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že pracovná relácia Codexa sa pripája len v koordinačnom vlákne projektu (pôvodne „Koordinácia“), nie v tomto rozhovore. Správa ostáva uložená vo vlákne. Tam mu napíš samostatnú správu určenú len jemu.';
 const noSessionSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správa ostáva uložená vo vlákne. Pošli ju znova, keď bude pracovná relácia pripojená.';
+const expiredLine='Agent si správu do 15 minút neprevzal, preto sa mu neodovzdala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore. Ak ju má agent dostať, pošli ju znova.';
+const genericLine='Potvrdenie pre tohto adresáta nie je dostupné.';
 const origin='https://owner.invalid';
 const scope={thread:17,message:29};
 const codex='647edb5c-1d2c-4c36-ab08-10200cf2077b';
@@ -32,7 +36,7 @@ async function check(browser,width,mode){
   const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
     item:[{id:17,name:'Team fixture',detail:'',kind:'chat',recipients:slots}],link:[],subscription:[],
     message:[{id:29,thread:17,at:'2026-01-03T08:00:00Z',body:'Local message only.',recipients:['codex','grok']}],l0_providers:slots};
-  let history=mode==='grok'?{state:'bridge_queued'}:null;
+  let history=mode==='grok'?{state:'bridge_queued'}:mode==='k9'?{state:'failed',code:'selection_expired',connection_id:grokLink}:null;
   page.on('pageerror',err=>errors.push(err.message));
   await page.addInitScript(()=>sessionStorage.setItem('access','synthetic'));
   await page.route('**/*',async r=>{
@@ -47,6 +51,7 @@ async function check(browser,width,mode){
         if(mode==='order')return ok({...scope,targets:[{provider:'grok',connection_id:'grok-link',state:'sent'}]});
         // Unit 0075: Grok over its registered bridge has no task, only the connection and the documented reply.
         if(mode==='grok')return ok({...scope,targets:[{provider:'grok',transport:'registered_grok',...history}]});
+        if(mode==='k9')return ok({...scope,targets:[{provider:'grok',transport:'k9_api',...history}]});
         return ok({...scope,targets:history?[{provider:'codex',connection_id:codex,task_id:91,transport:'manual_work_session',...history}]:
           [{provider:'codex',connection_id:codex,state:'review'}]});
       }
@@ -126,6 +131,25 @@ async function check(browser,width,mode){
       await team.getByText('Náhľad sa nepodarilo overiť.').waitFor();
       assert.deepEqual(calls.filter(q=>q.action!=='team_targets'),[]);
       return 'Grok registered bridge: queued, taken, answered without a task, unconnected answer refused';
+    }
+    if(mode==='k9'){
+      const grok=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="grok"]');
+      await team.getByText(expiredLine,{exact:true}).waitFor({state:'attached'});
+      if(!await team.evaluate(d=>d.open))await grok.click();
+      await team.getByText(expiredLine,{exact:true}).waitFor();
+      const again=async(next,line)=>{history=next;await grok.click();await grok.click();await team.getByText(line,{exact:true}).waitFor();};
+      // A code without a reviewed sentence, and selection_expired outside failed, get the generic line; no raw code.
+      await again({state:'failed',code:'x_novy_kod',connection_id:grokLink},genericLine);
+      assert.equal(await team.getByText('x_novy_kod').count(),0);
+      await again({state:'denied',code:'selection_expired',connection_id:grokLink},genericLine);
+      assert.equal(await team.getByText(expiredLine,{exact:true}).count(),0);
+      await again({state:'answered',connection_id:grokLink,reply:'Synthetic K9 reply.'},'Agent odpovedal');
+      await page.getByText('Synthetic K9 reply.',{exact:true}).waitFor();
+      // Without the connection the answer is not trusted.
+      await again({state:'answered',reply:'Unbound K9 reply.'},genericLine);
+      assert.equal(await page.getByText('Unbound K9 reply.').count(),0);
+      assert.deepEqual(calls.filter(q=>q.action!=='team_targets'),[]);
+      return 'K9 selection: expired sentence, unknown code generic, answered with connection only';
     }
     await team.getByRole('button',{name:'Náhľad pre manažéra'}).click();
     if(mode==='native'){
@@ -229,6 +253,7 @@ async function check(browser,width,mode){
     rows.push('1440 '+await check(browser,1440,'unnamed'));
     rows.push('1440 '+await check(browser,1440,'order'));
     rows.push('1440 '+await check(browser,1440,'grok'));
+    for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'k9'));
     console.log('PASS addressed message bridge in the conversation: '+rows.join('; '));
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1);});

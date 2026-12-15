@@ -887,5 +887,6 @@
   "V rozhovore ostali uložené. Ktoré to boli, konzola neukazuje. Ak ich má Codex dostať, pošli ich znova ako nové správy.": "V konverzaci zůstaly uložené. Které to byly, konzole neukazuje. Pokud je má Codex dostat, pošli je znovu jako nové zprávy.",
   "Beriem na vedomie": "Beru na vědomí",
   "Agent nemá povolenie na prácu cez API.": "Agent nemá oprávnění pracovat přes API.",
-  "Práca cez API nepovolená": "Práce přes API nepovolena"
+  "Práca cez API nepovolená": "Práce přes API nepovolena",
+  "Agent si správu do 15 minút neprevzal, preto sa mu neodovzdala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore. Ak ju má agent dostať, pošli ju znova.": "Agent si zprávu do 15 minut nepřevzal, proto mu nebyla předána. Poskytovatel nebyl volán a nic se neúčtovalo. Zpráva zůstala v konverzaci. Pokud ji má agent dostat, pošli ji znovu."
 }

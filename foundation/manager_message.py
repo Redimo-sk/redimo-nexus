@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Explicit owner delivery of an independently authorized text export on one node."""
+import re
 import hashlib
 import json
 from uuid import UUID
@@ -236,6 +237,40 @@ def _grok_receipts(cur, thread, message, target=None):
     return cur.fetchall()
 
 
+# 2001373 part 2 (contract 2001341 v3, point 5.5): a chat selection through K9 (the user's API key) keeps its state
+# and answer on its own row (k9_chat_target, unit 0097 of K9) and is read only through owner_k9_chat_history, scoped
+# like owner_bridge_history through owner_console_messages. Before that unit the view is absent and nothing is
+# listed. Only the known selection states are shown; a reply only with answered and a code only with denied, failed
+# and unknown (the console picks its catalogue sentence by the code and never shows an unknown code raw).
+K9_CHAT_STATES = frozenset({"reserved", "denied", "calling", "answered", "failed", "unknown", "discarded_after_revoke"})
+K9_CHAT_CODED = frozenset({"denied", "failed", "unknown"})
+
+
+def _k9_chat_history(cur, thread, message, addressed):
+    cur.execute("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='owner_k9_chat_history'")
+    columns = {row["COLUMN_NAME"] for row in cur.fetchall()}
+    if not {"thread", "message", "provider", "connection_id", "state", "reply"} <= columns:
+        return []
+    code = "code" if "code" in columns else "NULL AS code"
+    cur.execute(f"SELECT provider,connection_id,state,{code},reply FROM owner_k9_chat_history "
+                "WHERE thread=%s AND message=%s ORDER BY connection_id", (thread, message))
+    rows = []
+    for row in cur.fetchall():
+        state = row["state"]
+        if row["provider"] not in addressed or state not in K9_CHAT_STATES:
+            continue
+        entry = {"provider": row["provider"], "connection_id": row["connection_id"], "state": state,
+                 "transport": "k9_api"}
+        if (state in K9_CHAT_CODED and isinstance(row["code"], str)
+                and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", row["code"])):
+            entry["code"] = row["code"]
+        if state == "answered" and isinstance(row["reply"], str) and row["reply"].strip():
+            entry["reply"] = row["reply"]
+        rows.append(entry)
+    return rows
+
+
 def _delivery_receipts(addressed, targets):
     """Report durable evidence separately from actions available on the current connection."""
     states = {"bridge_queued": "approved", "bridge_received": "received", "uncertain": "uncertain", "ceo_issued": "issued", "picked_up": "collected",
@@ -375,6 +410,10 @@ def _team_targets(onboarding, payload):
                       for row in cur.fetchall() if row["provider"] in addressed]
             delivered = {(row["provider"],row["connection_id"]) for row in manual}
             targets = [row for row in targets if (row["provider"],row.get("connection_id")) not in delivered] + manual
+        k9 = _k9_chat_history(cur, thread, message, addressed)
+        if k9:
+            delivered = {(row["provider"],row["connection_id"]) for row in k9}
+            targets = [row for row in targets if (row["provider"],row.get("connection_id")) not in delivered] + k9
     # Preserve the old shape for pending/uncertain rows. Only a completed effect has an answer.
     for row in targets:
         if row.get("reply") is None:

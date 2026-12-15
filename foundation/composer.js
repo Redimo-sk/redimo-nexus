@@ -538,10 +538,22 @@ function teamMessageActions(parent,scope,recipients,latest){
       });
       if(focus)retry.focus();
     }
+    // 2001373 part 2 (contract 2001341 v3): a chat selection through K9. Sentences only from the reviewed catalogue;
+    // a state or code without a reviewed sentence gets the generic one, never the raw code.
+    function showK9(box,target){
+      if(target.state==='answered' && typeof target.connection_id==='string' && target.connection_id.trim() &&
+        typeof target.reply==='string' && target.reply.trim()){
+        add(box,'p','Agent odpovedal');showReply(target);return;
+      }
+      const coded={failed:{selection_expired:'Agent si správu do 15 minút neprevzal, preto sa mu neodovzdala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore. Ak ju má agent dostať, pošli ju znova.'}};
+      const text=Object.hasOwn(coded,target.state) && Object.hasOwn(coded[target.state],target.code)?coded[target.state][target.code]:null;
+      add(box,'p',text||'Potvrdenie pre tohto adresáta nie je dostupné.');
+    }
     async function showTarget(box,target,readiness){
       if(target.provider==='claude' && target.reason===pickupLeaseReason && !target.state){
         showLeaseNotice(box,target,false);return;
       }
+      if(target.transport==='k9_api'){showK9(box,target);return;}
       const manual=target.transport==='manual_work_session';
       const registeredGrok=target.provider==='grok' && target.transport==='registered_grok';
       if((target.provider==='claude' || manual || registeredGrok) && target.state==='answered'){
