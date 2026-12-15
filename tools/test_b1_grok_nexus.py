@@ -1514,10 +1514,13 @@ class LauncherB1(unittest.TestCase):
         script = ("import json,os,sys;sys.path.insert(0,%r);import grok_nexus_spustac as s;"
                   "nspid=[l.split()[1:] for l in open('/proc/self/status') if l.startswith('NSpid')];"
                   "print(json.dumps([os.getpid(), nspid, s.proc_pid_proof()]))") % str(ROOT / "foundation")
+        # R7 k3 (drobny): only an unusable unshare skips; once it works, the checked run must succeed
+        probe = subprocess.run([unshare, "-pf", "--mount-proc", "true"], capture_output=True, text=True, timeout=60)
+        if probe.returncode != 0:
+            self.skipTest("unshare: " + probe.stderr.strip()[:80])
         run = subprocess.run([unshare, "-pf", "--mount-proc", "sh", "-c", '"$0" -I -B -c "$1"; exit $?', sys.executable, script],
                              capture_output=True, text=True, timeout=60)
-        if run.returncode != 0:
-            self.skipTest("unshare: " + run.stderr.strip()[:80])
+        self.assertEqual(run.returncode, 0, run.stderr)
         pid, nspid, proof = json.loads(run.stdout)
         self.assertGreater(pid, 1)                  # not the namespace's pid 1 (sh is)
         self.assertEqual(nspid, [[str(pid)]])       # NSpid lists one number: the case NSpid alone gets wrong
