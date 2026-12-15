@@ -49,6 +49,10 @@ for line in sys.stdin:
     note("in", frame)
     method, rid, params = frame.get("method"), frame.get("id"), frame.get("params") or {}
     if method == "initialize":
+        if mode == "non_integer_rpc_ids":
+            assert rid == 1
+            for alias in (True, float(rid), str(rid)):
+                out({"jsonrpc": "2.0", "id": alias, "result": {"protocolVersion": 2}})
         out({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 2 if mode == "badproto" else 1,
                                                     "agentCapabilities": {"loadSession": True}}})
     elif method == "session/load":
@@ -87,6 +91,31 @@ for line in sys.stdin:
                  "params": {"update": {"sessionUpdate": "agent_message_chunk",
                                        "content": {"type": "text", "text": "missing"}}}})
             out({"jsonrpc": "2.0", "id": rid - 1, "result": {"stopReason": "cancelled"}})
+        if mode == "near_miss_text_sessions":
+            for foreign in (sid + "x", sid[:-1], "", 123):
+                chunk(foreign, "unrelated")
+        if mode == "non_integer_rpc_ids":
+            for alias in (float(rid), str(rid)):
+                out({"jsonrpc": "2.0", "id": alias, "result": {"stopReason": "cancelled"}})
+        if mode in ("update_list", "update_null", "content_list", "content_null",
+                    "foreign_tool_call", "foreign_tool_call_update", "foreign_subagent_update",
+                    "null_session", "missing_session"):
+            update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "invalid"}}
+            event = {"sessionId": sid, "update": update}
+            if mode.startswith("update_"):
+                event["update"] = [] if mode == "update_list" else None
+            elif mode.startswith("content_"):
+                update["content"] = [] if mode == "content_list" else None
+            elif mode.startswith("foreign_"):
+                event["sessionId"] = sid + "x"
+                event["update"] = {"sessionUpdate": mode.removeprefix("foreign_"), "toolCallId": "t1"}
+            else:
+                event["update"] = {"sessionUpdate": "tool_call", "toolCallId": "t1"}
+                if mode == "null_session":
+                    event["sessionId"] = None
+                else:
+                    del event["sessionId"]
+            out({"jsonrpc": "2.0", "method": "session/update", "params": event})
         if mode not in ("empty", "foreign_only"):
             chunk(sid, "Hello ")
             chunk(sid, "world")
@@ -225,6 +254,24 @@ class GrokAcpTest(unittest.TestCase):
         self.assertEqual(self.ask(mode="mixed"), "Hello world")
         with self.assertRaisesRegex(ProviderFailure, "provider_invalid_output"):
             self.ask(mode="foreign_only")
+
+    def test_near_miss_text_session_ids_do_not_contribute(self):
+        self.assertEqual(self.ask(mode="near_miss_text_sessions"), "Hello world")
+
+    def test_rpc_response_ids_must_be_integers_including_initialize(self):
+        self.assertEqual(self.ask(mode="non_integer_rpc_ids"), "Hello world")
+        self.assertEqual(self.entries("in")[0]["id"], 1)
+
+    def test_invalid_prompt_updates_are_outcome_unknown(self):
+        for mode in ("update_list", "update_null", "content_list", "content_null", "foreign_only",
+                     "foreign_tool_call", "foreign_tool_call_update", "foreign_subagent_update",
+                     "null_session", "missing_session"):
+            with self.subTest(mode=mode):
+                with self.assertRaises(ProviderOutcomeUnknown) as caught:
+                    self.ask(mode=mode)
+                self.assertIs(type(caught.exception), ProviderOutcomeUnknown)
+                self.assertEqual(str(caught.exception), "provider_invalid_output")
+                self.assertEqual(caught.exception.acp_step, "prompt")
 
     def test_bad_turns_fail_with_fixed_codes(self):
         for mode, code in (("cancel", "provider_invalid_output"), ("empty", "provider_invalid_output"),

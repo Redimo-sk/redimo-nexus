@@ -145,20 +145,25 @@ class _Agent:
                        "error": {"code": -32601, "message": "method not available"}})
 
     def _update(self, message, session):
-        # A session/update notification has no request id. Only the exact
-        # active prompt's session may contribute text or tool events.
+        # Only the prompt session can supply text. A tool event anywhere
+        # in this prompt's process invalidates the turn, including child sessions.
         params = message.get("params")
-        if not isinstance(params, dict) or params.get("sessionId") != session:
+        if not isinstance(params, dict):
             return
         update = params.get("update")
-        if not isinstance(update, dict):
-            raise AcpFailure("provider_invalid_output")
-        kind = update.get("sessionUpdate")
-        if kind in TOOL_UPDATES:
+        kind = update.get("sessionUpdate") if isinstance(update, dict) else None
+        if isinstance(kind, str) and kind in TOOL_UPDATES:
             self.tool_seen = True
-        elif kind == "agent_message_chunk" and self.collect:
-            content = update.get("content") or {}
-            if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
+            return
+        if params.get("sessionId") != session:
+            return
+        if not isinstance(kind, str):
+            raise AcpFailure("provider_invalid_output")
+        if kind == "agent_message_chunk" and self.collect:
+            content = update.get("content")
+            if not isinstance(content, dict):
+                raise AcpFailure("provider_invalid_output")
+            if content.get("type") == "text" and isinstance(content.get("text"), str):
                 self.chunks.append(content["text"])
                 if sum(map(len, self.chunks)) > 4 * ANSWER_LIMIT:
                     raise AcpFailure("provider_output_too_large")
