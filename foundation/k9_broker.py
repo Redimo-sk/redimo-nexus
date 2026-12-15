@@ -455,7 +455,7 @@ class Broker:
         self.vault = vault
         # The xAI switch (k9_xai_slot_approve, k9_xai_slot_issue) is off unless the unit gives --xai-issue. Off, no
         # xAI identity approval is recorded and no xAI place is issued or bound (conditions N2 and N3 of the R7 of
-        # unit 0095 v2): a store or rotate keeps the key saved without a binding, connect answers unavailable.
+        # unit 0095 v2): a store or rotate keeps the key saved without a binding, connect is unsupported_method.
         self.xai_issue = xai_issue is True
         self.methods = wire.methods() if table is None else table
         self.run_dir = Path(run or wire.RUN)
@@ -793,9 +793,11 @@ class Broker:
             wire.require(not row['connection_id'], 'conflict')
             xai = (row['provider'], row['access_method']) == XAI
             wire.require(xai or 'identity_confirm' not in data)
+            # With the xAI switch off connect binds nothing and records nothing, before the identity confirmation is
+            # asked: unsupported_method as the adapter guard answers for a suspended method (the console turns a code
+            # outside its table into vault_unavailable, which would mislead the owner).
+            wire.require(not xai or self.xai_issue, 'unsupported_method')
             identity = identity_of(data, required=True) if xai else None
-            # With the xAI switch off connect binds nothing: no approval, no place, the request is not recorded.
-            wire.require(not xai or self.xai_issue, 'unavailable')
             consent_rid = self.written(cur, row)
             self.begin(cur, rid, 'connect', fp, account)
             if identity is not None:

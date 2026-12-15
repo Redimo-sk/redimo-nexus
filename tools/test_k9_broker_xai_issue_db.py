@@ -3,8 +3,9 @@
 """K9: the xAI switch of the broker (--xai-issue) is off unless the unit gives it. Until the fix of conditions N2 and
 N3 of the R7 of unit 0095 v2 is in the release, no xAI place may be issued. Off, a store or rotate of an xAI key with
 the owner's identity confirmation records no approval and keeps the key saved without a binding, and connect answers
-unavailable and writes nothing: the broker calls neither k9_xai_slot_approve nor k9_xai_slot_issue. The same account
-binds as soon as the switch is on (control). The broker unit never gives the switch.
+unsupported_method (as for a suspended method) and writes nothing, before it asks for the identity confirmation: the
+broker calls neither k9_xai_slot_approve nor k9_xai_slot_issue. The same account binds as soon as the switch is on
+(control). The broker unit never gives the switch.
 
 Runs like test_k9_broker_slot_db, on its fixture and database: only as root in a disposable container without
 network, with NEXUS_K9_SLOT_QA=1."""
@@ -21,7 +22,7 @@ import test_k9_broker_slot_db as slot  # noqa: E402
 base, scalar = slot.base, slot.scalar
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ('test_off_store_and_rotate_record_no_approval_and_issue_no_place',
-         'test_off_connect_is_unavailable_and_writes_nothing', 'test_the_switch_is_the_only_difference',
+         'test_off_connect_is_unsupported_and_writes_nothing', 'test_the_switch_is_the_only_difference',
          'test_the_unit_never_gives_the_switch')
 
 
@@ -76,16 +77,16 @@ class BrokerXaiOff(slot.BrokerSlot):
                      identity_confirm=dict(self.confirm, sha256='0' * 64)), 'identity_confirm_stale')
         self.assertEqual(self.xai_calls(), [])
 
-    def test_off_connect_is_unavailable_and_writes_nothing(self):
+    def test_off_connect_is_unsupported_and_writes_nothing(self):
         account = self.store('grok', 'xai_vault_api')
         rid = base.uid()
         self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=account, expected_generation=1,
-                     request_id=rid, actor=base.ACTOR, identity_confirm=self.confirm), 'unavailable')
+                     request_id=rid, actor=base.ACTOR, identity_confirm=self.confirm), 'unsupported_method')
         self.assertEqual(scalar('SELECT COUNT(*) FROM k9_request WHERE request_id=%s', (rid,)), 0)
         self.assertEqual((self.binding(account), self.approvals(account), self.xai_calls()), ([], 0, []))
-        # Without the identity confirmation the answer is the one of the switch on.
+        # Without the identity confirmation too: the owner is not asked to confirm what cannot be bound.
         self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=account, expected_generation=1,
-                     request_id=base.uid(), actor=base.ACTOR), 'identity_confirm_required')
+                     request_id=base.uid(), actor=base.ACTOR), 'unsupported_method')
         # A key of another provider binds as before.
         other = self.store()
         self.assertEqual(len(self.binding(other)), 1)
