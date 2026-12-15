@@ -167,9 +167,16 @@ class BrokerSlot(unittest.TestCase):
         return self.b.connect(dict(action='connect', account_id=account, expected_generation=generation,
                                    request_id=rid or base.uid(), actor=base.ACTOR, **extra))
 
+    def card_model(self, account):
+        """E of an unpinned account without a confirmed model (contract K3 v4 point 7 step 2): the default item of its
+        method's model list (2001375), else the unknown model ''."""
+        method = scalar('SELECT access_method FROM k9_account WHERE account_id=%s', (account,))
+        return next((m['id'] for m in self.b.methods[method].get('models') or [] if m.get('default') is True), '')
+
     def verified(self, account, generation=1):
         self.assertEqual(self.b.verify(dict(action='verify', account_id=account, expected_generation=generation,
-                                            request_id=base.uid(), expected_model=''))['state'], 'verifying')
+                                            request_id=base.uid(), expected_model=self.card_model(account)))['state'],
+                         'verifying')
         end = time.monotonic() + 30
         while time.monotonic() < end:
             state = self.b.status(dict(action='status', account_id=account))
@@ -252,7 +259,7 @@ class BrokerSlot(unittest.TestCase):
         self.assertEqual(self.binding(unbound), [])
         vrid = base.uid()
         self.refused(lambda d: self.b.verify(d), dict(action='verify', account_id=unbound, expected_generation=1,
-                     request_id=vrid, expected_model=''), 'not_connected')
+                     request_id=vrid, expected_model=self.card_model(unbound)), 'not_connected')
         self.assertEqual(scalar('SELECT COUNT(*) FROM k9_request WHERE request_id=%s', (vrid,)), 0)
         self.refused(lambda d: self.b.connect(d), dict(action='connect', account_id=unbound, expected_generation=1,
                      request_id=base.uid(), actor=base.ACTOR), 'identity_confirm_required')

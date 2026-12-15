@@ -139,9 +139,13 @@ def run(api_first,remove_api,real=None):
                              credential=fixture,request_id=uid(),**consent))['account_id']
         expected[account]=hashlib.sha256(fixture.encode()).hexdigest()
         assert 'connection_id' not in b.status(dict(action='status',account_id=account))
-        # V2 point 1.5: verify never binds; without the current place the card offers Connect.
+        # V2 point 1.5: verify never binds; without the current place the card offers Connect. Contract K3 v4 point 7
+        # steps 2 and 4: an unpinned account without a confirmed model needs expected_model; its effective model is the
+        # default item of the method's list (2001375), the model the card shows.
+        card_model=next(m['id'] for m in b.methods['xai_vault_api']['models'] if m.get('default') is True)
         try:
-            b.verify(dict(action='verify',account_id=account,expected_generation=1,request_id=uid(),expected_model=''))
+            b.verify(dict(action='verify',account_id=account,expected_generation=1,request_id=uid(),
+                          expected_model=card_model))
             raise AssertionError('verify of an xAI key without its place')
         except wire.Refused as exc:
             assert exc.code=='not_connected', exc.code
@@ -151,10 +155,8 @@ def run(api_first,remove_api,real=None):
         assert done['bound'] is True and done['generation']==1 and done['state']=='key_saved', done
         cid=b.status(dict(action='status',account_id=account))['connection_id']
         allow_api(cid)
-        # Contract K3 v4 point 7 step 4: an unpinned account without a confirmed model needs expected_model; the
-        # method has no model list, so its effective model is the unknown model ''.
-        assert b.verify(dict(action='verify',account_id=account,expected_generation=1,request_id=uid(),
-                             expected_model=''))['state']=='verifying'
+        assert card_model and b.verify(dict(action='verify',account_id=account,expected_generation=1,
+                                            request_id=uid(),expected_model=card_model))['state']=='verifying'
         end=time.monotonic()+30
         while True:
             state=b.status(dict(action='status',account_id=account))
