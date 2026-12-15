@@ -1,6 +1,6 @@
 # REDIMO Nexus Individual Contributor License Agreement (CLA)
 
-Version 1.0, effective 12 December 2026
+Version 1.1, effective 16 December 2026
 
 This agreement is between you, the individual who signs it ("You"), and Ing. Mgr. Milan
 Pleško, entrepreneur (sole trader), ID No. (IČO) 44 103 841, Sasinkova 539/13, 915 01 Nové
@@ -123,20 +123,32 @@ title, non-infringement, merchantability or fitness for a particular purpose.
 
 ## 8. Personal data
 
-8.1 The Maintainer processes the following personal data about You: name, e-mail address,
-GitHub account and the date and time of signature.
+8.1 The Maintainer processes the following personal data about You: name and GitHub account,
+the comment and pull request in which You signed, and the date and time of signature.
 
 8.2 Purpose: keeping a record of the licences granted under this agreement.
 
 8.3 Legal basis: performance of this agreement (Article 6(1)(b) GDPR) and the Maintainer's
 legitimate interest in proving the licences (Article 6(1)(f) GDPR).
 
-8.4 Retention: as long as rights in Your Contributions last.
+8.4 Retention: as long as Your Contribution is used or distributed in the Project and for
+10 years after it is removed or its distribution ends.
 
 8.5 You have the rights under Articles 15 to 21 GDPR (access, rectification, erasure,
 restriction, data portability and objection) and the right to lodge a complaint with a
 supervisory authority, in Slovakia the Office for Personal Data Protection of the Slovak
 Republic. Contact: info@redimo.sk.
+
+8.6 Recipients: GitHub, Inc. (USA), as the provider of the platform and of GitHub Actions on
+which Your signature is recorded and checked. The transfer to the USA relies on the European
+Commission adequacy decision for the EU-U.S. Data Privacy Framework (Decision (EU) 2023/1795).
+The Maintainer does not pass Your data to anyone else.
+
+8.7 Providing this data is a condition for concluding this agreement. Without it, the
+Maintainer cannot accept Your Contribution.
+
+8.8 Right to object: You may object at any time, on grounds relating to Your particular
+situation, to processing based on the Maintainer's legitimate interest (Article 21 GDPR).
 
 ## 9. Conclusion, scope and termination
 
