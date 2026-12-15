@@ -65,6 +65,62 @@ class CodexCatalogTest(unittest.TestCase):
         self.assertEqual(set(catalog.PROVIDERS["codex"].login_methods), {"subscription"})
         self.assertIsNone(catalog.PROVIDERS["codex"].addressed_link)
 
+    def test_diagnostic_item_does_not_replace_a_completed_message(self):
+        def event(kind, item=None):
+            data = {"type": kind}
+            if item is not None:
+                data["item"] = {"type": item, "text": "OK" if item == "agent_message" else "never echo"}
+            return json.dumps(data).encode()
+
+        start = event("turn.started")
+        end = event("turn.completed")
+        msg = event("item.completed", "agent_message")
+        warning = event("item.completed", "error")
+        for parts in ([start, warning, msg, end], [start, msg, warning, end]):
+            self.assertEqual(catalog._codex_reply(b"\n".join(parts)), "OK")
+        for parts in ([start, warning, end], [start, msg, event("error"), end],
+                      [start, msg, event("turn.failed"), end], [start, msg, warning],
+                      [start, msg, end, start, warning, end], [start, msg, start, end],
+                      [start, msg, end, msg], [msg, end], [start, event("item.started", "command_execution"), msg, end],
+                      [start, msg, event("turn.completed", "error")], [start, msg, b"null", end]):
+            with self.subTest(parts=parts), self.assertRaises(ValueError):
+                catalog._codex_reply(b"\n".join(parts))
+
+    def test_completion_order_and_replays(self):
+        def message(value, **fields):
+            return {"type": "item.completed", "item": {"type": "agent_message", "text": value, **fields}}
+
+        def decode(items):
+            events = [{"type": "turn.started"}, *items, {"type": "turn.completed"}]
+            return catalog._codex_reply(b"\n".join(json.dumps(e).encode() for e in events))
+
+        a = message("A", id="a")
+        b = message("B", id="b")
+        diagnostic = {"type": "item.completed", "item": {"type": "error", "text": "warning"}}
+        legacy = message("legacy")
+        for label, sequence, expected in (
+                ("one legacy", [legacy], "legacy"),
+                ("repeat", [a, a], "A"),
+                ("last distinct", [a, b], "B"),
+                ("replay", [a, b, a], "B"),
+                ("interleaved", [a, diagnostic, b, diagnostic, a, b], "B"),
+                ("opaque IDs", [a, message("B", id=" a"), a], "B")):
+            with self.subTest(case=label):
+                self.assertEqual(decode(sequence), expected)
+        for label, sequence in (
+                ("conflict", [a, message("C", id="a")]),
+                ("conflict after B", [a, b, message("C", id="a")]),
+                ("missing ID after A", [a, legacy]),
+                ("missing ID before B", [legacy, b]),
+                ("two legacy", [legacy, legacy]),
+                ("empty B", [a, message("", id="b"), a]),
+                ("oversize B", [a, message("x" * 16001, id="b"), a])):
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                decode(sequence)
+        for invalid in ("", " \t", None, 1, True, [], {}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode([message("A", id=invalid)])
+
     def test_sign_in_state_without_model_turn(self):
         os.environ["FAKE_MODE"] = "signed_out"
         self.assertFalse(self.app.signed_in())
