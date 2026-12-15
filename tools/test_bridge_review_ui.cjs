@@ -5,8 +5,10 @@
 // without such a session the usual review follows, and a reply that does not name the route is not trusted.
 // 2001373: a Codex chatgpt_device addressee without a work session is refused by the server
 // (codex_work_session_required) at preview or at confirmation; the reviewed sentences E and F are shown.
-// 2001373 part 2: a chat selection through K9 (transport k9_api) shows only reviewed sentences: selection_expired
-// for failed, the answer with its connection, otherwise the generic line and never the raw code.
+// 2001373 part 2: a chat selection through K9 (transport k9_api) shows only reviewed words (contract 2001341 v5,
+// Konzola V4): the label at the name and the sentence in the detail for every state and code, the fallback FD or F
+// for an unknown code, never the raw code; the answer only with its connection; with route_conflict the other
+// route keeps its own state.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
@@ -19,6 +21,9 @@ const otherThreadSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrden�
 const noSessionSend='Správa sa neodoslala a nič sa nespustilo. Pri potvrdení sa ukázalo, že k tomuto rozhovoru nie je pripojená pracovná relácia Codexa. Ani pripojený účet Codex ešte neznamená pripojenú reláciu v tomto rozhovore. Správa ostáva uložená vo vlákne. Pošli ju znova, keď bude pracovná relácia pripojená.';
 const expiredLine='Agent si správu do 15 minút neprevzal, preto sa mu neodovzdala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore. Ak ju má agent dostať, pošli ju znova.';
 const genericLine='Potvrdenie pre tohto adresáta nie je dostupné.';
+// The sentences and labels reviewed by Konzola (V4, d3fd0800), word for word.
+const k9Words={"U": "Nie je isté, či poskytovateľ správu spracoval. Volanie mohlo prebehnúť a mohlo byť účtované. Nexus ho sám neopakuje. Či správu pošleš znova, rozhodneš ty.", "D": "Povolenie pre tohto agenta sa medzitým odvolalo, preto sa odpoveď neuložila ani nezobrazila. Poskytovateľ však odpovedal, takže volanie prebehlo a môže byť účtované. Nexus správu sám neopakuje; či ju pošleš znova, rozhodneš ty.", "A": "Správa sa neodoslala, lebo chýba súhlas alebo povolenie na používanie kľúča API pre tohto agenta, alebo sa medzitým zmenilo. Poskytovateľ nebol volaný a nič sa neúčtovalo. Skontroluj súhlas na karte agenta a pošli správu znova.", "B": "Správa sa neodoslala, lebo účet alebo pripojenie agenta sa medzitým zmenilo alebo nie je aktívne. Poskytovateľ nebol volaný a nič sa neúčtovalo. Skontroluj pripojenie na karte agenta a pošli správu znova.", "C": "Správa sa neodoslala, lebo Nexus zvolený model alebo spôsob pripojenia zatiaľ nepodporuje. Poskytovateľ nebol volaný a nič sa neúčtovalo. Na karte agenta vyber iný model alebo pripojenie.", "P": "Poskytovateľ správu odmietol: neprijal kľúč API alebo zvolený model nie je dostupný. Odpoveď neprišla. O účtovaní tohto volania Nexus nevie; skontroluj to u poskytovateľa. Nexus správu sám neopakuje. Skontroluj kľúč a model na karte agenta.", "T": "Správa s prílohou sa cez kľúč API neposiela. Poskytovateľ nebol volaný a nič sa neúčtovalo. Pošli správu bez prílohy alebo ju pošli agentovi, ktorého pripojenie prílohy podporuje.", "F": "Správa sa neodoslala alebo ju poskytovateľ odmietol, Nexus to nevie rozlíšiť. Odpoveď neprišla. O účtovaní Nexus nevie; skontroluj to u poskytovateľa. Nexus správu sám neopakuje. Skontroluj pripojenie na karte agenta a podľa uváženia pošli správu znova.", "FD": "Správa sa neodoslala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore; skontroluj pripojenie na karte agenta a pošli ju znova.", "R": "Túto správu už agentovi doručuje iné pripojenie, preto sa cez kľúč API neposlala druhýkrát. Cez kľúč API sa poskytovateľ nevolal a nič sa tadiaľ neúčtovalo; o účtovaní druhého pripojenia táto správa nehovorí. Stav doručenia nájdeš pri tomto agentovi pri druhom pripojení. Nie je potrebné ju posielať znova.", "S": "Pri príprave odoslania nastala chyba v Nexuse, preto sa správa cez kľúč API neodoslala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore; skús ju poslať znova.", "V": "Správa sa neodoslala, lebo trezor Nexusu s kľúčom API je zamknutý alebo nedostupný. Poskytovateľ nebol volaný a nič sa neúčtovalo. Keď bude trezor znova dostupný, pošli správu znova.", "K": "Spojenie cez kľúč API je práve zaneprázdnené, preto sa správa neodoslala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Pošli správu o chvíľu znova.", "M": "Správa sa neodoslala, lebo zvolený model sa medzitým zmenil alebo ešte nie je potvrdený. Poskytovateľ nebol volaný a nič sa neúčtovalo. Potvrď model na karte agenta a pošli správu znova.", "BI": "Správa sa cez kľúč API neodoslala, lebo je prázdna, príliš dlhá alebo obsahuje nepovolený znak. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore; uprav ju a pošli znova.", "AA": "Správa sa neodoslala, lebo pre tohto poskytovateľa máš zapnutý chat cez kľúč API pri viacerých účtoch a Nexus nevie, ktorý použiť. Poskytovateľ nebol volaný a nič sa neúčtovalo. Na karte agenta nechaj chat cez kľúč API zapnutý len pri jednom účte a pošli správu znova."};
+const k9Labels={"L1": "Neodoslané", "L2": "Poskytovateľ odmietol", "L3": "Bez odpovede", "L4": "Odpoveď sa nezobrazila", "L5": "Doručuje iné pripojenie"};
 const origin='https://owner.invalid';
 const scope={thread:17,message:29};
 const codex='647edb5c-1d2c-4c36-ab08-10200cf2077b';
@@ -51,7 +56,7 @@ async function check(browser,width,mode){
         if(mode==='order')return ok({...scope,targets:[{provider:'grok',connection_id:'grok-link',state:'sent'}]});
         // Unit 0075: Grok over its registered bridge has no task, only the connection and the documented reply.
         if(mode==='grok')return ok({...scope,targets:[{provider:'grok',transport:'registered_grok',...history}]});
-        if(mode==='k9')return ok({...scope,targets:[{provider:'grok',transport:'k9_api',...history}]});
+        if(mode==='k9')return ok({...scope,targets:Array.isArray(history)?history:[{provider:'grok',transport:'k9_api',...history}]});
         return ok({...scope,targets:history?[{provider:'codex',connection_id:codex,task_id:91,transport:'manual_work_session',...history}]:
           [{provider:'codex',connection_id:codex,state:'review'}]});
       }
@@ -134,22 +139,56 @@ async function check(browser,width,mode){
     }
     if(mode==='k9'){
       const grok=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="grok"]');
+      const label=async text=>{await page.waitForFunction(([node,words])=>node.querySelector('.rd-state-label')?.textContent===words,
+        [await grok.elementHandle(),text]);};
       await team.getByText(expiredLine,{exact:true}).waitFor({state:'attached'});
       if(!await team.evaluate(d=>d.open))await grok.click();
       await team.getByText(expiredLine,{exact:true}).waitFor();
-      const again=async(next,line)=>{history=next;await grok.click();await grok.click();await team.getByText(line,{exact:true}).waitFor();};
-      // A code without a reviewed sentence, and selection_expired outside failed, get the generic line; no raw code.
-      await again({state:'failed',code:'x_novy_kod',connection_id:grokLink},genericLine);
-      assert.equal(await team.getByText('x_novy_kod').count(),0);
-      await again({state:'denied',code:'selection_expired',connection_id:grokLink},genericLine);
-      assert.equal(await team.getByText(expiredLine,{exact:true}).count(),0);
-      await again({state:'answered',connection_id:grokLink,reply:'Synthetic K9 reply.'},'Agent odpovedal');
+      await label('Stav sa nepodarilo overiť');
+      const again=async(next,line,mark)=>{history=next;await grok.click();await grok.click();
+        await team.getByText(line,{exact:true}).waitFor();if(mark)await label(mark);};
+      const cases=[
+        [{state:'unknown',code:'provider_invalid_output'},'U','Výsledok je neurčitý'],
+        [{state:'discarded_after_revoke'},'D',k9Labels.L4],
+        [{state:'denied',code:'consent_missing'},'A',k9Labels.L1],
+        [{state:'denied',code:'api_not_allowed'},'A',k9Labels.L1],
+        [{state:'denied',code:'slot_inactive'},'B',k9Labels.L1],
+        [{state:'denied',code:'model_invalid'},'C',k9Labels.L1],
+        [{state:'denied',code:'attachments_unsupported'},'T',k9Labels.L1],
+        [{state:'denied',code:'route_conflict'},'R',k9Labels.L5],
+        [{state:'denied',code:'select_failed'},'S',k9Labels.L1],
+        [{state:'denied',code:'body_invalid'},'BI',k9Labels.L1],
+        [{state:'denied',code:'account_ambiguous'},'AA',k9Labels.L1],
+        [{state:'denied',code:'selection_expired'},'FD',k9Labels.L1],
+        [{state:'denied',code:'constructor'},'FD',k9Labels.L1],
+        [{state:'failed',code:'consent_stale'},'A',k9Labels.L1],
+        [{state:'failed',code:'identity_confirm_stale'},'B',k9Labels.L1],
+        [{state:'failed',code:'unsupported_method'},'C',k9Labels.L1],
+        [{state:'failed',code:'model_unconfirmed'},'M',k9Labels.L1],
+        [{state:'failed',code:'vault_locked'},'V',k9Labels.L1],
+        [{state:'failed',code:'busy'},'K',k9Labels.L1],
+        [{state:'failed',code:'provider_rejected_key'},'P',k9Labels.L2],
+        [{state:'failed',code:'model_unavailable'},'P',k9Labels.L2],
+        [{state:'failed',code:'x_novy_kod'},'F',k9Labels.L3],
+        [{state:'failed',code:'__proto__'},'F',k9Labels.L3]];
+      for(const [next,word,mark] of cases){
+        await again({connection_id:grokLink,...next},k9Words[word],mark);
+        // A raw code is never shown.
+        if(next.code)assert.equal(await team.getByText(next.code).count(),0,next.code);
+      }
+      // Reserved and taken have no sentence: the detail says the state in the words of the mark.
+      await again({state:'reserved',connection_id:grokLink},'Schválené, čaká na prevzatie','Schválené, čaká na prevzatie');
+      await again({state:'calling',connection_id:grokLink},'Prevzaté','Prevzaté');
+      // With route_conflict the other route keeps its own state at the name; both are in the detail.
+      await again([{provider:'grok',transport:'k9_api',state:'denied',code:'route_conflict'},
+        {provider:'grok',transport:'registered_grok',state:'bridge_queued'}],k9Words.R,'Schválené, čaká na prevzatie');
+      await again({state:'answered',connection_id:grokLink,reply:'Synthetic K9 reply.'},'Agent odpovedal','Agent odpovedal');
       await page.getByText('Synthetic K9 reply.',{exact:true}).waitFor();
       // Without the connection the answer is not trusted.
-      await again({state:'answered',reply:'Unbound K9 reply.'},genericLine);
+      await again({state:'answered',reply:'Unbound K9 reply.'},genericLine,'Prevzaté');
       assert.equal(await page.getByText('Unbound K9 reply.').count(),0);
       assert.deepEqual(calls.filter(q=>q.action!=='team_targets'),[]);
-      return 'K9 selection: expired sentence, unknown code generic, answered with connection only';
+      return 'K9 selection: every reviewed label and sentence, fallbacks, no raw code, other route kept, answered with connection only';
     }
     await team.getByRole('button',{name:'Náhľad pre manažéra'}).click();
     if(mode==='native'){

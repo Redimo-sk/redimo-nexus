@@ -112,6 +112,8 @@ def connected_recipients(slots):
 # on: a regular file owned by root, not writable by group or others, containing "on". Neither the console account nor
 # an AI manager can create or change it. While off, no text for an AI manager is stored or handed over.
 AI_MANAGER_MESSAGES = "/etc/redimo-nexus/ai-manager-messages"
+# Contract 2001341 v5, point 5.1: the session variables of the K9 trigger, cleared after every message.
+K9_CLEAR = "SET @nexus_k9_request=NULL, @nexus_k9_model=NULL"
 
 
 def ai_manager_messages_enabled(path=None):
@@ -636,29 +638,61 @@ class OwnerStore:
             cur.execute("SET @p4_direct_request=%s",(rid if p4 else None,))
             if direct and "claude" in targets and "claude" not in online and self.terminal_address(cur,dest)[0]:
                 online.append("claude")
-            if "primary_preference" in data:
-                guard=data["primary_preference"]
-                if not isinstance(guard,dict) or set(guard)!={"revision","connection_id","provider"}:
-                    raise ValueError("invalid_preference")
-                provider,cid=self.primary_identity({key:guard[key] for key in ("provider","connection_id")})
-                rev=guard["revision"]
-                if targets!=[provider] or type(rev) is not int or not 1<=rev<2**63:
-                    raise ValueError("invalid_preference")
-                # The confirmed terminal account is checked inside the INSERT transaction by thread-primary (0054).
-                if provider=="claude":
-                    online=[provider]
-                if bridged:
-                    cur.execute("SET @nexus_grok_request=%s, @nexus_grok_connection=%s", (rid, cid))
-                cur.execute("CALL owner_post_primary(%s,%s,%s,%s,%s,%s,%s,%s)",
-                            (dest,rid,body,files,provider,cid,rev,json.dumps(online)))
-            else:
-                if bridged:
-                    cur.execute("SET @nexus_grok_request=%s", (rid,))
-                cur.execute("CALL owner_post_addressed(%s,%s,%s,%s,%s,%s)",
-                            (dest,rid,body,files,json.dumps(sorted(targets)),json.dumps(online)))
-            mid = cur.fetchone()["message_id"]
+            # Contract 2001341 v5, point 5.1a: an addressee whose chat route through the owner's API key is on and
+            # whose K9 place is ready may receive the message; which recipient actually goes through K9 the database
+            # decides (trigger k9_chat_capture, unit 0097).
+            for key in sorted(self.k9_chat_ready(cur) & set(targets)):
+                if key not in online:
+                    online.append(key)
+            # Point 5.1: the trigger acts only for this request. The owner names no model in a message today, so the
+            # account's confirmed model applies (NULL). Both are cleared after the CALL, also after an error, so a
+            # connection carries nothing to the next message.
+            cur.execute("SET @nexus_k9_request=%s, @nexus_k9_model=NULL", (rid,))
+            try:
+                if "primary_preference" in data:
+                    guard=data["primary_preference"]
+                    if not isinstance(guard,dict) or set(guard)!={"revision","connection_id","provider"}:
+                        raise ValueError("invalid_preference")
+                    provider,cid=self.primary_identity({key:guard[key] for key in ("provider","connection_id")})
+                    rev=guard["revision"]
+                    if targets!=[provider] or type(rev) is not int or not 1<=rev<2**63:
+                        raise ValueError("invalid_preference")
+                    # The confirmed terminal account is checked inside the INSERT transaction by thread-primary (0054).
+                    if provider=="claude":
+                        online=[provider]
+                    if bridged:
+                        cur.execute("SET @nexus_grok_request=%s, @nexus_grok_connection=%s", (rid, cid))
+                    cur.execute("CALL owner_post_primary(%s,%s,%s,%s,%s,%s,%s,%s)",
+                                (dest,rid,body,files,provider,cid,rev,json.dumps(online)))
+                else:
+                    if bridged:
+                        cur.execute("SET @nexus_grok_request=%s", (rid,))
+                    cur.execute("CALL owner_post_addressed(%s,%s,%s,%s,%s,%s)",
+                                (dest,rid,body,files,json.dumps(sorted(targets)),json.dumps(online)))
+                mid = cur.fetchone()["message_id"]
+            except BaseException:
+                # The original error stays the one the console maps; a failed clearing does not replace it.
+                try:
+                    cur.execute(K9_CLEAR)
+                except self.driver.MySQLError:
+                    pass
+                raise
+            cur.execute(K9_CLEAR)
         return {"id":dest,"message_id":mid,"recipients":sorted(targets),
                 "delivery_state":"local_receipt" if targets else "thread_local","agent_received":False}
+
+    def k9_chat_ready(self, cur):
+        """Providers whose chat route through an API key is on (owner_api_chat_consent_state.enabled, unit 0097) and
+        whose K9 place is active (owner_k9_api_slots.is_active). Before unit 0097, or without the grant, the view is
+        not visible to this role and no provider is added."""
+        cur.execute("SELECT COUNT(*) AS n FROM information_schema.VIEWS WHERE TABLE_SCHEMA=DATABASE() "
+                    "AND TABLE_NAME IN ('owner_api_chat_consent_state','owner_k9_api_slots')")
+        if cur.fetchone()["n"] != 2:
+            return set()
+        cur.execute("SELECT DISTINCT s.provider_key FROM owner_api_chat_consent_state c "
+                    "JOIN owner_k9_api_slots s ON BINARY s.account_id=BINARY c.account_id "
+                    "AND BINARY s.provider_key=BINARY c.provider_key WHERE c.enabled=1 AND s.is_active=1")
+        return {row["provider_key"] for row in cur.fetchall() if isinstance(row["provider_key"], str)}
 
     def post_bot_message(self, data, dest, targets):
         for target in targets:
