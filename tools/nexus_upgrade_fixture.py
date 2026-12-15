@@ -207,7 +207,26 @@ def start(directory, base, port, name, pidfile):
     if name == K9 and (not alive(directory / (VAULT + ".pid")) or (directory / "vault.sealed").exists()
                        or (directory / "k9.fail").exists()):
         return 1
-    if name == MAIN:
+    vanish = directory / "vanish"
+    if name == MAIN and vanish.exists():  # one-shot: a path disappears while the main service (re)starts
+        gone = Path(vanish.read_text().strip())
+        vanish.unlink()
+        gone.rename(str(gone) + ".gone")
+        log(directory, "vanish", gone)
+    flap, late = directory / (name + ".flap"), directory / (name + ".late")
+    if flap.exists():  # one-shot: the unit runs for DIR/NAME.flap seconds, then its process ends
+        seconds = float(flap.read_text() or 1)
+        flap.unlink()
+        command = [sys.executable, "-I", "-B", "-c", "import time; time.sleep(%r)" % seconds]
+    elif late.exists():  # one-shot: the unit becomes active DIR/NAME.late seconds after its start
+        seconds = float(late.read_text() or 1)
+        late.unlink()
+        subprocess.Popen([sys.executable, "-I", "-B", "-c", "import os, sys, time; time.sleep(float(sys.argv[2])); "
+                          "open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(3600)", str(pidfile),
+                          str(seconds)], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pidfile.unlink(missing_ok=True)
+        return 0
+    elif name == MAIN:
         command = [sys.executable, "-I", "-B", __file__, "service", base, port, str(directory)]
     else:
         command = [sys.executable, "-I", "-B", __file__, "wait", str(directory)]
@@ -228,9 +247,24 @@ def ctl(directory, base, port, args):
 
 def ctl_verb(directory, base, port, args, verb, names):
     if verb == "daemon-reload":
+        kill = directory / "kill-on-reload"  # "N [wipe]": the Nth reload kills the caller (an interrupted tool),
+        if kill.exists():                    # with wipe after emptying the masks (/run lost in a reboot)
+            count = directory / "reload-count"
+            n = int(count.read_text()) + 1 if count.exists() else 1
+            count.write_text(str(n))
+            want = kill.read_text().split()
+            if n == int(want[0]):
+                kill.unlink()
+                if "wipe" in want[1:]:
+                    for mask in (directory / "masks").glob("*"):
+                        mask.unlink()
+                log(directory, "killed", "reload=%d" % n, *want[1:])
+                os.kill(os.getppid(), signal.SIGKILL)
         return 0
     if verb == "is-enabled":
         return 0 if names and (directory / (names[0] + ".enabled")).exists() else 1
+    if verb == "list-units" and (directory / "fail-list-units").exists():
+        return 1  # systemd does not answer: no output
     if verb == "list-units":
         patterns = names or ["redimo-nexus*.service"]
         units = {p.name[:-4] for p in directory.glob("*.pid")}
@@ -248,8 +282,8 @@ def ctl_verb(directory, base, port, args, verb, names):
             pidfile = directory / (args[-1] + ".pid")
             print(("invocation-" + pidfile.read_text().strip()) if alive(pidfile) else "")
         elif "LoadState" in args:
-            loaded = args[-1] == VAULT and (directory / "vault.unit").exists()
-            print("LoadState=" + ("loaded" if loaded else "not-found"))
+            loaded = (args[-1] == VAULT and (directory / "vault.unit").exists()) or (directory / "units" / args[-1]).exists()
+            print("LoadState=" + ("masked" if masked(directory, args[-1]) else "loaded" if loaded else "not-found"))
             print("ActiveState=" + ("active" if loaded and alive(directory / (VAULT + ".pid")) else "inactive"))
         else:
             print("simple")
@@ -259,6 +293,12 @@ def ctl_verb(directory, base, port, args, verb, names):
         pidfile = directory / (name + ".pid")
         if verb == "is-active":
             rc = rc or (0 if alive(pidfile) else 3)
+            forced = directory / (name + ".state")  # a state systemd might report once the unit is down (DIR/NAME.state)
+            forced = forced if forced.exists() and not alive(pidfile) else None
+            if forced:
+                rc = rc or 3
+            if "--quiet" not in args:
+                print(forced.read_text().strip() if forced else "active" if alive(pidfile) else "inactive")
         elif verb == "stop":
             stop(pidfile)
         elif verb in ("start", "restart") and masked(directory, name):

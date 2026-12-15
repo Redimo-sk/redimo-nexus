@@ -13,6 +13,8 @@
 # (4) class 2 apply changes an adapter, a failing class 2 apply returns (return_to) to the previous set, an explicit
 #     class 2 rollback (--restore-backup) puts back the set of the release before;
 # (5) an unsafe entry (symlink) stops the apply before the switch and nothing is replaced;
+# (6) K9 installed (systemd knows the broker) and the adapter directory missing: a failure before the switch, never a
+# skip; (7) the directory disappears after the reconcile and before the check after health: no success (R7-03);
 # a mutant without the reconcile in switch_and_verify must fail (1).
 #   bash tools/test-nexus-upgrade-k9-adapters.sh NEW_FOUNDATION   (run inside a container started with --init)
 set -u
@@ -76,7 +78,7 @@ use() { N=$W/$1; S=$N/db/db.sock; PORT=$2; T=$N/etc/k9-adapters; }
 up() {
     out=$(python3 -I -B "${UPG:-$NEW/nexus_upgrade.py}" "$@" --base "$N/opt" --state "$N/state" --lock "$N/lock/setup.lock" \
           --systemctl "$N/ctl" --port "$PORT" --health-seconds 8 --socket "$S" --backups "$N/backups" \
-          --vault-socket "$N/ctl.d/bao.sock" --k9-adapters "$T" 2>&1); RC_UP=$?
+          --vault-socket "$N/ctl.d/bao.sock" --k9-adapters "$T" --unit-masks "$N/ctl.d/masks" 2>&1); RC_UP=$?
 }
 j() { python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print(eval(sys.argv[2],{},d))' "$out" "$1" 2>/dev/null; }
 steps() { j '" ".join(s["step"] for s in steps)'; }
@@ -134,6 +136,23 @@ up apply --archive "$W/F.zip" --approve-manifest "$RF"
 [[ $(j 'result') = failed && $(cur) = "$RB" && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"unsafe_file"* \
    && $(h "$T/deepseek_vault_api") = "$before" && -L $T/meta_vault_api ]] && settle "$RB" \
     && ok "(5) class 1 B->F with an unsafe entry (symlink): refused before the switch and before any replacement, the return refuses too (failed), B keeps serving" || bad "(5) $(steps) / $out"
+rm -f -- "${T:?}/meta_vault_api"; mv -- "$N/etc/meta.saved" "$T/meta_vault_api"; same_set B || bad "(5) restore"
+up recover --approve-manifest "$RB"; [[ $RC_UP = 0 && $(cur) = "$RB" ]] && settle "$RB" || bad "(5) recover: $(steps) / $out"
+# ---- (6)
+mkdir -p "$N/ctl.d/units"; touch "$N/ctl.d/units/redimo-nexus-k9.service"; mv -- "$T" "$T.away"
+up apply --archive "$W/F.zip" --approve-manifest "$RF"
+[[ $(j 'result') != ok && $(cur) = "$RB" && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"is missing while K9 is installed"* \
+   && $(j 'locals().get("k9_adapters_skipped")') = None && ! -e $T ]] && settle "$RB" \
+    && ok "(6) K9 installed, adapter directory missing: a failure before the switch, no skip ($(j 'result'))" || bad "(6) $(steps) / $out"
+mv -- "$T.away" "$T"; rm -f -- "$N/ctl.d/units/redimo-nexus-k9.service"
+up recover --approve-manifest "$RB"; [[ $RC_UP = 0 && $(cur) = "$RB" ]] && settle "$RB" && same_set B || bad "(6) recover: $(steps) / $out"
+# ---- (7)
+echo "$T" > "$N/ctl.d/vanish"
+up apply --archive "$W/F.zip" --approve-manifest "$RF"
+[[ $(j 'result') != ok && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"is missing while K9 is installed"* \
+   && $(steps) = *"health failed"* && $(j 'locals().get("k9_adapters_skipped")') = None ]] \
+    && ok "(7) the directory vanished after the reconcile: the check after health fails, no success ($(j 'result'))" || bad "(7) $(steps) / $out"
+[[ -d $T.gone ]] && mv -- "$T.gone" "$T"
 "$N/ctl" stop redimo-nexus.service; "$N/ctl" stop mariadb.service
 # ---- mutant: switch_and_verify without the reconcile
 use n2 18772; node n2 "$RP" 18772 P || { echo "FAIL node 2 setup"; exit 1; }

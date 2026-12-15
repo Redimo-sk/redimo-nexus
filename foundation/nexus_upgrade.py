@@ -85,8 +85,18 @@ OUTSIDE = frozenset({VAULT, GATEWAY, BRIDGE})
 # Clients of the database outside the release services (2001087, 2000907). A class 1 switch leaves them alone. Around
 # a database step (classes 2 and 3, every return to the previous release) they are recorded, masked, stopped (sockets
 # and timers first, the gateway before the bridge), and afterwards only those that ran before start again.
-DB_CLIENTS = ("redimo-nexus-k9-console.socket", "redimo-nexus-k9-readers.socket",
-              "redimo-nexus-k9-lease-files.socket", "redimo-nexus-k9-worker@*.socket", GATEWAY, BRIDGE)
+# The timers first: their oneshot services Requires=mariadb.service (audit-seal every minute, the update check), so a
+# timer that fires during a backup or a restore would start the database again (R7-05, 15. 12. 2026).
+DB_CLIENTS = ("redimo-nexus-audit-seal.timer", "redimo-nexus-update.timer",
+              "redimo-nexus-k9-console.socket", "redimo-nexus-k9-readers.socket",
+              "redimo-nexus-k9-lease-files.socket", "redimo-nexus-k9-worker@*.socket",
+              "redimo-nexus-audit-seal.service", "redimo-nexus-update.service", GATEWAY, BRIDGE)
+STOPPED_STATES = ("inactive", "failed")  # the only is-active states a stopped client may report (R7 round 2)
+
+
+def client_rank(name):
+    """Position of a unit in the stop order DB_CLIENTS gives (None for a unit it does not name)."""
+    return next((i for i, pattern in enumerate(DB_CLIENTS) if fnmatch.fnmatchcase(name, pattern)), None)
 CLIENT_WAIT = 60.0  # seconds a restarted client has to become active; longer is a failed check
 # A runtime mask in /run/systemd/system does not override a unit file in /etc (9. 12. 2026): masks go here.
 UNIT_MASKS = "/run/systemd/system.control"
@@ -365,6 +375,7 @@ class Node:
         self.client_wait = getattr(args, "client_wait", CLIENT_WAIT)
         self.unit_masks = Path(getattr(args, "unit_masks", UNIT_MASKS))
         self.k9_target = Path(getattr(args, "k9_adapters", K9_ADAPTERS))
+        self.k9_reconciled = False  # set once this run has reconciled adapters: a vanished directory then fails
 
     # releases -------------------------------------------------------
     def current(self):
@@ -459,21 +470,44 @@ class Node:
             self.call("start", group)
 
     # clients of the database outside the release (2001087, 2000907) --
+    def unit_states(self, names):
+        """{name: is-active state} for every name; systemd that does not answer for each of them is a failure, never
+        an inactive unit (R7-02)."""
+        if not names:
+            return {}
+        _, out = self.systemctl("is-active", *names, check=False)  # non-zero whenever one is not active
+        states = out.split()
+        require(len(states) == len(names), "systemd did not report the state of %s" % ", ".join(names), Failed)
+        return dict(zip(names, states))
+
     def db_clients(self):
-        """The loaded units DB_CLIENTS names, in stop order: [{"unit", "active", "enabled"}]."""
-        _, out = self.systemctl("list-units", "--all", "--plain", "--no-legend", "--no-pager", *DB_CLIENTS,
-                                check=False)
+        """The loaded units DB_CLIENTS names, in stop order: [{"unit", "active", "enabled"}]. A listing systemd does
+        not complete is a failure before anything stops, never an empty list (R7-02)."""
+        rc, out = self.systemctl("list-units", "--all", "--plain", "--no-legend", "--no-pager", *DB_CLIENTS,
+                                 check=False)
+        require(rc == 0, "systemd did not list the database clients outside the release (rc %d): no database step "
+                "without them" % rc, Failed)
         rank = {}
         for line in out.splitlines():
             parts = line.split()
             if len(parts) < 2 or parts[1] == "not-found":
                 continue
-            hits = [i for i, pattern in enumerate(DB_CLIENTS) if fnmatch.fnmatchcase(parts[0], pattern)]
-            if hits:
-                rank[parts[0]] = hits[0]
-        return [{"unit": n, "active": self.active(n),
-                 "enabled": self.systemctl("is-enabled", "--quiet", n, check=False)[0] == 0}
-                for n in sorted(rank, key=lambda n: (rank[n], n))]
+            if client_rank(parts[0]) is not None:
+                rank[parts[0]] = client_rank(parts[0])
+        names = sorted(rank, key=lambda n: (rank[n], n))
+        states = self.unit_states(names)
+        return [{"unit": n, "active": states[n] == "active",
+                 "enabled": self.systemctl("is-enabled", "--quiet", n, check=False)[0] == 0} for n in names]
+
+    def load_state(self, name):
+        _, out = self.systemctl("show", "-p", "LoadState", name, check=False)
+        props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        require(props.get("LoadState"), "systemd did not report the load state of " + name, Failed)
+        return props["LoadState"]
+
+    def is_mask(self, name):
+        path = self.unit_masks / name
+        return path.is_symlink() and os.readlink(path) == "/dev/null"
 
     def quiesce_clients(self, report, pending):
         """Before a database step: the clients are recorded once per journal (what ran before the first step
@@ -482,24 +516,47 @@ class Node:
             pending["db_clients"] = self.db_clients()
             pending.setdefault("db_client_masks", [])
             write_journal(self, pending)
+        else:  # a return or a recovery: units loaded since the journal was written join it as they are now (R7-06)
+            known = {c["unit"] for c in pending["db_clients"]}
+            joined = [c for c in self.db_clients() if c["unit"] not in known]
+            if joined:  # merged in the stop order: a timer loaded late still stops before the services
+                pending["db_clients"] = sorted(pending["db_clients"] + joined,
+                                               key=lambda c: (client_rank(c["unit"]), c["unit"]))
+                write_journal(self, pending)
         units = [c["unit"] for c in pending["db_clients"]]
         if not units:
             return  # none loaded: nothing to stop and no step in the report
-        fresh = [n for n in units if n not in pending["db_client_masks"] and not (self.unit_masks / n).is_symlink()]
-        if fresh:
-            pending["db_client_masks"] = pending["db_client_masks"] + fresh  # durable before the masks exist
+        # Every entry reconciles the masks with the journal (R7-01): an interruption after the journal and before
+        # or between the masks, a reboot that emptied /run, or an interrupted removal leave masks missing. A mask
+        # that exists stays (ours from before, or the owner's own: not recorded, so never removed); anything else
+        # in its place is a failure.
+        missing = []
+        for n in units:
+            if self.is_mask(n):
+                continue
+            require(not (self.unit_masks / n).is_symlink() and not (self.unit_masks / n).exists(),
+                    "%s is not a mask: the database clients cannot be masked" % (self.unit_masks / n), Failed)
+            missing.append(n)
+        own = pending["db_client_masks"]
+        if any(n not in own for n in missing):
+            pending["db_client_masks"] = own + [n for n in missing if n not in own]  # durable before the masks exist
             write_journal(self, pending)
+        if missing:
             self.unit_masks.mkdir(parents=True, exist_ok=True)
-            for n in fresh:
-                (self.unit_masks / n).symlink_to("/dev/null")
-            self.systemctl("daemon-reload")
+        for n in missing:
+            (self.unit_masks / n).symlink_to("/dev/null")
+        self.systemctl("daemon-reload")  # also when none was missing: masks made before an interruption load now
+        unmasked = [n for n in units if not self.is_mask(n) or self.load_state(n) != "masked"]  # systemd's view too
+        require(not unmasked, "database clients outside the release not masked: " + ", ".join(unmasked), Failed)
         stopped = []
         for n in units:
             self.systemctl("stop", n, check=False)
             stopped.append({"unit": n, "at": now()})
-        running = [n for n in units if self.active(n)]
+        states = self.unit_states(units)
+        running = [n for n in units if states[n] not in STOPPED_STATES]  # an unknown state is not stopped
         report.step("db_clients_stop", {"stopped": stopped, "masked": pending["db_client_masks"]})
-        require(not running, "database clients outside the release still active: " + ", ".join(running), Failed)
+        require(not running, "database clients outside the release not stopped: " + ", ".join(
+            "%s (%s)" % (n, states[n]) for n in running), Failed)
 
     def resume_clients(self, report, pending):
         """After the database step: this journal's masks go, and only the clients that ran before start again;
@@ -523,7 +580,9 @@ class Node:
         deadline = time.monotonic() + self.client_wait
         late = list(ran)
         while late:
-            late = [n for n in late if not self.active(n)]
+            # the whole set each time: a client active once and down again while another one starts is late (R7-04)
+            states = self.unit_states(ran)
+            late = [n for n in ran if states[n] != "active"]
             if not late or time.monotonic() >= deadline:
                 break
             time.sleep(0.5)
@@ -540,9 +599,18 @@ class Node:
         release = (self.base / "releases" / rev).resolve(strict=True)
         names = [n for n in parse_sums((release / "SHA256SUMS").read_bytes()) if n.startswith(K9_ADAPTER_PREFIX)]
         step = "k9_adapters_verify" if verify_only else "k9_adapters"
-        if not names or not self.k9_target.is_dir():
-            reason = "no K9 adapters in this release" if not names else "no K9 adapter directory (K9 not installed)"
-            report.doc.setdefault("k9_adapters_skipped", []).append({"release": rev, "check": step, "reason": reason})
+        present = self.k9_target.is_dir()
+        if not names or not present:
+            # skipped only where K9 is shown absent: no adapter directory (nor anything in its place), systemd does
+            # not know the broker, and this run reconciled no adapters (R7-03); else a missing directory or a release
+            # without adapters is a failure (a release from before K9 cannot serve a node that runs K9)
+            installed = (present or self.k9_target.exists() or self.k9_target.is_symlink() or self.k9_reconciled
+                         or self.k9_installed())
+            require(not installed, "K9 adapters of %s: %s while K9 is installed" % (
+                rev[:12], "the release carries no adapters" if not names
+                else "the adapter directory %s is missing" % self.k9_target), Failed)
+            report.doc.setdefault("k9_adapters_skipped", []).append(
+                {"release": rev, "check": step, "reason": "K9 not installed (no adapter directory, no broker unit)"})
             return None  # no step: the receipt names the skip
         module = k9_module()
         try:
@@ -558,9 +626,17 @@ class Node:
         except module.AdapterError as exc:
             raise Failed("K9 adapters of %s: %s (replaced before the error: %s)"
                          % (rev[:12], exc, ", ".join(exc.changed) or "none")) from None
-        report.doc["k9_adapters"] = out
+        self.k9_reconciled = True
+        report.doc["k9_adapters"] = dict(out, suspended=list(K9_SUSPENDED))  # the policy this run applied
         report.step(step, out)
         return out
+
+    def k9_installed(self):
+        """Whether systemd knows the K9 broker unit (any load state but not-found); no answer is a failure."""
+        _, out = self.systemctl("show", "-p", "LoadState", K9, check=False)
+        props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        require(props.get("LoadState"), "systemd did not report whether K9 is installed", Failed)
+        return props["LoadState"] != "not-found"
 
     def vault_request(self, route):
         """(HTTP status, JSON object) of one unauthenticated GET on the vault socket."""

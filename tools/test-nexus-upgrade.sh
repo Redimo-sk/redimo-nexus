@@ -112,7 +112,7 @@ rm -f "$W/ctl.d/vault.sealed"
 up "$W/unpacked" apply --archive "$W/A.zip" --approve-manifest "$RA"
 [[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RA" && $(served) = "$RA" && $(j 'vault') = ready \
    && $(cat "$W/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && ! -e "$W/ctl.d/vault.sealed" \
-   && $(cat "$W/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$W/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 \
+   && $(cat "$W/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$W/ctl" is-active --quiet redimo-nexus-k9.service; echo $?) = 0 \
    && $(j '[s["detail"] for s in steps if s["step"] == "restart"][0]') != *vault* ]] \
     && ok "class 1 B->A: the vault keeps running unsealed, the K9 broker restarts, A serves" || bad "apply with vault: $out"
 # OpenBao after an unseal: a standby (sealed=false, sys/health 429, storage read only) is waited for, never taken as ready

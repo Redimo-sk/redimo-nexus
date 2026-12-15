@@ -150,11 +150,11 @@ up apply --archive "$W/D.zip" --approve-manifest "$RD"
 rm -f "$N/ctl.d/vault.sealed"
 up apply --archive "$W/D.zip" --approve-manifest "$RD"
 [[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RD" && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && ! -e "$N/ctl.d/vault.sealed" \
-   && $(cat "$N/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$N/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 \
+   && $(cat "$N/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$N/ctl" is-active --quiet redimo-nexus-k9.service; echo $?) = 0 \
    && $(j '[s["detail"] for s in steps if s["step"] == "start"][0]') = *redimo-nexus-k9.service* && $(j '[s["detail"] for s in steps if s["step"] == "start"][0]') != *vault* ]] && settle "$RD" \
     && ok "class 2 B->D: the vault keeps running unsealed, the K9 broker stops and starts after it, D serves" || bad "D with vault: $(steps) / $out"
 up rollback --approve-manifest "$RB" --restore-backup
-[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RB" && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && $("$N/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 ]] && settle "$RB" \
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RB" && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && $("$N/ctl" is-active --quiet redimo-nexus-k9.service; echo $?) = 0 ]] && settle "$RB" \
     && ok "rollback D->B with the vault and the K9 broker running" || bad "rollback with vault: $(steps) / $out"
 touch "$N/ctl.d/k9.fail"  # the broker does not start: the upgrade fails, the return restores and fails again
 up apply --archive "$W/D.zip" --approve-manifest "$RD"

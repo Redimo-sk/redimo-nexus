@@ -8,6 +8,11 @@
 # (4) while they are stopped nothing starts them (Restart=, a socket: DIR/poke), the masks are gone afterwards;
 # (5) a client that is not active within the wait fails the check: apply returns to the previous release, and a return
 # that cannot start it ends as failed and names it. A mutant without masks must be caught by (4).
+# R7 round 1 (15. 12. 2026): the audit-seal timer and its service are clients too (R7-05); (6) a listing systemd does
+# not complete fails before anything stops and recover finishes later (R7-02); (7) an interruption after the masks
+# were journaled whose masks are gone (/run lost) and (8) one during the removal of the masks: recover masks again,
+# nothing starts a client meanwhile, the masks are gone afterwards (R7-01); (9) a client up once and down again while
+# another one starts fails the check (R7-04).
 #   bash tools/test-nexus-upgrade-db-clients.sh NEW_FOUNDATION   (run inside a container started with --init)
 set -u
 NEW=$(realpath "$1"); TOOLS=$(dirname "$(realpath "$0")")
@@ -47,6 +52,7 @@ CREATE TABLE IF NOT EXISTS upgrade_probe_clients2 (id INT PRIMARY KEY) ENGINE=In
 RB=$(rev "$W/src/B"); RC=$(rev "$W/src/C"); RD=$(rev "$W/src/D"); RE=$(rev "$W/src/E")
 GW=redimo-nexus-brana-boti.service; BR=redimo-nexus-most.service; LS=redimo-nexus-k9-lease-files.socket
 CS=redimo-nexus-k9-console.socket; WK=redimo-nexus-k9-worker@kimi.socket
+TS=redimo-nexus-audit-seal.timer; AS=redimo-nexus-audit-seal.service; UT=redimo-nexus-update.timer
 node() {  # $1 node, $2 installed release, $3 port, $4 source: the release, its database and the clients
     local n=$W/$1; mkdir -p "$n/opt/releases/$2" "$n/state" "$n/lock" "$n/ctl.d/units" "$n/db"; chown mysql: "$n/db"
     cp -a "$W/src/$4/." "$n/opt/releases/$2/"; chown -R 0:0 "$n/opt/releases/$2"; chmod 755 "$n/opt/releases/$2"
@@ -59,21 +65,22 @@ node() {  # $1 node, $2 installed release, $3 port, $4 source: the release, its 
     "$n/ctl" start mariadb.service || return 1
     (cd "$n/opt/current" && sh ./init-owner-db.sh "$n/db/db.sock" nexus-console >/dev/null) || return 1
     "$n/ctl" start redimo-nexus.service
-    for u in $GW $BR $LS $CS $WK; do touch "$n/ctl.d/units/$u" "$n/ctl.d/$u.enabled"; done
-    for u in $BR $GW $LS $CS; do "$n/ctl" start $u; done   # the worker socket of kimi is loaded but not running
+    for u in $GW $BR $LS $CS $WK $TS $AS; do touch "$n/ctl.d/units/$u" "$n/ctl.d/$u.enabled"; done
+    for u in $BR $GW $LS $CS $TS; do "$n/ctl" start $u; done   # the kimi worker socket and audit-seal.service: loaded, not running
 }
 use() { N=$W/$1; S=$N/db/db.sock; PORT=$2; D=$N/ctl.d; }
 up() {
     out=$(python3 -I -B "${UPG:-$NEW/nexus_upgrade.py}" "$@" --base "$N/opt" --state "$N/state" --lock "$N/lock/setup.lock" \
           --systemctl "$N/ctl" --port "$PORT" --health-seconds 15 --socket "$S" --backups "$N/backups" \
-          --vault-socket "$D/bao.sock" --unit-masks "$D/masks" --client-wait 4 2>&1); RC_UP=$?
+          --vault-socket "$D/bao.sock" --unit-masks "$D/masks" --k9-adapters "$D/k9-adapters" --client-wait 4 2>&1); RC_UP=$?
 }
 j() { python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print(eval(sys.argv[2],{},d))' "$out" "$1" 2>/dev/null; }
 steps() { j '" ".join(s["step"] for s in steps)'; }
 cur() { basename "$(readlink "$N/opt/current")"; }
 pid() { cat "$D/$1.pid" 2>/dev/null; }
 up_() { kill -0 "$(pid "$1")" 2>/dev/null; }
-pids() { for u in $GW $BR $LS $CS; do printf '%s ' "$(pid $u)"; done; }
+pids() { for u in $GW $BR $LS $CS $TS; do printf '%s ' "$(pid $u)"; done; }
+allup() { up_ $GW && up_ $BR && up_ $LS && up_ $CS && up_ $TS; }
 served() { python3 -c 'import hashlib,io,sys,urllib.request,zipfile;z=zipfile.ZipFile(io.BytesIO(urllib.request.urlopen("http://127.0.0.1:%s/source"%sys.argv[1]).read()));print(hashlib.sha256(z.read("SHA256SUMS")).hexdigest())' "$PORT" 2>/dev/null; }
 settle() { for _ in $(seq 50); do [[ $(served) = "$1" ]] && return 0; sleep .2; done; return 1; }
 window() {  # outside starts of the clients themselves (not of the release services their sockets activate: the release
@@ -105,18 +112,18 @@ P0=$(pids); up apply --archive "$W/C.zip" --approve-manifest "$RC"
 [[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RC" && $(pids) = "$P0" && $(steps) != *db_clients* ]] \
     && ok "(1) class 1 B->C: the clients keep their PIDs, no client step" || bad "(1) class 1: $P0 / $(pids) / $out"
 # ---- (2)-(4) class 2 with something that would start the clients
-printf '%s %s\n' $GW $BR > "$D/poke"; : > "$D/ctl.log"
+printf '%s %s %s\n' $GW $BR $TS > "$D/poke"; : > "$D/ctl.log"
 P1=$(pids); up apply --archive "$W/D.zip" --approve-manifest "$RD"
 [[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RD" && $(steps) = "classify stage db_clients_stop stop database fence backup migrate unfence switch start db_clients_start health" ]] \
     && ok "(2) class 2 C->D: clients stopped before the database step and started after it" || bad "(2) steps: $(steps) / $out"
 STOPPED=$(j '[c["unit"] for c in [s for s in steps if s["step"] == "db_clients_stop"][0]["detail"]["stopped"]]')
 STARTED=$(j '[c["unit"] for c in [s for s in steps if s["step"] == "db_clients_start"][0]["detail"]["started"]]')
 echo "  stopped: $STOPPED"; echo "  started: $STARTED"
-[[ $STOPPED = "['$CS', '$LS', '$WK', '$GW', '$BR']" && $STARTED = "['$BR', '$GW', '$LS', '$CS']" ]] \
-    && ok "(2) the report names each stopped and started unit: sockets first, the gateway before the bridge, start in reverse" || bad "(2) report order"
-P2=$(pids); up_ $GW && up_ $BR && up_ $LS && up_ $CS && [[ $P2 != "$P1" ]] && ok "(2) all four run again with new PIDs" || bad "(2) after: $P1 / $P2"
-! up_ $WK && ! grep -q "^ctl start $WK" "$D/ctl.log" && ok "(3) the kimi worker socket that did not run before stays stopped and is never started" || bad "(3) worker socket"
-w=$(window $GW $BR $LS $CS)
+[[ $STOPPED = "['$TS', '$CS', '$LS', '$WK', '$AS', '$GW', '$BR']" && $STARTED = "['$BR', '$GW', '$LS', '$CS', '$TS']" ]] \
+    && ok "(2) the report names each stopped and started unit: the timer first, then sockets, services, the gateway before the bridge, start in reverse" || bad "(2) report order"
+P2=$(pids); allup && [[ $P2 != "$P1" ]] && ok "(2) all five run again with new PIDs" || bad "(2) after: $P1 / $P2"
+! up_ $WK && ! up_ $AS && ! grep -q "^ctl start $WK\|^ctl start $AS" "$D/ctl.log" && ok "(3) the kimi worker socket and audit-seal.service that did not run before stay stopped and are never started" || bad "(3) worker socket / audit-seal"
+w=$(window $GW $BR $LS $CS $TS $AS)
 [[ $w = "started=0 masked="* && ${w#*masked=} -gt 0 ]] && ok "(4) while stopped, every outside start is refused by the mask ($w)" || bad "(4) window: $w"
 [[ -z $(ls -A "$D/masks" 2>/dev/null) && ! -e "$N/state/upgrade-pending.json" ]] && ok "(4) the masks are gone after the run, no journal left" || bad "(4) masks left: $(ls "$D/masks")"
 rm -f -- "${D:?}/poke"
@@ -130,17 +137,60 @@ up apply --archive "$W/E.zip" --approve-manifest "$RE"
 [[ $(j 'result') = failed && $(j 'steps[-1]["step"]') = rollback_failed && $(j 'steps[-1]["detail"]') = *"$GW"* && -z $(ls -A "$D/masks" 2>/dev/null) ]] \
     && ok "(5) when the return cannot start it either: failed, naming $GW, no mask left" || bad "(5b) result=$(j result) masks=$(ls -A "$D/masks" 2>/dev/null | tr '\n' ' ') last=$(j 'str(steps[-1])')"
 rm -f -- "${D:?}/${GW:?}.nostart"
-"$N/ctl" stop redimo-nexus.service; for u in $GW $BR $LS $CS; do "$N/ctl" stop $u; done; "$N/ctl" stop mariadb.service
+# (5b) left the journal: recover brings D back with its clients
+up recover --approve-manifest "$RD"; settle "$RD"; allup || bad "(5b) recover: $(steps) / $out"
+# ---- (6) systemd does not list the clients (R7-02)
+P6=$(pids); touch "$D/fail-list-units"
+up apply --archive "$W/E.zip" --approve-manifest "$RE"
+[[ $(j 'result') = failed && $(cur) = "$RD" && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"did not list"* && $(pids) = "$P6" && -e $N/state/upgrade-pending.json ]] \
+    && ok "(6) a listing systemd does not complete is a failure before anything stops (same PIDs, D current, journal kept)" || bad "(6a) $(steps) / $out"
+rm -f -- "${D:?}/fail-list-units"; up recover --approve-manifest "$RD"
+[[ $RC_UP = 0 && $(cur) = "$RD" && ! -e $N/state/upgrade-pending.json ]] && settle "$RD" && allup && ok "(6) once systemd answers, recover finishes: D runs with its clients" || bad "(6b) $(steps) / $out"
+interrupted() {  # $1 the reload that kills the tool, $2 wipe or keep, $3 late: a timer loaded and started before recover
+    printf '%s %s %s\n' $GW $BR $TS > "$D/poke"; rm -f -- "${D:?}/reload-count"; echo "$1 $2" > "$D/kill-on-reload"
+    up apply --archive "$W/E.zip" --approve-manifest "$RE"; local rc=$RC_UP
+    grep -q "^killed reload=$1" "$D/ctl.log" && [[ -e $N/state/upgrade-pending.json && $rc = 137 ]] || { echo "  not interrupted: rc=$rc"; return 1; }
+    left=$(ls -A "$D/masks" 2>/dev/null | wc -l)
+    if [ "${3:-}" = late ]; then touch "$D/units/$UT" "$D/$UT.enabled"; "$N/ctl" start $UT; fi
+    : > "$D/ctl.log"
+    up recover --approve-manifest "$RD"
+    w=$(window $GW $BR $LS $CS $TS $AS); echo "  masks before recover: $left, window: $w, steps: $(steps)"
+    [[ $RC_UP = 0 && $(cur) = "$RD" && ! -e $N/state/upgrade-pending.json && $w = "started=0 masked="* && ${w#*masked=} -gt 0 && -z $(ls -A "$D/masks" 2>/dev/null) ]] && settle "$RD" && allup
+}
+# ---- (7) killed at the first reload (masks journaled, made, never loaded), /run emptied
+interrupted 1 wipe late && ok "(7) interrupted after the masks were journaled, /run emptied: recover masks again, nothing starts a client, the masks are gone after it" || bad "(7) $out"
+ST7=$(j '[c["unit"] for c in [s for s in steps if s["step"] == "db_clients_stop"][0]["detail"]["stopped"]]')
+[[ $ST7 = "['$TS', '$UT', '$CS', '$LS', '$WK', '$AS', '$GW', '$BR']" ]] && up_ $UT \
+    && ok "(7) the update timer loaded after the journal joins it in the stop order (timers first) and runs again" || bad "(7) order: $ST7"
+# ---- (8) killed at the reload that follows the removal of the masks (journal still lists them, clients stopped)
+interrupted 2 keep && ok "(8) interrupted during the removal of the masks: recover masks again and starts the clients that ran" || bad "(8) $out"
+rm -f -- "${D:?}/poke"
+# ---- (9) a client up once and down again while another starts (R7-04)
+echo 1.5 > "$D/$BR.flap"; echo 2.5 > "$D/$GW.late"
+up apply --archive "$W/E.zip" --approve-manifest "$RE"
+[[ $RC_UP = 2 && $(j 'result') = failed_rolled_back && $(cur) = "$RD" && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"$BR"* ]] && settle "$RD" && allup \
+    && ok "(9) the bridge was active, ended while the gateway started: the check fails naming it, D runs again with all clients" || bad "(9) $(steps) / $out"
+rm -f -- "${D:?}/${BR:?}.flap" "${D:?}/${GW:?}.late"
+# ---- (10) a state that is neither inactive nor failed after the stop is not a stopped client (R7 round 2)
+echo unknown > "$D/$LS.state"
+up apply --archive "$W/E.zip" --approve-manifest "$RE"
+[[ $(j 'result') != ok && $(cur) = "$RD" && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"$LS (unknown)"* ]] \
+    && ok "(10) a client reporting an unknown state after the stop fails the database step ($(j 'result'))" || bad "(10) $(steps) / $out"
+rm -f -- "${D:?}/${LS:?}.state"; up recover --approve-manifest "$RD"; [[ $RC_UP = 0 && $(cur) = "$RD" ]] && settle "$RD" && allup || bad "(10) recover: $(steps) / $out"
+"$N/ctl" stop redimo-nexus.service; for u in $GW $BR $LS $CS $TS $UT; do "$N/ctl" stop $u; done; "$N/ctl" stop mariadb.service
 # ---- mutant: no masks
 use n2 18762; node n2 "$RB" 18762 B || { echo "FAIL node 2 setup"; exit 1; }
 settle "$RB"; M=$W/mutant; mkdir -p "$M"; cp -a "$NEW/." "$M/"
 python3 - "$M/nexus_upgrade.py" <<'PY'
-import sys; p = sys.argv[1]; s = open(p).read(); old = '(self.unit_masks / n).symlink_to("/dev/null")'
-assert s.count(old) == 1, s.count(old); open(p, "w").write(s.replace(old, 'pass'))
+import sys; p = sys.argv[1]; s = open(p).read()
+for old in ('(self.unit_masks / n).symlink_to("/dev/null")', 'require(not unmasked, '):
+    assert s.count(old) == 1, (old, s.count(old))
+s = s.replace('(self.unit_masks / n).symlink_to("/dev/null")', 'pass').replace('require(not unmasked, ', 'require(True or not unmasked, ')
+open(p, "w").write(s)
 PY
-printf '%s %s\n' $GW $BR > "$D/poke"; : > "$D/ctl.log"
+printf '%s %s %s\n' $GW $BR $TS > "$D/poke"; : > "$D/ctl.log"
 UPG=$M/nexus_upgrade.py up apply --archive "$W/D.zip" --approve-manifest "$RD"
-w=$(window $GW $BR $LS $CS)
+w=$(window $GW $BR $LS $CS $TS $AS)
 [[ $w != "started=0 "* ]] && ok "mutant without masks: outside starts happen while the database changes ($w), the check catches it" || bad "mutant not caught: $w"
 rm -f -- "${D:?}/poke"
 [ "$fail" = 0 ] && echo "RESULT NEXUS UPGRADE DB CLIENTS PASS" || echo "RESULT NEXUS UPGRADE DB CLIENTS FAIL"
