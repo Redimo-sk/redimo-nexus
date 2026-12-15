@@ -28,7 +28,7 @@ const recipientMarks={
   taken:['Prevzaté','bridge_ack'],
   answered:['Agent odpovedal','bridge_reply'],
   // A chat selection through K9 that ended without a reply (contract 2001341 v5, labels L1 to L5 reviewed by
-  // Konzola, V4 of 15. 12.): not sent, refused by the provider, no reply, reply not shown, another connection.
+  // Konzola, V5 of 15. 12.): not sent, refused by the provider, no reply, reply not shown, another connection.
   k9_not_sent:['Neodoslané','blocked'],
   k9_refused:['Poskytovateľ odmietol','blocked'],
   k9_no_reply:['Bez odpovede','blocked'],
@@ -38,8 +38,8 @@ const recipientMarks={
   unknown:['Stav sa nepodarilo overiť',null]
 };
 // Contract 2001341 v5 ("Volajúce miesta"): a chat selection through K9 (transport k9_api) is told by its state and,
-// with denied, failed and unknown, by its code. The words and the mapping are the ones Konzola had reviewed (V4,
-// psychological review of 15. 12., six rounds, sha256 d3fd0800); X is the sentence for selection_expired reviewed on
+// with denied, failed and unknown, by its code. The words and the mapping are the ones Konzola had reviewed (V5,
+// psychological review of 15. 12., eight rounds, sha256 f40d2f07); X is the sentence for selection_expired reviewed on
 // 13. 12. (me 421386). A code without a sentence of its own takes the fallback of its state (FD for denied, F for
 // failed); a raw code is never shown. A changed word or mapping needs a new review.
 const k9Words={
@@ -48,7 +48,7 @@ const k9Words={
   A:'Správa sa neodoslala, lebo chýba súhlas alebo povolenie na používanie kľúča API pre tohto agenta, alebo sa medzitým zmenilo. Poskytovateľ nebol volaný a nič sa neúčtovalo. Skontroluj súhlas na karte agenta a pošli správu znova.',
   B:'Správa sa neodoslala, lebo účet alebo pripojenie agenta sa medzitým zmenilo alebo nie je aktívne. Poskytovateľ nebol volaný a nič sa neúčtovalo. Skontroluj pripojenie na karte agenta a pošli správu znova.',
   C:'Správa sa neodoslala, lebo Nexus zvolený model alebo spôsob pripojenia zatiaľ nepodporuje. Poskytovateľ nebol volaný a nič sa neúčtovalo. Na karte agenta vyber iný model alebo pripojenie.',
-  P:'Poskytovateľ správu odmietol: neprijal kľúč API alebo zvolený model nie je dostupný. Odpoveď neprišla. O účtovaní tohto volania Nexus nevie; skontroluj to u poskytovateľa. Nexus správu sám neopakuje. Skontroluj kľúč a model na karte agenta.',
+  P:'Poskytovateľ správu odmietol: neprijal kľúč API alebo zvolený model nie je dostupný. Odpoveď neprišla. O účtovaní tohto volania Nexus nevie; skontroluj to u poskytovateľa. Nexus správu sám neopakuje. Model skontroluj na karte agenta. Ak poskytovateľ neprijal kľúč, zadáš ho znova v sprievodcovi „Pridať agenta alebo účet“ tlačidlom „Zadať kľúč znova“.',
   T:'Správa s prílohou sa cez kľúč API neposiela. Poskytovateľ nebol volaný a nič sa neúčtovalo. Pošli správu bez prílohy alebo ju pošli agentovi, ktorého pripojenie prílohy podporuje.',
   F:'Správa sa neodoslala alebo ju poskytovateľ odmietol, Nexus to nevie rozlíšiť. Odpoveď neprišla. O účtovaní Nexus nevie; skontroluj to u poskytovateľa. Nexus správu sám neopakuje. Skontroluj pripojenie na karte agenta a podľa uváženia pošli správu znova.',
   FD:'Správa sa neodoslala. Poskytovateľ nebol volaný a nič sa neúčtovalo. Správa ostala v rozhovore; skontroluj pripojenie na karte agenta a pošli ju znova.',
@@ -69,8 +69,8 @@ const k9Failed={selection_expired:'X',api_not_allowed:'A',consent_required:'A',c
   unsupported_method:'C',stale_model:'M',model_unconfirmed:'M',vault_locked:'V',vault_unavailable:'V',busy:'K',
   provider_rejected_key:'P',model_unavailable:'P'};
 // The mark of each sentence: L2 for P, L3 for F, L4 for D, L5 for R, the existing uncertain mark for U and L1 for the
-// rest. selection_expired keeps the mark of an unconfirmed state until Konzola reviews a label for it.
-const k9MarkOf={P:'k9_refused',F:'k9_no_reply',D:'k9_not_shown',R:'k9_other_route',U:'uncertain',X:'unknown'};
+// rest, also for selection_expired (V5).
+const k9MarkOf={P:'k9_refused',F:'k9_no_reply',D:'k9_not_shown',R:'k9_other_route',U:'uncertain'};
 function k9Outcome(target){
   const code=typeof target.code==='string'?target.code:'';
   const word=target.state==='unknown'?'U':target.state==='discarded_after_revoke'?'D':
