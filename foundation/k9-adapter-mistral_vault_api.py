@@ -10,12 +10,48 @@ import sys
 
 HOST = "api.mistral.ai"
 PATH = "/v1/chat/completions"
+MODELS_PATH = "/v1/models"  # alive: documented model list
 MAX_BODY = 1048576
 MODEL = re.compile(r"[A-Za-z0-9._:/@-]{1,120}")
 CONNECTION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
+def alive(model, doc, key, *, transport=http.client.HTTPSConnection):
+    """K9 alive (decision A of 2001367): GET the documented model list. Proves the key and the service,
+    spends no tokens and returns nothing of the list."""
+    if (model != "" or not isinstance(doc, dict) or set(doc) != {"model", "prompt", "connection_id"}
+            or doc["model"] != "" or doc["prompt"] != "" or not isinstance(doc["connection_id"], str)
+            or not CONNECTION.fullmatch(doc["connection_id"])):
+        return {"error": "provider_failed"}
+    if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key):
+        return {"error": "provider_rejected_key"}
+    client = transport(HOST, timeout=15)
+    try:
+        client.request("GET", MODELS_PATH, headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
+        response = client.getresponse()
+        if response.status != 200:
+            return {"error": {401: "provider_rejected_key", 403: "provider_rejected_key"}.get(
+                response.status, "provider_failed")}
+        raw = response.read(MAX_BODY + 1)
+        if len(raw) > MAX_BODY:
+            return {"error": "provider_invalid_output"}
+        data = json.loads(raw)
+        if not isinstance(data, dict) or not isinstance(data["data"], list):
+            return {"error": "provider_invalid_output"}
+        return {"text": "OK"}
+    except TimeoutError:
+        return {"error": "provider_timeout"}
+    except (OSError, http.client.HTTPException):
+        return {"error": "provider_unreachable"}
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+        return {"error": "provider_invalid_output"}
+    finally:
+        client.close()
+
+
 def call(action, model, doc, key, *, transport=http.client.HTTPSConnection):
+    if action == "alive":
+        return alive(model, doc, key, transport=transport)
     if action not in ("probe", "work") or not isinstance(doc, dict):
         return {"error": "provider_invalid_output"}
     if not model or not MODEL.fullmatch(model) or doc.get("model") != model:

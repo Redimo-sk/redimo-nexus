@@ -23,7 +23,11 @@ import k9_protocol as wire
 import local_vault
 
 PROBE_PROMPT = 'Reply with the single word OK.'
-LIMITS = {'probe': 60, 'work': 300, 'balance': 20}
+LIMITS = {'probe': 60, 'work': 300, 'balance': 20, 'alive': 20}
+# K9 alive (decision A of 2001367): adapters that GET their provider's documented model list, no tokens; Qwen (Q1)
+# sends one capped completion of its cheapest model (at most 40 input and 2 output tokens).
+ALIVE_METHODS = frozenset(('deepseek_vault_api', 'cerebras_vault_api', 'groq_vault_api', 'mistral_vault_api',
+                           'kimi_vault_api', 'meta_vault_api', 'gemini_vault_api', 'qwen_vault_api'))
 MAX_OUTPUT = 262144
 MAX_PROMPT = 600000
 
@@ -56,7 +60,7 @@ def parse_output(raw, returncode, key, action):
         return invalid
     if returncode == 0:
         answer = value.get('text')
-        if not isinstance(answer, str) or (key and key in answer):
+        if not isinstance(answer, str) or (key and key in answer) or (action == 'alive' and answer != 'OK'):
             return invalid
         return {'text': answer}
     code = value.get('error')
@@ -107,10 +111,13 @@ class Worker:
         if action == 'balance':
             wire.require(self.provider == 'deepseek' and model == '' and
                          set(data) == {'action', 'account_id', 'ticket', 'connection_id', 'model'})
+        elif action == 'alive':
+            wire.require(any(m in ALIVE_METHODS for m in self.methods) and model == '' and
+                         set(data) == {'action', 'account_id', 'ticket', 'connection_id', 'model'})
         wire.require(model == '' or (isinstance(model, str) and wire.MODEL.fullmatch(model)))
         if action == 'probe':
             prompt, connection = PROBE_PROMPT, ''
-        elif action == 'balance':
+        elif action in ('balance', 'alive'):
             prompt, connection = '', wire.identifier(data.get('connection_id'))
         else:
             prompt, connection = data.get('prompt'), wire.identifier(data.get('connection_id'))
@@ -126,7 +133,8 @@ class Worker:
         try:
             wire.require(len(fields) == 6 and fields[2] == self.principal and fields[3] == self.provider
                          and fields[4] in self.methods and fields[5] == account
-                         and (action != 'balance' or fields[4] == 'deepseek_vault_api'), 'unavailable')
+                         and (action != 'balance' or fields[4] == 'deepseek_vault_api')
+                         and (action != 'alive' or fields[4] in ALIVE_METHODS), 'unavailable')
             key = local_vault.read_lease(ref)
         except (local_vault.VaultError, OSError, ValueError, KeyError, TypeError):
             key = None
