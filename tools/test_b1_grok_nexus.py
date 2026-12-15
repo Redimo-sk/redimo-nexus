@@ -753,7 +753,11 @@ class LauncherB1(unittest.TestCase):
         runner_argv = [sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--",
                        sys.executable, "-I", "-B", "-c", stub, str(ROOT / "foundation/grok_nexus_bot.py")]
         self.db = FakeDb(queue, admission, self.events)
-        return spustac.Launcher(entry, {"account": 1, "owner_state": "/nonexistent"}, self.db, runner=runner_argv)
+        work = spustac.Launcher(entry, {"account": 1, "owner_state": "/nonexistent"}, self.db, runner=runner_argv)
+        self.assertFalse(work.pid_proof)   # R7 2001377 k1 (1): no proof until main() checks /proc
+        work.pid_proof = True              # the fixtures model a host where PID numbers are comparable
+        work.open_after = 0.0              # and a launcher past its start bound (R7 2001377 k1, 3)
+        return work
 
     def test_each_bot_calls_tools_only_with_its_own_grant(self):
         live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"},
@@ -1161,8 +1165,8 @@ class LauncherB1(unittest.TestCase):
 
     # R7 0090 po nasadení (5, 6): a lost answer, an unreadable /proc and a failed measurement are never proof
 
-    def lose(self, op, written):
-        """The first CALL op raises TimeoutError after (written) or before its write."""
+    def lose(self, op, written, delay=0.0):
+        """The first CALL op raises TimeoutError after (written) or before its write, delay seconds after it began."""
         real, state = self.db.call, {"n": 0}
 
         def call(sql, args=()):
@@ -1172,9 +1176,12 @@ class LauncherB1(unittest.TestCase):
                     real(sql, args)
                 else:
                     self.db.calls.append((sql, args))
+                time.sleep(delay)
+                state["raised_at"] = time.monotonic()
                 raise TimeoutError()
             return real(sql, args)
         self.db.call = call
+        return state
 
     def two_bots(self, stub=STUB_MEASURE):
         from datetime import datetime, timezone
@@ -1349,18 +1356,183 @@ class LauncherB1(unittest.TestCase):
         self.assertEqual(self.names("CALL b1_bot_run_open"), [])
         self.assertIn('"meranie_neuspesne"', out.getvalue())
 
+    def keep_alive(self):
+        """spustac.stop that leaves the child running (R7 2001377 k1, 5: a really live stuck process); killed at cleanup."""
+        held = []
+
+        def stop(child):
+            if child is not None and child not in held:
+                held.append(child)
+            return False
+
+        def cleanup():
+            for child in held:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(10)
+                for pipe in (child.stdin, child.stdout, child.stderr):
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+        self.addCleanup(cleanup)
+        return stop, held
+
     def test_measuring_process_that_does_not_end_stops_the_cycle(self):
         live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
         work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
                          lambda r: {"ok": True, "pripojenia": live, "token": "tok"})
-        real_stop = spustac.stop
-        with mock.patch.object(spustac, "stop", lambda child: (real_stop(child), False)[1]), \
-                mock.patch("sys.stdout", io.StringIO()):
+        stop, held = self.keep_alive()
+        with mock.patch.object(spustac, "stop", stop), mock.patch("sys.stdout", io.StringIO()):
             self.assertFalse(work.cycle())
             self.assertIsNotNone(work.stuck)
+            self.assertIsNone(work.stuck[1].poll())   # the measuring process really still runs
             self.assertFalse(work.cycle())
+            self.assertIsNone(held[0].poll())
         self.assertFalse(any(r.get("op") == "grant" for r in self.requests))
         self.assertEqual(self.spawns[0], 1)   # the measuring run only
+
+    def test_measuring_process_stuck_in_settle_closes_nothing_and_measures_no_more(self):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted(fresh=True)},
+                         lambda r: {"ok": True, "pripojenia": live, "token": "tok"}, stub=STUB_MEASURE)
+        self.db.open_runs = [{"run_id": "c" * 32, "ended": 1, "launcher_id": work.instance, "pid": None,
+                              "proc_start": None, "stuck": 0}]
+        stop, held = self.keep_alive()
+        with mock.patch.object(spustac, "stop", stop), mock.patch("sys.stdout", io.StringIO()):
+            self.assertFalse(work.cycle())
+            self.assertIsNotNone(work.stuck)
+            self.assertIsNone(held[0].poll())
+            work.measure_after = 0.0   # even past the retry minute nothing measures next to it
+            self.assertFalse(work.cycle())
+        self.assertEqual(self.names("CALL b1_bot_run_close"), [])
+        self.assertNotIn("CALL b1_bot_queue", [sql.split("(")[0] for sql, _ in self.db.calls])
+        self.assertEqual(self.spawns[0], 1)
+        self.assertEqual(len(self.db.open_runs), 1)
+
+    def test_stuck_measurement_of_the_first_of_two_bots_stops_before_the_second(self):
+        work = self.two_bots()
+        for aid in ("idt_a", "idt_b"):
+            self.db.admission[aid] = admitted()   # both allowed by an old measurement
+        stop, held = self.keep_alive()
+        with mock.patch.object(spustac, "stop", stop), mock.patch("sys.stdout", io.StringIO()):
+            self.assertFalse(work.cycle())
+        self.assertEqual(len(self.names("CALL b1_bot_admission")), 1)   # the second bot is not even looked at
+        self.assertEqual(self.spawns[0], 1)
+        self.assertFalse(any(r.get("op") == "grant" for r in self.requests))
+        self.assertIsNone(held[0].poll())
+
+    def test_failed_measurement_on_both_paths_never_runs_on_the_old_admission(self):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        for first in (admitted(), admitted(False, code="bez_merania")):
+            work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": [first, admitted()]},
+                             lambda r: {"ok": True, "pripojenia": live, "token": "tok"})
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                self.assertFalse(work.cycle())        # the reading fails
+                self.assertFalse(work.cycle())        # within the retry minute: no reading, the old one is not used
+                work.measure_after = 0.0
+                self.assertFalse(work.cycle())        # it fails again
+            self.assertFalse(any(r.get("op") == "grant" for r in self.requests), first["code"])
+            self.assertEqual(self.names("CALL b1_bot_run_open"), [], first["code"])
+            self.assertEqual(out.getvalue().count('"meranie_neuspesne"'), 3, first["code"])
+
+    def test_other_start_time_or_missing_pid_is_no_proof_without_comparable_pids(self):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        for answer in (8, None):
+            for pid_proof, ends in ((False, False), (True, True)):
+                work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
+                                 {"idt_a": admitted(False, code="vypnute")},
+                                 lambda r: {"ok": True, "pripojenia": live}, stub=STUB_MEASURE)
+                work.pid_proof = pid_proof
+                self.db.open_runs = [{"run_id": "c" * 32, "ended": 0, "launcher_id": "d" * 32, "pid": 4242,
+                                      "proc_start": 7, "stuck": 0}]
+                with mock.patch.object(spustac, "proc_start", lambda pid, a=answer: a), \
+                        mock.patch("sys.stdout", io.StringIO()) as out:
+                    self.assertFalse(work.cycle())
+                self.assertEqual(bool(self.names("CALL b1_bot_run_end")), ends, (answer, pid_proof))
+                self.assertEqual('"bot_stuck"' in out.getvalue(), not ends, (answer, pid_proof))
+
+    def test_cut_stat_record_is_unreadable(self):
+        full = b"4242 (bot (x)) S " + b" ".join(str(n).encode() for n in range(4, 53)) + b"\n"
+        fields = full[full.rindex(b")") + 2:].split()
+        self.assertEqual(fields[19], b"22")
+        cut22 = full[:full.index(b" 22 ") + 2]            # cut inside field 22: "2" of "22"
+        for data, expected in ((full, 22), (full[:-1], spustac._PROC_UNREADABLE),
+                               (cut22, spustac._PROC_UNREADABLE), (cut22 + b"\n", spustac._PROC_UNREADABLE),
+                               (full[:full.index(b" 23 ")] + b"\n", spustac._PROC_UNREADABLE),
+                               (full.replace(b" 22 ", b" 2x "), spustac._PROC_UNREADABLE)):
+            with mock.patch("builtins.open", mock.mock_open(read_data=data)):
+                self.assertEqual(spustac.proc_start(4242), expected, data[-30:])
+
+    def proc_tree(self, nspid=None, link=None, options=b"rw", one=True, extra=b""):
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root)
+        me = root / str(os.getpid())
+        me.mkdir()
+        (root / "self").symlink_to(link or str(os.getpid()))
+        nspid = [str(os.getpid())] if nspid is None else nspid
+        (me / "status").write_bytes(b"Name:\tx\n" + (b"NSpid:\t" + "\t".join(nspid).encode() + b"\n" if nspid else b""))
+        (me / "mountinfo").write_bytes(b"21 1 0:20 / /sys rw - sysfs sysfs rw\n"
+                                       b"22 1 0:21 / /proc rw,nosuid shared:12 - proc proc " + options + b"\n" + extra)
+        if one:
+            (root / "1").mkdir()
+            (root / "1" / "stat").write_bytes(b"1 (init) S 0\n")
+        return str(root)
+
+    def test_pid_proof_needs_the_initial_pid_namespace_and_a_procfs_that_hides_nothing(self):
+        self.assertTrue(spustac.proc_pid_proof(self.proc_tree()))
+        self.assertTrue(spustac.proc_pid_proof(self.proc_tree(options=b"rw,hidepid=0")))
+        self.assertTrue(spustac.proc_pid_proof(self.proc_tree(options=b"rw,hidepid=off")))
+        for case in (dict(nspid=[str(os.getpid()), "7"]),            # second process of a private PID namespace
+                     dict(nspid=[]),                                 # no NSpid: no proof
+                     dict(link="99999999"),                          # procfs of another PID namespace
+                     dict(options=b"rw,hidepid=2"), dict(options=b"rw,hidepid=invisible"),
+                     dict(options=b"rw,hidepid=1"), dict(options=b"rw,subset=pid"),
+                     dict(one=False),                                # pid 1 unreadable
+                     dict(extra=b"30 22 0:40 / /proc rw - proc proc rw,hidepid=2\n")):   # the last mount hides
+            self.assertFalse(spustac.proc_pid_proof(self.proc_tree(**case)), case)
+        self.assertFalse(spustac.proc_pid_proof("/nonexistent-proc"))
+        tree = self.proc_tree()
+        with mock.patch.object(spustac.os, "getpid", return_value=1):
+            self.assertFalse(spustac.proc_pid_proof(tree))
+
+    def test_new_instance_waits_the_bound_for_a_lost_open_of_the_previous_one(self):
+        work = self.two_bots()
+        work.open_after = time.monotonic() + spustac.Launcher.UNOPENED_SECONDS   # as a freshly started launcher
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertFalse(work.cycle())
+            self.assertEqual(self.names("CALL b1_bot_run_open"), [])
+            self.assertIn('"beh_po_starte"', out.getvalue())
+            # the previous instance's lost open commits late: a row without a process is ended with 0 answers
+            self.db.open_runs.append({"run_id": "e" * 32, "ended": 0, "launcher_id": "f" * 32, "pid": None,
+                                      "proc_start": None, "stuck": 0})
+            work.born -= spustac.GUARD_GRACE_SECONDS
+            work.open_after = 0.0
+            self.assertTrue(work.cycle())
+        self.assertIn(("e" * 32, 0), self.names("CALL b1_bot_run_end"))
+        self.assertEqual(len(self.names("CALL b1_bot_run_open")), 1)
+        self.assertEqual(out.getvalue().count('"bot_started"'), 1)
+        fresh = self.two_bots()
+        new = spustac.Launcher(fresh.entry, fresh.grok, fresh.db)
+        self.assertGreaterEqual(new.open_after - new.born, spustac.Launcher.UNOPENED_SECONDS)
+
+    def test_the_bound_counts_from_the_start_of_the_open_and_is_checked_before_opening(self):
+        work = self.two_bots()
+        state = self.lose("b1_bot_run_open", written=False, delay=0.05)
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertTrue(work.cycle())
+        lost, began = next(iter(work.unopened.items()))
+        self.assertLessEqual(began + 0.04, state["raised_at"])       # counted from before the call, not its failure
+        out = io.StringIO()
+        with mock.patch.object(work, "settle", lambda: True), mock.patch("sys.stdout", out):
+            self.assertFalse(work.cycle())                           # within the bound: no run
+            work.unopened[lost] -= spustac.Launcher.UNOPENED_SECONDS # it passes after settle()
+            self.assertTrue(work.cycle())
+        self.assertIn('"beh_neisty_uplynul"', out.getvalue())
+        self.assertEqual(len(self.names("CALL b1_bot_run_open")), 2)
 
 
 PROBE = r"""

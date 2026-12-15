@@ -267,8 +267,13 @@ class Launcher:
         # time). No process was started for it; while it is unresolved (no row seen, younger than UNOPENED_SECONDS) no
         # new run opens and the open is never repeated, so this holds at most one id.
         self.unopened = {}
-        # Absence of /proc/<pid> proves a process gone only when /proc shows every process; main() sets it at start
-        self.pid_proof = True
+        # R7 2001377 k1 (3): the lost open of a previous launcher instance is not in memory here; a statement of it can
+        # still commit after this instance started (the old connection's statement may finish), so no run opens before
+        # the same bound has passed since this instance started
+        self.open_after = self.born + self.UNOPENED_SECONDS
+        # A missing /proc/<pid> or another start time proves a process gone only when PID numbers are comparable
+        # (proc_pid_proof); main() sets it at start, before seccomp; without the check no pid is proof (R7 2001377 k1, 1)
+        self.pid_proof = False
 
     def gw(self, request, timeout=60):
         return gateway(request, self.gateway_path, timeout)
@@ -330,12 +335,25 @@ class Launcher:
             if admission["direct_only"] and r["head_owner"] is None:
                 log("bot_waits", agent=r["agent_key"], code="len_priame")
                 continue
-            if self.unopened:
+            if self.open_unresolved():
                 log("bot_waits", agent=r["agent_key"], code="beh_neisty")
                 return False   # an earlier open is unresolved: no new run (and no busy loop)
+            if time.monotonic() < self.open_after:
+                log("bot_waits", agent=r["agent_key"], code="beh_po_starte")
+                return False   # a previous instance's lost open may still commit (R7 2001377 k1, 3)
             self.run(r, admission)
             return True
         return False
+
+    def open_unresolved(self):
+        """True while a lost open is younger than UNOPENED_SECONDS, counted from the start of its call (R7 2001377 k1,
+        4): the one check of the bound, made right before every decision to open; older ones are dropped."""
+        now = time.monotonic()
+        for rid, began in list(self.unopened.items()):
+            if now - began >= self.UNOPENED_SECONDS:
+                self.unopened.pop(rid)
+                log("bot_open_unresolved", code="beh_neisty_uplynul")
+        return bool(self.unopened)
 
     def admission(self, r):
         """The admission row of a queued bot, or None (fail closed): a database outage or not exactly one row leaves the
@@ -369,10 +387,7 @@ class Launcher:
                 rows = self.db.call("CALL b1_bot_runs_open()")
                 if not rows:
                     # an empty read is no proof that a lost open was not written: only the bound ends the wait
-                    for rid, lost_at in list(self.unopened.items()):
-                        if time.monotonic() - lost_at >= self.UNOPENED_SECONDS:
-                            self.unopened.pop(rid)
-                            log("bot_open_unresolved", code="beh_neisty_uplynul")
+                    self.open_unresolved()
                     return True
                 for row in rows:
                     if row["ended"]:
@@ -409,11 +424,13 @@ class Launcher:
             return self.stuck is None
         pid = row.get("pid")
         if pid:
+            if not self.pid_proof:
+                return False   # PID numbers not comparable here: neither absence nor another start time (R7 2001377 k1, 1)
             started = proc_start(pid)
             if started is _PROC_UNREADABLE:
                 return False   # EACCES, EIO, a partial read: no proof (R7 0090 po nasadení, 6)
             if started is None:
-                return self.pid_proof   # gone, but only where /proc shows every process
+                return True    # gone (ENOENT, ESRCH) where /proc shows every process of this PID namespace
             return started != row.get("proc_start")
         return time.monotonic() - self.born >= GUARD_GRACE_SECONDS
 
@@ -522,14 +539,16 @@ class Launcher:
         if r["profile_version"] is None:
             log("bot_no_profile", agent=r["agent_key"])
             return
-        if self.unopened or self.stuck is not None:
-            log("bot_waits", agent=r["agent_key"], code="beh_neisty" if self.unopened else "proces_nekonci")
+        if self.open_unresolved() or self.stuck is not None or time.monotonic() < self.open_after:
+            log("bot_waits", agent=r["agent_key"],
+                code="beh_neisty" if self.unopened else "proces_nekonci" if self.stuck is not None else "beh_po_starte")
             return   # never a blind second open next to an unresolved one, never a process next to a stuck one
         token = self.gw({"op": "grant", "pripojenie": cid, "generacia": gen})["token"]
         self.db.call("CALL b1_bot_profile_loaded(%s,%s,%s,%s,%s)", (aid, r["profile_version"], r["profile_sha256"], cid, gen))
         # The run is recorded before its process starts: if this launcher stops before the charge, the next one
         # charges it (settle). Without the record no bot process starts.
         run_id = uuid.uuid4().hex
+        began = time.monotonic()   # the bound counts from the start of the call (R7 2001377 k1, 4)
         try:
             self.db.call("CALL b1_bot_run_open(%s,%s,%s,%s,%s)",
                          (run_id, aid, admission["resets_at"], admission["used_pct"], self.instance))
@@ -541,7 +560,7 @@ class Launcher:
                 return
             # the statement may have been written (autocommit) with its answer lost: no process starts for this id,
             # it is proof for settle() if the row appears, and no new run opens until it is resolved (R7 0090, 6)
-            self.unopened[run_id] = time.monotonic()
+            self.unopened[run_id] = began
             log("bot_waits", agent=r["agent_key"], code="beh_neisty_" + type(problem).__name__)
             return
         env = dict(launcher.ENV_KEEP, HOME=self.entry.pw_dir, USER=self.entry.pw_name, LOGNAME=self.entry.pw_name)
@@ -640,20 +659,55 @@ def proc_start(pid):
     except (OSError, ValueError):
         return _PROC_UNREADABLE
     try:
-        return int(data[data.rindex(b")") + 2:].split()[19])
+        # R7 2001377 k1 (2): a complete record only (ends with a newline, field 23 follows field 22, digits only), so a
+        # read cut inside field 22 never passes a prefix of the start time as the start time
+        if not data.endswith(b"\n"):
+            return _PROC_UNREADABLE
+        fields = data[data.rindex(b")") + 2:].split()
+        if len(fields) < 21 or not fields[19].isdigit():
+            return _PROC_UNREADABLE
+        return int(fields[19])
     except (ValueError, IndexError):
         return _PROC_UNREADABLE
 
 
-def proc_pid_proof():
-    """True when the absence of /proc/<pid> proves a process gone: /proc shows other users' processes (pid 1 is root's;
-    hidepid or ProtectProc=invisible hide it) and this process is not the init of a private PID namespace."""
+PROC_HIDING = (b"hidepid=", b"subset=")   # procfs options that hide processes (ProtectProc=, ProcSubset=)
+
+
+def proc_pid_proof(root="/proc"):
+    """True only when a missing /proc/<pid> or another start time proves a process gone (R7 2001377 k1, 1).
+
+    All of: this process is in the initial PID namespace (NSpid lists one number; a private namespace lists one per
+    level), the procfs at /proc is of this namespace (/proc/self is this pid), its mount hides nothing (no hidepid other
+    than 0/off, no subset=pid: ProtectProc=, ProcSubset=), pid 1 is readable and this process is not pid 1. The launcher
+    runs only from its unit, so a previous instance ran with the same namespaces. Any error or doubt: False."""
     try:
-        with open("/proc/1/stat", "rb") as f:
-            f.read(1)
-    except OSError:
+        if os.getpid() == 1 or os.readlink(os.path.join(root, "self")) != str(os.getpid()):
+            return False
+        with open(os.path.join(root, "self", "status"), "rb") as f:
+            status = f.read(65536)
+        nspid = [line.split()[1:] for line in status.split(b"\n") if line.startswith(b"NSpid:")]
+        if len(nspid) != 1 or nspid[0] != [str(os.getpid()).encode()]:
+            return False
+        with open(os.path.join(root, "self", "mountinfo"), "rb") as f:
+            mounts = f.read(4194304)
+        options = None
+        for line in mounts.split(b"\n"):
+            fields = line.split(b" ")
+            if len(fields) > 4 and fields[4] == b"/proc" and b"-" in fields:
+                tail = fields[fields.index(b"-") + 1:]
+                options = tail[2].split(b",") if len(tail) >= 3 and tail[0] == b"proc" else []   # the last mount wins
+        if not options:
+            return False
+        for option in options:
+            if option.startswith(PROC_HIDING) and option not in (b"hidepid=0", b"hidepid=off"):
+                return False
+        with open(os.path.join(root, "1", "stat"), "rb") as f:
+            if not f.read(1):
+                return False
+    except (OSError, ValueError, IndexError):
         return False
-    return os.getpid() != 1
+    return True
 
 
 def near_reset(resets_at):
