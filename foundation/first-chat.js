@@ -471,8 +471,9 @@ function createOwnerTerminal(session){
   add(releaseInfo,'strong','Vydanie Nexusu');
   const releaseFacts=add(releaseInfo,'span');releaseFacts.dataset.userContent='';
   const sourceLink=add(releaseInfo,'a','Otvoriť zdroj tejto verzie');sourceLink.href='/source';
-  const publicHistory=add(releaseInfo,'a','História Nexusu na GitHube');
-  publicHistory.href='https://github.com/Redimo-sk/redimo-nexus/commits';
+  // A3: the history link comes from this installation's verified release provenance (history_url), never a fixed
+  // address; a clean installation without a named public repository shows only its own source.
+  const publicHistory=document.createElement('a');publicHistory.textContent='História Nexusu na GitHube';
   publicHistory.target='_blank';publicHistory.rel='noopener noreferrer';
   const releaseGit=document.createElement('a');releaseGit.textContent='Commit vydania na GitHube';
   releaseGit.target='_blank';releaseGit.rel='noopener noreferrer';
@@ -485,7 +486,17 @@ function createOwnerTerminal(session){
       .filter(value=>typeof value==='string' && value.trim()).join(' · ');
     releaseFacts.title=[commit,manifest].filter(Boolean).join(' · ');
     releaseFacts.hidden=!releaseFacts.textContent;
+    publicHistory.remove();publicHistory.removeAttribute('href');
     releaseGit.remove();releaseGit.removeAttribute('href');
+    if(commit && typeof data.history_url==='string'){
+      try{
+        const url=new URL(data.history_url);
+        if(url.origin==='https://github.com' && !url.username && !url.password && !url.search && !url.hash &&
+           /^\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}\/commits$/.test(url.pathname)){
+          publicHistory.href=url.href;releaseInfo.append(publicHistory);
+        }
+      }catch{}
+    }
     if(commit && typeof data.github_url==='string'){
       try{
         const url=new URL(data.github_url);

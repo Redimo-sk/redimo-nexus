@@ -350,8 +350,9 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
           // No commit or release in /state: no placeholder, no fact list, nothing hash-like.
           check(p.dd===0 && !/pripravuje sa/i.test(p.text) && !p.text.split('\n').some(line=>line.trim()===t('pripravuje sa')) && !/\b[0-9a-f]{7,40}\b/.test(p.text),
             `repository placeholder ${JSON.stringify(p.text)}`);
-          check(p.links.length===2 && p.links[0].href==='/source' && p.links[0].text===t('Otvoriť zdroj tejto verzie') &&
-            p.links[1].href==='https://github.com/Redimo-sk/redimo-nexus/commits' && p.links[1].text===t('História Nexusu na GitHube'),`repository links ${JSON.stringify(p.links)}`);
+          // A3: without a verified repository in the provenance there is no fixed public address, only /source.
+          check(p.links.length===1 && p.links[0].href==='/source' && p.links[0].text===t('Otvoriť zdroj tejto verzie'),
+            `repository links ${JSON.stringify(p.links)}`);
           check(await page.locator('#nx-repo select').count()===1,'repository project selector missing');
         }
         if(id==='nx-book' && p){
@@ -521,6 +522,25 @@ async function runTerminal(browser,failures){
       else failures.push(`mutant ${name}: survived`);
     }
     await runTerminal(browser,failures);console.log('checked available terminal');
+    // A3: a verified provenance names the repository; the history and the commit link use it, nothing else.
+    {
+      const plain=data['/project-repository'],commit='c'.repeat(40),repo='https://github.com/owner-1/nexus.fork';
+      data['/project-repository']={projects:[],release:{source:'/source',version:'1.0',commit,history_url:repo+'/commits',
+        github_url:repo+'/commit/'+commit}};
+      try{
+        const {ctx,page,errors}=await open(browser,1440,'sk',null);
+        await page.locator('body > [aria-controls=nx-repo]').click();
+        await page.locator('#nx-repo .repo-release a[href^="https://github.com/"]').first().waitFor({timeout:10000}).catch(()=>{});
+        const links=await page.evaluate(()=>[...document.querySelectorAll('#nx-repo .repo-release a')]
+          .map(a=>({href:a.getAttribute('href'),text:a.textContent.trim()})));
+        const ok=links.length===3 && links[0].href==='/source' && links[1].href===repo+'/commits' &&
+          links[1].text==='História Nexusu na GitHube' && links[2].href===repo+'/commit/'+commit && !errors.length &&
+          !page.__foreign.length;
+        if(!ok)failures.push('A3 provenance links '+JSON.stringify({links,errors,foreign:page.__foreign}));
+        else console.log('checked A3 provenance links');
+        await ctx.close();
+      }finally{data['/project-repository']=plain;}
+    }
     for(const name of Object.keys(mutants).filter(n=>!['stĺpec bez presunu','celý stĺpec k boxu','bez pruhu','bez sledovania lišty'].includes(n))){
       const r=await run(browser,1440,'sk',dict.sk,name);
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs
 from maria_owner import DatabaseUnavailable, InactiveOwner, require_active_owner
 import project_git
 import project_github
+import release_source
 
 
 ROOT = Path("/var/lib/redimo-nexus-repositories")
@@ -28,6 +29,11 @@ def release_info(source, provenance=PROVENANCE):
     if isinstance(record, dict) and record.get("manifest") == digest and re.fullmatch(
             "[0-9a-f]{40}", str(record.get("commit", ""))):
         result["commit"] = record["commit"]
+        # A3: the public history comes from this installation's verified provenance, never from a fixed address.
+        repository = record.get("repository")
+        if isinstance(repository, str) and release_source.REPOSITORY.fullmatch(repository):
+            result["history_url"] = repository + "/commits"
+            result["github_url"] = repository + "/commit/" + record["commit"]
     return result
 
 

@@ -105,6 +105,28 @@ class RouteTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             release_source.install(self.root,proof,self.root)
 
+    def test_provenance_repository_gives_history_only_when_verified(self):
+        # A3: the history link comes from the installation's verified provenance, never a fixed address.
+        digest=hashlib.sha256((self.root/'SHA256SUMS').read_bytes()).hexdigest()
+        proof=self.root/'proof.json'
+        for bad in ['http://github.com/a/b','https://github.com/a/b/','https://github.com/a/b.git','https://github.com/a/..',
+                    'https://example.org/a/b','https://u@github.com/a/b','https://github.com/a/b?x=1','https://github.com/a',
+                    'https://github.com/-a/b',7,None]:
+            proof.write_text(json.dumps({'manifest':digest,'commit':'b'*40,'repository':bad}))
+            with self.assertRaises(ValueError,msg=repr(bad)):
+                release_source.install(self.root,proof,self.root)
+        proof.write_text(json.dumps({'manifest':digest,'commit':'b'*40,'repository':'https://github.com/owner-1/nexus.fork'}))
+        release_source.install(self.root,proof,self.root)
+        info=route.release_info(self.root,self.root)
+        self.assertEqual(info['history_url'],'https://github.com/owner-1/nexus.fork/commits')
+        self.assertEqual(info['github_url'],'https://github.com/owner-1/nexus.fork/commit/'+'b'*40)
+        (self.root/(digest+'.json')).unlink()
+        proof.write_text(json.dumps({'manifest':digest,'commit':'b'*40}))
+        release_source.install(self.root,proof,self.root)
+        info=route.release_info(self.root,self.root)
+        self.assertNotIn('history_url',info)
+        self.assertNotIn('github_url',info)
+
     def test_damaged_github_binding_preserves_local_commit_history_and_project_scope(self):
         status, data = self.request(payload={'project':7, 'action':'init', 'revision':'uninitialized'})
         self.assertEqual(status, 200)
