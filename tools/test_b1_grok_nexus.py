@@ -1465,13 +1465,16 @@ class LauncherB1(unittest.TestCase):
             with mock.patch("builtins.open", mock.mock_open(read_data=data)):
                 self.assertEqual(spustac.proc_start(4242), expected, data[-30:])
 
-    def proc_tree(self, nspid=None, link=None, options=b"rw", one=True, extra=b""):
+    def proc_tree(self, nspid=None, link=None, options=b"rw", one=True, extra=b"", ns="pid:[4026531836]"):
         import tempfile
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root)
         me = root / str(os.getpid())
         me.mkdir()
         (root / "self").symlink_to(link or str(os.getpid()))
+        (me / "ns").mkdir()
+        if ns is not None:
+            (me / "ns" / "pid").symlink_to(ns)
         nspid = [str(os.getpid())] if nspid is None else nspid
         (me / "status").write_bytes(b"Name:\tx\n" + (b"NSpid:\t" + "\t".join(nspid).encode() + b"\n" if nspid else b""))
         (me / "mountinfo").write_bytes(b"21 1 0:20 / /sys rw - sysfs sysfs rw\n"
@@ -1485,7 +1488,10 @@ class LauncherB1(unittest.TestCase):
         self.assertTrue(spustac.proc_pid_proof(self.proc_tree()))
         self.assertTrue(spustac.proc_pid_proof(self.proc_tree(options=b"rw,hidepid=0")))
         self.assertTrue(spustac.proc_pid_proof(self.proc_tree(options=b"rw,hidepid=off")))
+        self.assertEqual(spustac.PID_INIT_INO, 4026531836)
         for case in (dict(nspid=[str(os.getpid()), "7"]),            # second process of a private PID namespace
+                     dict(ns="pid:[4026532001]"),                    # R7 k2: own procfs of a private namespace, one NSpid
+                     dict(ns=None),                                  # namespace link unreadable
                      dict(nspid=[]),                                 # no NSpid: no proof
                      dict(link="99999999"),                          # procfs of another PID namespace
                      dict(options=b"rw,hidepid=2"), dict(options=b"rw,hidepid=invisible"),
@@ -1497,6 +1503,25 @@ class LauncherB1(unittest.TestCase):
         tree = self.proc_tree()
         with mock.patch.object(spustac.os, "getpid", return_value=1):
             self.assertFalse(spustac.proc_pid_proof(tree))
+
+    def test_pid_proof_is_false_for_a_process_above_pid_1_of_a_private_namespace(self):
+        # R7 2001377 k2: a real private PID namespace with its own procfs (unshare -pf --mount-proc), the checking
+        # process is not its pid 1 and NSpid lists one number; skipped where unshare is not permitted
+        import shutil
+        unshare = shutil.which("unshare")
+        if unshare is None:
+            self.skipTest("unshare")
+        script = ("import json,os,sys;sys.path.insert(0,%r);import grok_nexus_spustac as s;"
+                  "nspid=[l.split()[1:] for l in open('/proc/self/status') if l.startswith('NSpid')];"
+                  "print(json.dumps([os.getpid(), nspid, s.proc_pid_proof()]))") % str(ROOT / "foundation")
+        run = subprocess.run([unshare, "-pf", "--mount-proc", "sh", "-c", '"$0" -I -B -c "$1"; exit $?', sys.executable, script],
+                             capture_output=True, text=True, timeout=60)
+        if run.returncode != 0:
+            self.skipTest("unshare: " + run.stderr.strip()[:80])
+        pid, nspid, proof = json.loads(run.stdout)
+        self.assertGreater(pid, 1)                  # not the namespace's pid 1 (sh is)
+        self.assertEqual(nspid, [[str(pid)]])       # NSpid lists one number: the case NSpid alone gets wrong
+        self.assertIs(proof, False)
 
     def test_new_instance_waits_the_bound_for_a_lost_open_of_the_previous_one(self):
         work = self.two_bots()

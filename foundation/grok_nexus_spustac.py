@@ -672,17 +672,22 @@ def proc_start(pid):
 
 
 PROC_HIDING = (b"hidepid=", b"subset=")   # procfs options that hide processes (ProtectProc=, ProcSubset=)
+PID_INIT_INO = 0xEFFFFFFC   # PROC_PID_INIT_INO (include/linux/proc_ns.h): the inode of the initial PID namespace
 
 
 def proc_pid_proof(root="/proc"):
     """True only when a missing /proc/<pid> or another start time proves a process gone (R7 2001377 k1, 1).
 
-    All of: this process is in the initial PID namespace (NSpid lists one number; a private namespace lists one per
-    level), the procfs at /proc is of this namespace (/proc/self is this pid), its mount hides nothing (no hidepid other
-    than 0/off, no subset=pid: ProtectProc=, ProcSubset=), pid 1 is readable and this process is not pid 1. The launcher
-    runs only from its unit, so a previous instance ran with the same namespaces. Any error or doubt: False."""
+    All of: this process is in the initial PID namespace (its /proc/self/ns/pid is the kernel's fixed initial one,
+    PROC_PID_INIT_INO; R7 2001377 k2: NSpid alone counts from the namespace of the mounted procfs, so a private
+    namespace with its own /proc also lists one number), the procfs at /proc is of this namespace (/proc/self is this
+    pid, NSpid lists this pid only), its mount hides nothing (no hidepid other than 0/off, no subset=pid: ProtectProc=,
+    ProcSubset=), pid 1 is readable and this process is not pid 1. Only in the initial namespace does a recorded pid
+    keep its meaning across launcher restarts. Any error or doubt: False."""
     try:
         if os.getpid() == 1 or os.readlink(os.path.join(root, "self")) != str(os.getpid()):
+            return False
+        if os.readlink(os.path.join(root, "self", "ns", "pid")) != "pid:[%d]" % PID_INIT_INO:
             return False
         with open(os.path.join(root, "self", "status"), "rb") as f:
             status = f.read(65536)
