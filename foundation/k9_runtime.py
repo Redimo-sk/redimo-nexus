@@ -25,9 +25,10 @@ import local_vault
 PROBE_PROMPT = 'Reply with the single word OK.'
 LIMITS = {'probe': 60, 'work': 300, 'balance': 20, 'alive': 20}
 # K9 alive (decision A of 2001367): adapters that GET their provider's documented model list, no tokens; Qwen (Q1)
-# sends one capped completion of its cheapest model (at most 40 input and 2 output tokens).
+# sends one capped completion of its cheapest model (at most 40 input and 2 output tokens); xAI GETs its model list
+# too (2001386 5b).
 ALIVE_METHODS = frozenset(('deepseek_vault_api', 'cerebras_vault_api', 'groq_vault_api', 'mistral_vault_api',
-                           'kimi_vault_api', 'meta_vault_api', 'gemini_vault_api', 'qwen_vault_api'))
+                           'kimi_vault_api', 'meta_vault_api', 'gemini_vault_api', 'qwen_vault_api', 'xai_vault_api'))
 MAX_OUTPUT = 262144
 MAX_PROMPT = 600000
 

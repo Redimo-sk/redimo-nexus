@@ -365,7 +365,8 @@ class AliveRuntime(unittest.TestCase):
     def test_alive_methods_have_their_adapter(self):
         self.assertEqual(k9_runtime.LIMITS['alive'], 20)
         self.assertEqual(k9_runtime.ALIVE_METHODS,
-                         frozenset(name + '_vault_api' for name in EXPECTED) | {'qwen_vault_api'})
+                         # xAI's alive action has its own test (tools/test_k9_xai_alive.py).
+                         frozenset(name + '_vault_api' for name in EXPECTED) | {'qwen_vault_api', 'xai_vault_api'})
         for method in k9_runtime.ALIVE_METHODS:
             self.assertTrue((FOUNDATION / ('k9-adapter-' + method + '.py')).is_file(), method)
 
