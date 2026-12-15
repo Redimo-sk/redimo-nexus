@@ -839,5 +839,7 @@
   "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Osobisty terminal Antigravity nie jest jeszcze gotowy, dlatego profil nie został utworzony.",
   "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "Logowania do tego profilu nie można ponownie otworzyć. Naciśnij Sprawdź stan profilu. Jeśli pokaże, że profil nie jest zalogowany, możesz go odłączyć przyciskiem Odłącz profil i połączyć nowy profil Google.",
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "Inne połączenie nie zostało jeszcze dokończone. Dokończ je przyciskiem Kontynuuj niedokończone połączenie albo poczekaj, aż wygaśnie (najwyżej 15 minut).",
-  "Pokračovať v rozpracovanom pripojení": "Kontynuuj niedokończone połączenie"
+  "Pokračovať v rozpracovanom pripojení": "Kontynuuj niedokończone połączenie",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.": "Odłączyć to konto? Agent przestanie odpowiadać za jego pośrednictwem, dopóki go ponownie nie połączysz.",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať. Znova ho pripojíš už len cez predplatné, nie cez API.": "Odłączyć to konto? Agent przestanie odpowiadać przez to konto. Połączysz je ponownie tylko przy użyciu subskrypcji, nie przez API."
 }

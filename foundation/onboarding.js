@@ -87,6 +87,29 @@ function showOnboarding(parent,chat,providerKey) {
     });
     return b;
   }
+  // Disconnecting an account stops the agent that replies through it, so the button first asks (2001043). The question
+  // replaces the button in place; Zrušiť or Escape bring the button back with the focus on it, as "Odpojiť profil" does.
+  const disconnectQuestion='Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.';
+  // A retired API seat cannot come back the same way: the question says so (psychological review 15. 12., situation B).
+  const retiredQuestion='Odpojiť tento účet? Agent cez tento účet prestane odpovedať. Znova ho pripojíš už len cez predplatné, nie cez API.';
+  function disconnectAction(box,fn,text=disconnectQuestion) {
+    const b = button(box,'Odpojiť účet',()=>{
+      b.hidden=true;
+      const ask=add(box,'div');ask.setAttribute('role','group');
+      const question=add(ask,'p',text);
+      question.id='nx-disconnect-'+(++disconnectAsks);ask.setAttribute('aria-labelledby',question.id);
+      const cancel=()=>{ask.remove();b.hidden=false;b.focus();};
+      ask.addEventListener('keydown',event=>{if(event.key==='Escape' && !event.isComposing){event.preventDefault();event.stopPropagation();cancel();}});
+      button(ask,'Zrušiť',cancel).focus();
+      const go=button(ask,'Potvrdiť odpojenie',async()=>{
+        go.disabled=true;
+        try {accountStatus.textContent=''; await fn(); if(ask.isConnected){ask.remove();b.hidden=false;}}
+        catch(e){accountStatus.textContent=e.message; go.disabled=false;}
+      });
+    });
+    return b;
+  }
+  let disconnectAsks=0;
   const names = Object.fromEntries([...slots].map(([key,slot])=>[key,slot.display_name]));
   let stopWatching=()=>{};
   let shownChoice='';
@@ -795,7 +818,7 @@ function showOnboarding(parent,chat,providerKey) {
     if(device && !step && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
     let continueLogin;
     if (session.ready || session.account_verified || (method.id!=='chatgpt_device' && (device && state==='pending' && !challenge && method.id!=='grok_device'))) {
-      action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
+      disconnectAction(actions,async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
     } else if (device && state!=='pending' && !session.holder_verified) {
       // R6a.2: a verified holder profile (OVERENE) never offers a second login.
       continueLogin=action(actions,loginLabel(),async()=>{
@@ -955,11 +978,11 @@ function showOnboarding(parent,chat,providerKey) {
     add(oldAccount,'strong',slot.display_name+' · API');
     vendorText(oldAccount,'p',{label_sk:'Odpojenie zruší starú väzbu v Nexuse. Samotný API kľúč môžeš odvolať u poskytovateľa.',
       label_en:'Disconnecting removes the old connection from Nexus. You can revoke the API key with the provider.'},'label');
-    action(oldAccount,'Odpojiť účet',async()=>{
+    disconnectAction(oldAccount,async()=>{
       await call({action:'disconnect',provider:providerKey,mode:retired.access_mode,
         access_method:retired.access_method,connection_id:retired.connection_id});
       oldAccount.remove();
-    });
+    },retiredQuestion);
   }
   setModes();
   try{

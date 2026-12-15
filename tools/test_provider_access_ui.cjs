@@ -374,7 +374,22 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await mode.inputValue(),defaultClaude);
       assert.equal(await mode.locator('option[value=api]').count(),0);
       const revoke=account.getByRole('button',{name:'Odpojiť účet',exact:true});
+      // 2001043: the first press only asks; Escape and Zrušiť keep the account and return the focus to the button.
       await revoke.click();
+      const ask=account.getByRole('group',{name:'Odpojiť tento účet? Agent cez tento účet prestane odpovedať. Znova ho pripojíš už len cez predplatné, nie cez API.'});
+      await ask.waitFor();
+      assert.equal(await revoke.isVisible(),false,'the button stays next to its question');
+      assert.equal(await ask.getByRole('button',{name:'Zrušiť',exact:true}).evaluate(b=>b===document.activeElement),true,'Zrušiť is not focused');
+      await page.keyboard.press('Escape');
+      await ask.waitFor({state:'detached'});
+      assert.equal(await revoke.evaluate(b=>b===document.activeElement),true,'Escape did not return the focus to the button');
+      await revoke.click();
+      await ask.getByRole('button',{name:'Zrušiť',exact:true}).click();
+      await ask.waitFor({state:'detached'});
+      assert.equal(await revoke.evaluate(b=>b===document.activeElement),true,'Zrušiť did not return the focus to the button');
+      assert.deepEqual(mutations,[],'disconnected before the owner confirmed');
+      await revoke.click();
+      await ask.getByRole('button',{name:'Potvrdiť odpojenie',exact:true}).click();
       await revoke.waitFor({state:'detached'});
       assert.deepEqual(mutations,['disconnect']);
       console.log(width,'retired seat: one local generation-specific cleanup, subscription still selected');return;
@@ -569,6 +584,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await checkHelp(method);
       assert.deepEqual(mutations,[]);
       await account.getByRole('button',{name:'Odpojiť účet'}).click();
+      assert.deepEqual(mutations,[],'disconnected before the owner confirmed');
+      await account.getByRole('button',{name:'Potvrdiť odpojenie',exact:true}).click();
       await account.locator('[data-login-state="idle"]').waitFor();
       assert.equal(await provider.inputValue(),'codex');
       assert.equal(await mode.locator('option:checked').innerText(),'Účet ChatGPT');

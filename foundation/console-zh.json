@@ -839,5 +839,7 @@
   "Osobný terminál Antigravity zatiaľ nie je pripravený, preto sa profil nevytvoril.": "Antigravity 个人终端尚未就绪，因此未创建配置文件。",
   "Prihlásenie tohto profilu sa nedá znovu otvoriť. Stlač Overiť stav profilu. Ak ukáže, že profil nie je prihlásený, môžeš ho odpojiť tlačidlom Odpojiť profil a pripojiť nový profil Google.": "无法重新打开此配置文件的登录。请点击“检查配置文件状态”。如果显示该配置文件未登录，你可以用“断开配置文件连接”将其断开，并连接新的 Google 配置文件。",
   "Iné pripojenie ešte nie je dokončené. Dokonči ho tlačidlom Pokračovať v rozpracovanom pripojení, alebo počkaj, kým vyprší (najviac 15 minút).": "另一个连接尚未完成。请用“继续未完成的连接”完成它，或等待其过期（最多 15 分钟）。",
-  "Pokračovať v rozpracovanom pripojení": "继续未完成的连接"
+  "Pokračovať v rozpracovanom pripojení": "继续未完成的连接",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.": "断开此账户的连接？在你重新连接之前，智能体将停止通过此账户回复。",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať. Znova ho pripojíš už len cez predplatné, nie cez API.": "断开此账户？智能体将不再通过此账户回复。你只能使用订阅重新连接，不能通过 API。"
 }
