@@ -31,9 +31,11 @@ const recipientMarks={
   // Konzola, V5 of 15. 12.): not sent, refused by the provider, no reply, reply not shown, another connection.
   k9_not_sent:['Neodoslané','blocked'],
   k9_refused:['Poskytovateľ odmietol','blocked'],
-  k9_no_reply:['Bez odpovede','blocked'],
-  k9_not_shown:['Odpoveď sa nezobrazila','blocked'],
-  k9_other_route:['Doručuje iné pripojenie',null],
+  // Markers reviewed in round 9 (15. 12.) until the Studio catalogue has a warning and an information glyph (target
+  // of round 8): L3 and L4 the neutral question mark, L5 the working dots, which mean only "in progress" here.
+  k9_no_reply:['Bez odpovede',null],
+  k9_not_shown:['Odpoveď sa nezobrazila',null],
+  k9_other_route:['Doručuje iné pripojenie','working'],
   uncertain:['Výsledok je neurčitý',null],
   unknown:['Stav sa nepodarilo overiť',null]
 };

@@ -176,6 +176,13 @@ async function check(browser,width,mode){
         // A raw code is never shown.
         if(next.code)assert.equal(await team.getByText(next.code).count(),0,next.code);
       }
+      // Markers of round 9: L1 and L2 blocked, L3 and L4 the neutral question mark, L5 the working dots.
+      for(const [next,mark,glyph] of [[{state:'denied',code:'busy_x'},k9Labels.L1,'blocked'],[{state:'failed',code:'model_unavailable'},k9Labels.L2,'blocked'],
+        [{state:'failed',code:'x_novy_kod'},k9Labels.L3,null],[{state:'discarded_after_revoke'},k9Labels.L4,null],
+        [{state:'denied',code:'route_conflict'},k9Labels.L5,'working']]){
+        history={connection_id:grokLink,...next};await grok.click();await grok.click();await label(mark);
+        assert.equal(await grok.getAttribute('data-rd-state'),glyph,mark);
+      }
       // Reserved and taken have no sentence: the detail says the state in the words of the mark.
       await again({state:'reserved',connection_id:grokLink},'Schválené, čaká na prevzatie','Schválené, čaká na prevzatie');
       await again({state:'calling',connection_id:grokLink},'Prevzaté','Prevzaté');
