@@ -63,7 +63,8 @@ class BrokerAlive(slot.BrokerSlot):
 
         def rpc(path, data, **options):
             answer = inner(path, data, **options)
-            if path.name == 'lease-files.sock' or data.get('action') not in self.answers:
+            # A refused lease ends the call with its code, as in k9_runtime: no key, no provider, no given answer.
+            if path.name == 'lease-files.sock' or data.get('action') not in self.answers or 'error' in answer:
                 return answer
             given = self.answers[data['action']]
             return given(data) if callable(given) else given
@@ -193,7 +194,7 @@ class BrokerAlive(slot.BrokerSlot):
         self.assertEqual(self.state(account), ('failed', 'provider_rejected_key'))
         self.assertEqual(self.reported(cid), before)
         work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
-        self.refused(self.b.work, work, 'conflict')
+        self.refused(self.work, work, 'conflict')
         self.due(account)
         self.assertNotIn(cid, self.b.alive_round())     # a failed account is no place to check
         # The owner's verify that succeeds makes the account ready again and starts a new row.
@@ -216,20 +217,22 @@ class BrokerAlive(slot.BrokerSlot):
             return ticket(row, purpose, *args)
         with patch.object(self.b, 'ticket', withdrawn):
             self.assertEqual(self.b.alive_one(cid, generation), 'api_not_allowed')
-        self.assertEqual((len(self.trace), self.reported(cid)), (calls, before))
+        # The worker's lease is refused, as in k9_runtime: no key and no provider call.
+        self.assertEqual(self.trace[calls:], [('refused', account, 'api_not_allowed')])
+        self.assertEqual(self.reported(cid), before)
         self.assertEqual(self.state(account), ('ready', None))
 
     def test_no_alive_after_a_work_and_quiet_after_no_credit_until_a_work_or_verify(self):
         account, cid, generation, _ = self.place()
         work = dict(action='work', connection_id=cid, generation=generation, model='', prompt='QA')
         self.due(account)
-        self.assertEqual(self.b.work(dict(work)), {'text': 'QA'})
+        self.assertEqual(self.work(dict(work)), {'text': 'QA'})
         self.assertNotIn(cid, self.b.alive_round())     # the work reported: the next check in ALIVE_EVERY
         self.assertAlmostEqual(self.left(account), base.broker.ALIVE_EVERY, delta=10)
-        for end, ending in (('work', lambda: self.b.work(dict(work))), ('verify', lambda: self.verified(account))):
+        for end, ending in (('work', lambda: self.work(dict(work))), ('verify', lambda: self.verified(account))):
             with self.subTest(ended_by=end):
                 self.answers['work'] = {'error': 'provider_no_credit'}
-                self.assertEqual(self.b.work(dict(work)), {'error': 'unavailable'})
+                self.assertEqual(self.work(dict(work)), {'error': 'unavailable'})
                 self.assertAlmostEqual(self.left(account), base.broker.ALIVE_QUIET, delta=10)
                 self.assertNotIn(cid, self.b.alive_round())
                 del self.answers['work']
@@ -238,7 +241,7 @@ class BrokerAlive(slot.BrokerSlot):
         # Another error of work leaves the next check where it was.
         self.due(account)
         self.answers['work'] = {'error': 'provider_unreachable'}
-        self.assertEqual(self.b.work(dict(work)), {'error': 'provider_unreachable'})
+        self.assertEqual(self.work(dict(work)), {'error': 'provider_unreachable'})
         self.assertLess(self.left(account), 0)
 
     def test_a_key_changed_after_the_answer_reports_nothing(self):

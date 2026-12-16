@@ -56,6 +56,7 @@ def blocked(statement, args=()):
 
 class ChatConsent(unittest.TestCase):
     """The broker fixture of test_k9_broker_slot_db (its setUp and helpers, none of its tests)."""
+    XAI_ISSUE = slot.BrokerSlot.XAI_ISSUE       # read by the setUp of BrokerSlot
     setUp = slot.BrokerSlot.setUp
     store = slot.BrokerSlot.store
     decision = slot.BrokerSlot.decision
