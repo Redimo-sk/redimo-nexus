@@ -251,10 +251,16 @@ class Provider(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(('127.0.0.1', PROVIDER_PORT), ProviderHandler)
         self.valid, self.calls, self.lock = set(), [], threading.Lock()
+        # K9 alive: the GETs of the model list, apart from calls, which count chat completions only.
+        self.alive = []
 
     def seen(self):
         with self.lock:
             return list(self.calls)
+
+    def alive_seen(self):
+        with self.lock:
+            return list(self.alive)
 
 
 class ProviderHandler(http.server.BaseHTTPRequestHandler):
@@ -275,6 +281,18 @@ class ProviderHandler(http.server.BaseHTTPRequestHandler):
         if model == 'missing-model':
             return self.reply(404, {'error': {'message': 'model not found'}})
         return self.reply(200, {'choices': [{'message': {'content': 'ok:' + sha(prompt)[:16]}}]})
+
+    def do_GET(self):
+        """K9 alive (2001386): the model list of an OpenAI-compatible provider, for a valid key only."""
+        auth = self.headers.get('Authorization', '')
+        digest = sha(auth[7:] if auth.startswith('Bearer ') else '')
+        with self.server.lock:
+            self.server.alive.append((digest, self.path))
+        if self.path != '/v1/models':
+            return self.reply(404, {'error': {'message': 'not found'}})
+        if digest not in self.server.valid:
+            return self.reply(401, {'error': {'message': 'Incorrect API key provided'}})
+        return self.reply(200, {'object': 'list', 'data': [{'id': 'qa-model', 'object': 'model'}]})
 
     def reply(self, status, doc):
         data = json.dumps(doc).encode()
@@ -305,6 +323,22 @@ def fail(code):
     print(json.dumps({'error': code}))
     sys.exit(3)
 
+
+# K9 alive (2001386): like the real adapters, one GET of the model list without tokens; nothing of it returns.
+if action == 'alive':
+    try:
+        connection = http.client.HTTPConnection('127.0.0.1', @PORT@, timeout=15)
+        connection.request('GET', '/v1/models', headers={'Authorization': 'Bearer ' + key})
+        response = connection.getresponse()
+        response.read()
+    except OSError:
+        fail('provider_unreachable')
+    if response.status in (401, 403):
+        fail('provider_rejected_key')
+    if response.status != 200:
+        fail('provider_failed')
+    print(json.dumps({'text': 'OK'}))
+    sys.exit(0)
 
 # Codex R7 24e4ac10, finding 1: an adapter that answers with its key spelled in JSON escapes, so the raw bytes never
 # hold the key; the worker must refuse the decoded text (provider_invalid_output).
@@ -580,13 +614,16 @@ class Scenario:
             os.chmod(path, mode)
         return directory
 
-    def broker(self, directory, wait=True):
-        """(Re)start the broker as its unit does: ExecStartPre grant-socket, then the activated service."""
+    def broker(self, directory, wait=True, alive=False):
+        """(Re)start the broker as its unit does: ExecStartPre grant-socket, then the activated service. Without
+        alive it runs with --no-alive: the scenarios count every reader token, lease and provider call exactly,
+        and only alive_check runs the alive loop (K9 2001386 part 2)."""
         if 'broker' in self.services:
             self.services['broker'].stop()
         self.admin('grant-socket')
         env = {} if directory is None else {'CREDENTIALS_DIRECTORY': str(directory)}
-        service = Service('broker', [PYTHON, '-I', '-B', QA.tree / 'k9_broker.py', '--mariadb-socket', self.sock],
+        command = [PYTHON, '-I', '-B', QA.tree / 'k9_broker.py', '--mariadb-socket', self.sock]
+        service = Service('broker', command + ([] if alive else ['--no-alive']),
                           'nexus-k9', groups=['nexus-k9-workers'], env=env,
                           sockets=[('console', self.sockets['console']), ('readers', self.sockets['readers'])])
         self.services['broker'] = service.start()
@@ -2076,6 +2113,7 @@ class Scenario:
         self.full_restart(account_b, connection, generation)
         self.credentials(account_b)
         self.restore_check(account_a, account_b, connection, generation, account_c)
+        self.alive_check(account_b, connection)
         self.tokens(account_a, account_b, account_c)
         self.recovery_rights()
         self.sweep_check()
@@ -2083,6 +2121,43 @@ class Scenario:
         consent_accounts = self.consent_actors()
         self.final([(account_a, 'deepseek'), (account_c, 'groq'), (account_d, 'groq')] + consent_accounts)
         self.leaks()
+
+    def alive_check(self, account, connection):
+        """K9 alive (2001386 part 2), where the runtime of this tree answers alive. Started with its alive loop, the
+        broker checks the ready API place of the account at once: the fixture adapter, like the real adapters, sends
+        one GET of the model list with the owner's key, and the place gets a new readiness report (unit 0096). No
+        chat completion; when the checks end, no lease or request file is left behind. Then the broker runs with
+        --no-alive again."""
+        import k9_runtime
+        if 'alive' not in k9_runtime.LIMITS:
+            print('SKIP alive (2001386): the runtime of this tree has no alive action', flush=True)
+            return
+        query = "SELECT last_reply_at FROM readiness_report WHERE connection_id='%s'" % connection
+        # Unit 0096 reports a place only when its account was verified after the binding: verify it first. Its
+        # probe reports the place too, so the measurement starts after it.
+        self.verified(account, int(self.sql("SELECT generation FROM k9_account WHERE account_id='%s'" % account)))
+        before, calls, checks = self.sql(query), len(self.provider.seen()), len(self.provider.alive_seen())
+        assert before not in ('', 'NULL'), 'the verified place has no readiness report'
+        key = sha(self.stored('deepseek', account)[1])
+
+        def idle():
+            return not list(LEASES.iterdir()) and not any(
+                list((RUN / ('work-' + provider)).iterdir()) for provider in OVERLAY)
+        self.broker(self.credential, alive=True)
+        try:
+            wait_for(lambda: self.sql(query) != before, 'alive report of the place')
+        finally:
+            self.broker(self.credential)
+        # A check started before the restart ends on its own; the broker without alive starts none.
+        wait_for(idle, 'alive checks ended')
+        seen = self.provider.alive_seen()[checks:]
+        assert (key, '/v1/models') in seen, seen
+        assert all(path == '/v1/models' and digest in self.provider.valid for digest, path in seen), seen
+        assert len(self.provider.seen()) == calls, 'an alive check made a chat completion'
+        self.no_leases()
+        print('PASS alive (2001386 part 2): the broker started with its alive loop checked the ready API place '
+              'at once with one GET of the model list and the owner key, and reported it (unit 0096); no chat '
+              'completion, no lease or request file left behind', flush=True)
 
     def shutdown(self):
         for name in list(self.services):

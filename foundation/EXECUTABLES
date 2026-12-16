@@ -15,6 +15,7 @@ k9-adapter-kimi_vault_api.py
 k9-adapter-meta_vault_api.py
 k9-adapter-mistral_vault_api.py
 k9-adapter-qwen_vault_api.py
+k9-adapter-xai_vault_api.py
 nexus-most
 nexus_backup.py
 nexus_bridge_launcher.py

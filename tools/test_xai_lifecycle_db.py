@@ -97,7 +97,8 @@ def snapshot(cid):
 
 def run(api_first,remove_api,real=None):
     native=Native(); web=onboarding.Onboarding(Store())
-    b=Broker(Database(socket,'qak9'),real.vault if real else DummyVault())
+    # This test is the xAI lifecycle itself: the xAI switch (--xai-issue) is on here, the unit never gives it.
+    b=Broker(Database(socket,'qak9'),real.vault if real else DummyVault(),xai_issue=True)
     worker=real.worker if real else 1001
     if not real:
         b.worker_uids={'nxv-grok':worker}; b.workers={worker:'nxv-grok'}

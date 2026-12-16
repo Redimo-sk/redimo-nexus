@@ -8,8 +8,9 @@ Run only as root in a disposable container without network (K9 workshop):
 It installs a throwaway MariaDB, applies the whole chain with nexus_migrate.py, seeds DeepSeek selections the way the
 readiness harness seeds its rows (no key, no vault entry) and drives the broker as a login with only the nexus_k9 role:
 real grant records, expiry without a write, revocation, reassignment, rotation, a shared wallet, the request_id
-replay, the balance read before and after its grant check, the rights of the role, the data classes and a rerun of
-the unit. No provider and no network: the balance read goes to a stand-in worker. Output: test names and counts."""
+replay, the balance read before and after its grant check and at the lease of its key, the rights of the role, the
+data classes and a rerun of the unit. No provider and no network: the balance read goes to a stand-in worker.
+Output: test names and counts."""
 import functools
 import hashlib
 import json
@@ -370,6 +371,102 @@ UPDATE k9_connection SET account_id='%s', account_generation=1 WHERE connection_
             self.assertEqual(self.ask(action='balance', connection_id=connection, generation=generation),
                              {'error': 'consent_required'})
             self.assertEqual(self.calls, ['balance', 'balance'])
+
+    def test_balance_lease_needs_the_admitted_grant(self):
+        """Codex on 2001318: the reader leases the key of a balance ticket only while the grant admitted with the
+        ticket still holds for the exact binding. Revoked, replaced or expired between the admission and the lease: no
+        key lease, no lease file, no wallet request and no answer, and the grant of another account (B) stays as it
+        was. The real ticket and reader run; only the worker, the lease files and the vault are stand-ins."""
+        a_connection, a_generation, a_account = DB.selection('A')
+        b_connection, b_generation, b_account = DB.selection('B')
+        b = self.broker
+        b.worker_socket = lambda row: 'worker'
+        b.worker_uid = lambda row: 0
+        uid = 4242
+        b.workers[uid] = 'nxv-deepseek'
+        issued, written, requests, before_lease, after_lease = [], [], [], [], []
+
+        class Keys(Vault):
+            def versions(self, ref):
+                return 1, {'1': {}}
+
+            def issue(self, method, account):
+                issued.append(account)
+                return 'token'
+
+        b.vault = Keys()
+
+        def rpc(path, message, **options):
+            if str(path).endswith('lease-files.sock'):
+                if message['action'] == 'put':
+                    written.append(message['ref'])
+                    return {'written': True}
+                return {'deleted': True}
+            self.assertEqual((path, message['action']), ('worker', 'balance'))
+            while before_lease:
+                before_lease.pop(0)()
+            try:
+                b.reader(uid, {'action': 'lease', 'ticket': message['ticket']})
+            except wire.Refused as exc:
+                return {'error': exc.code}
+            requests.append(message['account_id'])
+            while after_lease:
+                after_lease.pop(0)()
+            b.reader(uid, {'action': 'consume', 'ticket': message['ticket']})
+            return {'text': json.dumps({'is_available': True, 'balance_infos': []})}
+
+        def balance(connection, generation):
+            return self.ask(action='balance', connection_id=connection, generation=generation)
+
+        def counts():
+            return len(issued), len(written), list(requests)
+
+        def b_state():
+            return (DB.value("SELECT GROUP_CONCAT(CONCAT_WS(',',grant_id,revoked_at IS NULL,expires_at) ORDER BY "
+                             "grant_id) FROM k9_grant WHERE connection_id='%s'" % b_connection),
+                    self.check(b_connection, b_generation))
+
+        def revoke():
+            self.assertEqual(self.ask(action='wallet_revoke', connection_id=a_connection, actor=OWNER), {'revoked': 1})
+
+        def replace():
+            self.assertIn('grant_id', self.grant(a_connection, a_generation))
+
+        def expire():
+            current = DB.value("SELECT grant_id FROM k9_grant WHERE connection_id='%s' AND revoked_at IS NULL"
+                               % a_connection)
+            DB.sql("UPDATE k9_grant SET expires_at=UTC_TIMESTAMP(3) + INTERVAL 1 SECOND WHERE grant_id='%s'"
+                   % current)
+            time.sleep(1.5)
+
+        with patch.object(wire, 'rpc', rpc):
+            self.assertIn('grant_id', self.grant(a_connection, a_generation))
+            self.assertIn('grant_id', self.grant(b_connection, b_generation))
+            # The control: the admitted grant still holds at the lease, so one key lease and one wallet request.
+            self.assertEqual(set(balance(a_connection, a_generation)), {'balance'})
+            self.assertEqual(counts(), (1, 1, [a_account]))
+            before = b_state()
+            self.assertEqual(before[1], {'allowed': True})
+            for name, step in (('revoked', revoke), ('replaced', replace), ('expired', expire)):
+                with self.subTest(before_the_lease=name):
+                    if self.check(a_connection, a_generation) != {'allowed': True}:
+                        replace()
+                    before_lease.append(step)
+                    self.assertEqual(balance(a_connection, a_generation), {'error': 'consent_required'})
+                    self.assertEqual(counts(), (1, 1, [a_account]))
+                    self.assertEqual((b.tickets, b.redeemed, b.leases), ({}, set(), {}))
+                    self.assertEqual(b_state(), before)
+            # Replaced after the lease, during the read: the request was made, its answer is discarded.
+            self.assertEqual(self.check(a_connection, a_generation), {'allowed': False})
+            replace()
+            after_lease.append(replace)
+            self.assertEqual(balance(a_connection, a_generation), {'error': 'consent_required'})
+            self.assertEqual(counts(), (2, 2, [a_account, a_account]))
+            self.assertEqual(b_state(), before)
+            # B reads its wallet as before: its grant was never touched.
+            self.assertEqual(set(balance(b_connection, b_generation)), {'balance'})
+            self.assertEqual(counts(), (3, 3, [a_account, a_account, b_account]))
+            self.assertEqual((b.tickets, b.redeemed, b.leases), ({}, set(), {}))
 
     def test_role_rights_classes_and_rerun(self):
         def as_broker(statement):

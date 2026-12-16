@@ -85,12 +85,16 @@ def scalar(query, args=()):
 
 
 class BrokerSlot(unittest.TestCase):
+    # These suites test the xAI place itself, so the xAI switch is on; test_k9_broker_xai_issue_db runs it off.
+    XAI_ISSUE = True
+
     def setUp(self):
         wire = base.broker.wire
         self.wire = wire
         run = Path(tempfile.mkdtemp(prefix='k9-slot-run-'))
         self.addCleanup(shutil.rmtree, run, True)
-        self.b = b = base.broker.Broker(base.broker.Database(str(base.DB.sock), user='qak9'), Vault(), run=run)
+        self.b = b = base.broker.Broker(base.broker.Database(str(base.DB.sock), user='qak9'), Vault(), run=run,
+                                        xai_issue=self.XAI_ISSUE)
         b.worker_uids = {'nxv-grok': GROK, 'nxv-deepseek': DEEPSEEK}
         b.workers = {GROK: 'nxv-grok', DEEPSEEK: 'nxv-deepseek'}
         self.trace = []

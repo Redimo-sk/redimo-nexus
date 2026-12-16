@@ -45,7 +45,7 @@ def request(action, model):
     require(isinstance(data, dict) and set(data) == {'model', 'prompt', 'connection_id'} and data['model'] == model)
     require(model in ('', MODEL), 'model_unavailable')
     prompt, connection = data['prompt'], data['connection_id']
-    if action == 'balance':
+    if action in ('balance', 'alive'):
         require(model == '' and prompt == '' and isinstance(connection, str)
                 and str(uuid.UUID(connection)) == connection)
         return ''
@@ -97,14 +97,42 @@ def read_balance(key):
         raise Refused('provider_invalid_output') from None
 
 
+def check_alive(key):
+    """K9 alive (decision A of 2001367): GET the documented model list. Proves the key and the service,
+    spends no tokens and returns nothing of the list."""
+    context = ssl.create_default_context(cafile='/etc/ssl/certs/ca-certificates.crt')
+    connection = http.client.HTTPSConnection('api.deepseek.com', timeout=12, context=context)
+    try:
+        connection.request('GET', '/models', headers={'Authorization': 'Bearer ' + key,
+                           'Accept': 'application/json', 'Accept-Encoding': 'identity'})
+        reply = connection.getresponse()
+        if reply.status in (401, 403):
+            raise Refused('provider_rejected_key')
+        require(reply.status == 200)
+        require(reply.headers.get_content_type() == 'application/json', 'provider_invalid_output')
+        raw = reply.read(MAX_REPLY + 1)
+    finally:
+        connection.close()
+    require(len(raw) <= MAX_REPLY, 'provider_invalid_output')
+    try:
+        data = json.loads(raw)
+        listed = isinstance(data, dict) and type(data['data']) is list
+    except (ValueError, KeyError, TypeError, RecursionError):
+        listed = False
+    require(listed, 'provider_invalid_output')
+    return 'OK'
+
+
 def run():
-    require(len(sys.argv) == 3 and sys.argv[1] in ('probe', 'work', 'balance'))
+    require(len(sys.argv) == 3 and sys.argv[1] in ('probe', 'work', 'balance', 'alive'))
     action, model = sys.argv[1:]
     prompt = request(action, model)
     key = os.environ.pop('DEEPSEEK_API_KEY', '')
     require(re.fullmatch(r'sk-[A-Za-z0-9_-]{12,500}', key), 'provider_rejected_key')
     if action == 'balance':
         return read_balance(key)
+    if action == 'alive':
+        return check_alive(key)
     require(key not in prompt)
     body = json.dumps({'model': MODEL, 'max_tokens': 64 if action == 'probe' else 2048,
                        'thinking': {'type': 'disabled'}, 'stream': False,
