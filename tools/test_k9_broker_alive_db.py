@@ -14,11 +14,15 @@ units 0095 and 0096, with a simulated worker.
 - A no-credit answer of work quiets alive for ALIVE_QUIET until a work or a verify succeeds (the code is proposed
   and not yet in the protocol: the simulated worker gives it directly).
 - A key that changed between the worker's answer and the report reports nothing.
+- A rule withdrawn or expired between the worker's answer and the report reports nothing (Codex k9/12, patch
+  196aa10b): the report reads the rule again in its own transaction with a locking read, so a withdrawal that is not
+  yet committed holds the report until it commits, and the report then sees the rule withdrawn.
 
 Runs like test_k9_broker_slot_db, on its fixture and database: only as root in a disposable container without
 network, with NEXUS_K9_SLOT_QA=1."""
 from pathlib import Path
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -32,7 +36,9 @@ TESTS = ('test_an_ok_reports_the_place_and_a_round_starts_only_due_places',
          'test_two_rejected_keys_in_a_row_fail_the_account_without_a_report',
          'test_no_worker_call_without_the_owners_rule_and_no_key_after_it_is_withdrawn',
          'test_no_alive_after_a_work_and_quiet_after_no_credit_until_a_work_or_verify',
-         'test_a_key_changed_after_the_answer_reports_nothing')
+         'test_a_key_changed_after_the_answer_reports_nothing',
+         'test_a_rule_ended_after_the_answer_reports_nothing',
+         'test_a_withdrawal_racing_the_report_holds_it_until_it_commits')
 
 
 def setUpModule():
@@ -247,6 +253,54 @@ class BrokerAlive(slot.BrokerSlot):
         self.answers['alive'] = superseded
         self.assertIn(self.b.alive_one(cid, generation), ('not_found', 'conflict'))
         self.assertIn(('alive', account, cid), self.trace)
+        self.assertEqual(self.reported(cid), before)
+        self.assertEqual(self.state(account), ('ready', None))
+
+    def test_a_rule_ended_after_the_answer_reports_nothing(self):
+        account, cid, generation, seat = self.place()
+        for how in ('expired', 'withdrawn'):
+            with self.subTest(how=how):
+                before = self.reported(cid)
+
+                def ended(data, how=how):
+                    with base.tx('root') as c:
+                        if how == 'expired':
+                            c.execute("""UPDATE provider_rule pr JOIN seat s ON s.allowed_rule_id=pr.id
+                                         SET pr.valid_to=pr.valid_from + INTERVAL 0.001 SECOND WHERE s.id=%s""",
+                                      (seat['id'],))
+                        else:
+                            c.execute('UPDATE seat SET allowed_rule_id=NULL WHERE id=%s', (seat['id'],))
+                    return {'text': 'OK'}
+                self.answers['alive'] = ended
+                self.assertEqual(self.b.alive_one(cid, generation), 'not_reported')
+                self.assertIn(('alive', account, cid), self.trace)
+                self.assertEqual(self.reported(cid), before)
+                self.assertEqual(self.state(account), ('ready', None))
+                self.answers['alive'] = {'text': 'OK'}
+                self.allow(seat)        # a new rule of the owner: the place reports again
+                self.assertEqual(self.b.alive_one(cid, generation), 'reported')
+
+    def test_a_withdrawal_racing_the_report_holds_it_until_it_commits(self):
+        account, cid, generation, seat = self.place()
+        before, held, hold = self.reported(cid), threading.Event(), 1.5
+
+        def withdraw():
+            with base.tx('root') as c:
+                c.execute('UPDATE seat SET allowed_rule_id=NULL WHERE id=%s', (seat['id'],))
+                held.set()
+                time.sleep(hold)        # not yet committed while the broker reports
+
+        def racing(data):
+            thread = threading.Thread(target=withdraw)
+            thread.start()
+            self.addCleanup(thread.join, 30)
+            self.assertTrue(held.wait(10))
+            return {'text': 'OK'}
+        self.answers['alive'] = racing
+        start = time.monotonic()
+        self.assertEqual(self.b.alive_one(cid, generation), 'not_reported')
+        # The report waited for the uncommitted withdrawal (its locking read of the rule) and then saw it.
+        self.assertGreaterEqual(time.monotonic() - start, hold - 0.3)
         self.assertEqual(self.reported(cid), before)
         self.assertEqual(self.state(account), ('ready', None))
 

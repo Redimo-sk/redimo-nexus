@@ -784,7 +784,7 @@ class Broker:
                        AND w.binding_state='active' AND w.is_current=1""", (connection, account, generation))
         return cur.fetchone() is not None
 
-    def report(self, account, generation, reply):
+    def report(self, account, generation, reply, *, alive_binding=None):
         """The readiness report of the place (unit 0096) after a successful probe, work answer or alive check, in a
         transaction of its own, only for the current active binding of this generation. A refused report changes
         nothing (V2 point 3.5) and goes to the journal by its code only."""
@@ -796,8 +796,13 @@ class Broker:
                 rows = cur.fetchall()
                 if len(rows) != 1:
                     return False
+                binding = (rows[0]['connection_id'], rows[0]['connection_generation'])
+                if alive_binding is not None:
+                    if binding != alive_binding:
+                        return False
+                    self.api_rule(cur, alive_binding[0])
                 cur.execute('CALL k9_readiness_report(%s,%s,%s,%s,%s)',
-                            (rows[0]['connection_id'], account, generation, rows[0]['connection_generation'], reply))
+                            (binding[0], account, generation, binding[1], reply))
                 self.drain(cur)
             return True
         except wire.Refused as exc:
@@ -1989,7 +1994,8 @@ class Broker:
                     current = self.admit(cur, connection, generation)
                 wire.require(all(current[k] == row[k] for k in GRANT_FIELDS), 'conflict')
                 self.alive_count(account, False)
-                return 'reported' if self.report(account, row['generation'], reply) else 'not_reported'
+                reported = self.report(account, row['generation'], reply, alive_binding=(connection, generation))
+                return 'reported' if reported else 'not_reported'
             code = answer.get('error')
             if self.alive_count(account, code == 'provider_rejected_key') >= ALIVE_REJECTED:
                 return 'failed' if self.alive_fail(row) else 'provider_rejected_key'
